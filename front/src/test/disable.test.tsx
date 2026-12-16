@@ -25,20 +25,20 @@ describe("Désactiver l'ECDSA : double confirmation", () => {
         onDone={() => { done = true; }}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Désactiver l'ECDSA/ }));
-    expect(screen.getAllByText(/ne pourra plus jamais signer/).length).toBeGreaterThan(0);
-    const cont = screen.getByRole("button", { name: "Continuer" }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole("button", { name: /Disable ECDSA/ }));
+    expect(screen.getAllByText(/never (be able to )?sign again/).length).toBeGreaterThan(0);
+    const cont = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
     expect(cont.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(cont);
-    const send = screen.getByRole("button", { name: /Envoyer disableEcdsa/ }) as HTMLButtonElement;
+    const send = screen.getByRole("button", { name: /Send disableEcdsa/ }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("phrase de confirmation"), { target: { value: CONFIRM_PHRASE.toLowerCase() } });
+    fireEvent.change(screen.getByLabelText("confirmation phrase"), { target: { value: CONFIRM_PHRASE.toLowerCase() } });
     expect(send.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("phrase de confirmation"), { target: { value: CONFIRM_PHRASE } });
+    fireEvent.change(screen.getByLabelText("confirmation phrase"), { target: { value: CONFIRM_PHRASE } });
     expect(sent).toBe(0);
     fireEvent.click(send);
-    await screen.findByText(/succès/);
+    await screen.findByText(/success/);
     expect(sent).toBe(1);
     expect(done).toBe(true);
   });

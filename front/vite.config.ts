@@ -38,7 +38,10 @@ if (frametx.alias) alias["@pqh/frametx"] = frametx.alias;
  */
 function pqAccountArtifact(): Plugin {
   const id = "virtual:pqaccount-artifact";
-  const file = process.env.PQH_PQACCOUNT_ARTIFACT ?? here("../contracts/out/PQAccount.sol/PQAccount.json");
+  // Netlify has no Foundry: fall back to the snapshot written by `npm run snapshot-artifact -w front` (artifacts/PQAccount.json)
+  const forgeOut = here("../contracts/out/PQAccount.sol/PQAccount.json");
+  const snapshot = here("./artifacts/PQAccount.json");
+  const file = process.env.PQH_PQACCOUNT_ARTIFACT ?? (existsSync(forgeOut) || !existsSync(snapshot) ? forgeOut : snapshot);
   return {
     name: "pqh-pqaccount-artifact",
     resolveId: (s) => (s === id ? `\0${id}` : undefined),
@@ -87,8 +90,19 @@ function pqhDeployments(): Plugin {
   };
 }
 
+/**
+ * Same-origin RPC proxy (/rpc -> PQH_RPC_TARGET) for `vite` and `vite preview`: the public devnet RPC sends no CORS
+ * headers, so the browser cannot call it directly. netlify.toml does the same rewrite in production.
+ */
+const rpcTarget = process.env.PQH_RPC_TARGET ?? "https://rpc.hegota-devnet-0.ethpandaops.io";
+const rpcProxy = {
+  "/rpc": { target: rpcTarget, changeOrigin: true, secure: true, rewrite: (p: string) => p.replace(/^\/rpc/, "") },
+};
+
 export default defineConfig({
   plugins: [react(), pqAccountArtifact(), pqhDeployments()],
+  server: { proxy: rpcProxy },
+  preview: { proxy: rpcProxy },
   resolve: { alias },
   define: {
     __PQH_SDK_AVAILABLE__: JSON.stringify(sdk.available),

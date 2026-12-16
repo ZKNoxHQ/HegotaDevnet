@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONFIG, loadConfig, normalizeConfig, saveConfig, STORAGE_KEY } from "../config";
+import { DEFAULT_CONFIG, loadConfig, normalizeConfig, resolveRpcUrl, saveConfig, STORAGE_KEY } from "../config";
 
 class MemStorage {
   m = new Map<string, string>();
@@ -11,7 +11,11 @@ class MemStorage {
 describe("config", () => {
   it("valeurs par défaut : RPC et explorateur du devnet, schemes 1/2", () => {
     const c = normalizeConfig(undefined);
-    expect(c.rpcUrl).toBe("https://rpc.hegota-devnet-0.ethpandaops.io");
+    expect(c.rpcUrl).toBe("/rpc");
+    expect(normalizeConfig({ rpcUrl: "https://rpc.hegota-devnet-0.ethpandaops.io/" }).rpcUrl).toBe("/rpc");
+    expect(normalizeConfig({ rpcUrl: "http://localhost:8545" }).rpcUrl).toBe("http://localhost:8545");
+    expect(resolveRpcUrl("/rpc", "https://x.netlify.app")).toBe("https://x.netlify.app/rpc");
+    expect(resolveRpcUrl("http://localhost:8545", "https://x.netlify.app")).toBe("http://localhost:8545");
     expect(c.explorerUrl).toBe("https://dora.hegota-devnet-0.ethpandaops.io");
     expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2 });
   });

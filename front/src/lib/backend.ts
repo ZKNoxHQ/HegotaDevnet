@@ -9,13 +9,13 @@ const mockBackend = (reason: string): Backend => ({ mock: true, mockReason: reas
 export async function loadBackend(): Promise<Backend> {
   if (ENV_MOCK) return mockBackend("VITE_MOCK=1");
   const absent = [!__PQH_SDK_AVAILABLE__ && "@pqh/sdk", !__PQH_FRAMETX_AVAILABLE__ && "@pqh/frametx"].filter(Boolean);
-  if (absent.length) return mockBackend(`package(s) absent(s) ou non construit(s) : ${absent.join(", ")}`);
+  if (absent.length) return mockBackend(`package(s) missing or not built: ${absent.join(", ")}`);
   try {
     const { loadReal } = await import("./real");
     const real = loadReal();
     if (real.problems.length) return mockBackend(`exports manquants : ${real.problems.join(", ")}`);
     return { mock: false, sdk: real.sdk, frametx: real.frametx };
   } catch (e) {
-    return mockBackend(`chargement des packages impossible : ${(e as Error).message}`);
+    return mockBackend(`cannot load packages: ${(e as Error).message}`);
   }
 }

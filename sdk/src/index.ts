@@ -8,7 +8,13 @@ export type { LedgerTransport, PQSigner, Scheme } from "./types.js";
 export { nobleSigner, NOBLE_SEED_BYTES, type NobleSignerOptions } from "./noble.js";
 export { ledgerEcmlSigner, packDerivationPath, ECML_DEFAULT_PATH, ECML_INS, type EcmlSignerOptions } from "./ledger/ecml.js";
 export { ledgerFalconSigner, FALCON_INS, FALCON_SIGN_P1, type FalconSignerOptions } from "./ledger/falcon.js";
-export { LedgerStatusError } from "./ledger/apdu.js";
+export {
+  LedgerStatusError,
+  LedgerUserRejectedError,
+  LedgerBlindSigningDisabledError,
+  SW_USER_REJECTED,
+  SW_BLIND_SIGNING_DISABLED,
+} from "./ledger/apdu.js";
 export { bytesToHex, hexToBytes, concatBytes } from "./bytes.js";
 export { MLDSA65, mldsa65VerifierPk } from "./mldsa65.js";
 export {

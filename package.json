@@ -2,5 +2,16 @@
   "name": "pq-hegota",
   "private": true,
   "type": "module",
-  "workspaces": ["sdk", "frametx", "front"]
+  "workspaces": [
+    "sdk",
+    "frametx",
+    "front"
+  ],
+  "scripts": {
+    "e2e:mldsa": "tsx scripts/e2e-mldsa.ts",
+    "e2e:7702": "tsx scripts/e2e-7702.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
+  }
 }

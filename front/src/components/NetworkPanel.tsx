@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { isAddress } from "viem";
-import { DEFAULT_CONFIG, normalizeConfig, type AppConfig } from "../config";
+import { DEFAULT_CONFIG, normalizeConfig, PROXY_RPC_PATH, type AppConfig } from "../config";
 import { SCHEMES, SIZES } from "../lib/sizes";
 import type { Deployment } from "../lib/deployments";
 import type { Scheme } from "../lib/types";
@@ -24,7 +24,7 @@ function AddrInput(props: { value: string; onChange: (v: string) => void; placeh
       className={bad ? "invalid" : ""}
       spellCheck={false}
       value={props.value}
-      placeholder={props.placeholder ?? "0x… (non déployé)"}
+      placeholder={props.placeholder ?? "0x… (not deployed)"}
       onChange={(e) => props.onChange(e.target.value.trim())}
     />
   );
@@ -44,35 +44,52 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
   );
 
   return (
-    <Section n={1} title="Réseau et compte">
+    <Section n={1} title="Network & contracts">
       <div className="grid2">
-        <Field label="RPC">
+        <Field label="RPC" hint={draft.rpcUrl.startsWith("/") ? "same-origin proxy to the public devnet RPC" : undefined}>
           <input value={draft.rpcUrl} onChange={(e) => setDraft({ ...draft, rpcUrl: e.target.value.trim() })} />
         </Field>
-        <Field label="Explorateur">
+        <Field label="Explorer">
           <input value={draft.explorerUrl} onChange={(e) => setDraft({ ...draft, explorerUrl: e.target.value.trim() })} />
         </Field>
       </div>
       <p>
-        Chain id (eth_chainId) :{" "}
-        {chainId !== null ? <strong className="mono">{chainId} (0x{chainId.toString(16)})</strong> : <em>inconnu</em>}
+        Chain id (eth_chainId):{" "}
+        {chainId !== null ? <strong className="mono">{chainId} (0x{chainId.toString(16)})</strong> : <em>unknown</em>}
         {mock && <span className="badge">mock</span>}{" "}
         <button type="button" className="link" onClick={onReloadChainId}>
-          relire
+          reload
         </button>
       </p>
-      {chainError && <Warn level="danger">RPC injoignable : {chainError}</Warn>}
+      {chainError && (
+        <Warn level="danger">
+          RPC unreachable: {chainError}
+          {config.rpcUrl.startsWith("/") ? (
+            <p className="hint">
+              <code>{config.rpcUrl}</code> is the same-origin proxy: it only exists under <code>npm run dev</code> / <code>npm run preview</code> (Vite) or
+              on Netlify (<code>netlify.toml</code>). Serving <code>dist/</code> with another static server requires the same rewrite.
+            </p>
+          ) : (
+            <p className="hint">
+              Browsers block RPCs that do not send CORS headers (the public hegota-devnet-0 RPC does not).{" "}
+              <button type="button" className="link" onClick={() => onSave(normalizeConfig({ ...config, rpcUrl: PROXY_RPC_PATH }))}>
+                Use the {PROXY_RPC_PATH} proxy
+              </button>
+            </p>
+          )}
+        </Warn>
+      )}
 
-      <h3>Adresses déployées</h3>
+      <h3>Deployed contracts</h3>
       {deployment ? (
         <p className="hint">
-          Champ vide = adresse de <code>contracts/deployments/{deployment.chainId}.json</code> (sortie de <code>Deploy.s.sol</code>, lue au
-          build) ; une adresse saisie l'emporte.
+          Empty field = address from <code>contracts/deployments/{deployment.chainId}.json</code> (written by <code>Deploy.s.sol</code>, bundled
+          at build time); an address typed here takes precedence.
         </p>
       ) : (
-        <p className="hint">Pas de fichier <code>contracts/deployments/&lt;chain id&gt;.json</code> pour ce réseau au build : adresses à saisir.</p>
+        <p className="hint">No <code>contracts/deployments/&lt;chain id&gt;.json</code> for this network in this build: enter the addresses.</p>
       )}
-      <Field label="Implémentation PQAccount (compte 8141 et délégué 7702)">
+      <Field label="PQAccount implementation (8141 account and 7702 delegate)">
         <AddrInput
           value={draft.pqAccountImpl}
           placeholder={fromDeployment(deployment?.pqAccountImpl)}
@@ -81,14 +98,14 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       </Field>
       {SCHEMES.map((s) => (
         <div className="grid2" key={s}>
-          <Field label={`${SIZES[s].label} : vérifieur ERC-7913 (relayer)`}>
+          <Field label={`${SIZES[s].label}: ERC-7913 verifier (relayer)`}>
             <AddrInput
               value={draft.verifiers[s].relayVerifier}
               placeholder={fromDeployment(deployment?.relayVerifier[s])}
               onChange={(v) => setVerifier(s, "relayVerifier", v)}
             />
           </Field>
-          <Field label={`${SIZES[s].label} : vérifieur PROOF 8141`} hint="ZKNOX_*_proof, pas le vérifieur ERC-7913">
+          <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="ZKNOX_*_proof, not the ERC-7913 verifier">
             <AddrInput
               value={draft.verifiers[s].proofVerifier}
               placeholder={fromDeployment(deployment?.proofVerifier[s])}
@@ -98,8 +115,8 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
         </div>
       ))}
       <details>
-        <summary>Avancé : valeur uint8 « scheme » passée à initialize()</summary>
-        <p className="hint">La spec ne fixe pas ces valeurs : alignez-les sur PQAccount.</p>
+        <summary>Advanced: uint8 "scheme" value passed to initialize()</summary>
+        <p className="hint">The spec does not fix these values: keep them in line with PQAccount.</p>
         <div className="grid2">
           {SCHEMES.map((s) => (
             <Field key={s} label={SIZES[s].label}>
@@ -116,15 +133,15 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       </details>
       <div className="row">
         <button type="button" disabled={!dirty || invalid} onClick={() => onSave(normalizeConfig(draft))}>
-          Enregistrer (localStorage)
+          Save (localStorage)
         </button>
         <button type="button" className="secondary" disabled={!dirty} onClick={() => setDraft(config)}>
-          Annuler
+          Cancel
         </button>
         <button type="button" className="secondary" onClick={() => setDraft(DEFAULT_CONFIG)}>
-          Valeurs par défaut
+          Defaults
         </button>
-        {invalid && <span className="error-text">adresse invalide</span>}
+        {invalid && <span className="error-text">invalid address</span>}
       </div>
     </Section>
   );

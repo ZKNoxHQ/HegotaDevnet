@@ -1,6 +1,8 @@
 // Records a real APDU trace of ledgerFalconSigner against the ZKNOX-HW-FALCON handlers, unmodified,
 // compiled on host with the app's tools/sim BOLOS shim (deterministic TRNG, seed of the "yellow x 12"
 // mnemonic from tools/sim/derive_seed.py) behind a stdin/stdout APDU loop (see sdk/README.md).
+// App >= 2.4.0: the server is started with Blind signing on and its simulated user approving every
+// review (FALCON_SIM_BLIND=1, FALCON_SIM_UI=approve); the signer's APDUs are unchanged.
 // Usage: tsx scripts/record-falcon-sim.ts <apdu_server binary> <out.json>   (cwd must hold seed_1024.bin)
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -9,7 +11,10 @@ import Transport from "@ledgerhq/hw-transport";
 import { ledgerFalconSigner, bytesToHex, toVerifierPk, toVerifierSig, pkHash } from "../src/index.js";
 
 const [bin, out = "falcon_sim_trace.json"] = process.argv.slice(2);
-const proc = spawn(bin, [], { stdio: ["pipe", "pipe", "inherit"] });
+const proc = spawn(bin, [], {
+  stdio: ["pipe", "pipe", "inherit"],
+  env: { ...process.env, FALCON_SIM_BLIND: "1", FALCON_SIM_UI: "approve" },
+});
 const rl = createInterface({ input: proc.stdout! });
 const waiters: ((l: string) => void)[] = [];
 rl.on("line", (l) => waiters.shift()?.(l));
@@ -39,7 +44,9 @@ writeFileSync(
   out,
   JSON.stringify(
     {
-      source: "ZKNOX-HW-FALCON src/ (lowram, SCA=1) on host via tools/sim shim, mnemonic yellow x 12, P2=10",
+      source:
+        "ZKNOX-HW-FALCON 2.4.0 src/ (lowram, SCA=1) on host via tools/sim shim, mnemonic yellow x 12, P2=10, " +
+        "blind signing on, every SIGN_ALL review approved by the simulated user",
       pk: bytesToHex(pk),
       verifierPk: bytesToHex(vpk),
       pkHash: pkHash(vpk),

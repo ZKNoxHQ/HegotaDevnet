@@ -34,7 +34,7 @@ export function SignerPanel({ backend, info, onChange }: Props) {
       setCloseLedger(undefined);
       let signer;
       if (kind === "noble") {
-        if (!seedOk) throw new Error(`seed de ${seedLen} octets attendue (0x + ${2 * seedLen} hex)`);
+        if (!seedOk) throw new Error(`expected a ${seedLen}-byte seed (0x + ${2 * seedLen} hex)`);
         storeSecret("seed", seed, remember);
         signer = backend.sdk.nobleSigner(scheme, hexToBytes(seed));
       } else {
@@ -52,9 +52,9 @@ export function SignerPanel({ backend, info, onChange }: Props) {
   }
 
   return (
-    <Section n={2} title="Signer post-quantique">
+    <Section n={2} title="Post-quantum signer">
       <div className="radios">
-        <strong>Schéma :</strong>
+        <strong>Scheme</strong>
         {SCHEMES.map((s) => (
           <label key={s}>
             <input type="radio" name="scheme" checked={scheme === s} onChange={() => { setScheme(s); onChange(null); }} />
@@ -63,23 +63,23 @@ export function SignerPanel({ backend, info, onChange }: Props) {
         ))}
       </div>
       <div className="radios">
-        <strong>Signer :</strong>
+        <strong>Signer</strong>
         <label>
           <input type="radio" name="kind" checked={kind === "noble"} onChange={() => { setKind("noble"); onChange(null); }} />
-          noble (logiciel)
+          Software (noble)
         </label>
         <label>
           <input type="radio" name="kind" checked={kind === "ledger"} onChange={() => { setKind("ledger"); onChange(null); }} />
-          Ledger (WebHID)
+          Hardware (Ledger)
         </label>
       </div>
 
       {kind === "noble" ? (
         <>
           <Warn level="danger">
-            Devnet seulement : la seed est une clé privée manipulée par le navigateur. Ne l'utilisez jamais pour des fonds réels.
+            Devnet only: the seed is a private key handled by the browser. Never use it for real funds.
           </Warn>
-          <Field label={`Seed (${seedLen} octets, hex)`}>
+          <Field label={`Seed (${seedLen} bytes, hex)`}>
             <div className="row">
               <input
                 type="password"
@@ -91,25 +91,25 @@ export function SignerPanel({ backend, info, onChange }: Props) {
                 onChange={(e) => setSeed(e.target.value.trim())}
               />
               <button type="button" className="secondary" onClick={() => setSeed(bytesToHex(crypto.getRandomValues(new Uint8Array(seedLen))))}>
-                Générer
+                Generate
               </button>
               <button type="button" className="secondary" disabled={!seed} onClick={() => void navigator.clipboard?.writeText(seed)}>
-                Copier
+                Copy
               </button>
             </div>
           </Field>
           <label className="check">
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-            mémoriser la seed en clair dans localStorage (sinon : mémoire seulement, perdue au rechargement)
+            remember the seed in plain text in localStorage (otherwise memory only, lost on reload)
           </label>
         </>
       ) : (
         <>
           <p>
-            App attendue : <strong>{LEDGER_APPS[scheme]}</strong>. Chrome ou Edge, page servie en https ou sur localhost.
+            Expected app: <strong>{LEDGER_APPS[scheme]}</strong>. Chrome or Edge, page served over https or on localhost.
           </p>
           {scheme === "mldsa65" && (
-            <Field label="Chemin de dérivation (optionnel)" hint="vide : chemin par défaut du SDK">
+            <Field label="Derivation path (optional)" hint="empty: SDK default path">
               <input value={path} placeholder="ex. m/44'/60'/0'/0/0" onChange={(e) => setPath(e.target.value.trim())} />
             </Field>
           )}
@@ -118,7 +118,7 @@ export function SignerPanel({ backend, info, onChange }: Props) {
 
       <div className="row">
         <button type="button" disabled={busy || (kind === "noble" && !seedOk)} onClick={() => void activate()}>
-          {kind === "noble" ? "Utiliser cette seed" : "Connecter le Ledger"}
+          {kind === "noble" ? "Use this seed" : "Connect Ledger"}
         </button>
         {busy && <span className="muted">…</span>}
       </div>
@@ -128,9 +128,9 @@ export function SignerPanel({ backend, info, onChange }: Props) {
         <table className="kv">
           <tbody>
             <tr><th>Signer</th><td>{SIZES[info.scheme].label}, {info.kind}{backend.mock && <span className="badge">mock</span>}</td></tr>
-            <tr><th>Clé brute</th><td>{info.rawPk.length.toLocaleString("fr-FR")} octets <Mono value={bytesToHex(info.rawPk)} max={48} /></td></tr>
-            <tr><th>verifierPk</th><td>{info.verifierPk.length.toLocaleString("fr-FR")} octets <Mono value={bytesToHex(info.verifierPk)} max={48} /></td></tr>
-            <tr><th>Signature (vérifieur)</th><td>{SIZES[info.scheme].verifierSig.toLocaleString("fr-FR")} octets</td></tr>
+            <tr><th>Raw key</th><td>{info.rawPk.length.toLocaleString("en-US")} bytes <Mono value={bytesToHex(info.rawPk)} max={48} /></td></tr>
+            <tr><th>verifierPk</th><td>{info.verifierPk.length.toLocaleString("en-US")} bytes <Mono value={bytesToHex(info.verifierPk)} max={48} /></td></tr>
+            <tr><th>Signature (verifier)</th><td>{SIZES[info.scheme].verifierSig.toLocaleString("en-US")} bytes</td></tr>
             <tr><th>pkHash</th><td><Mono value={info.pkHash} /></td></tr>
           </tbody>
         </table>

@@ -1,0 +1,216 @@
+/**
+ * E2E complet EIP-7702 + EIP-7851 : une EOA devient un compte PQ, puis perd son ECDSA pour de bon.
+ *
+ *   1. génère une nouvelle EOA (secp256k1) et une clé PQ (noble, SCHEME), l'EOA de déploiement la finance ;
+ *   2. tx type 4 envoyée par l'EOA : délégation 7702 vers PQAccount + initialize(scheme, pkHash, …) ;
+ *   3. envoi relayed n°1 : l'EOA de déploiement soumet executeRelayed, signé par la clé PQ, vers un destinataire ;
+ *   4. disableEcdsa() par l'EOA (dernière tx ECDSA) -> SETSELFDELEGATE, code attendu 0xef0101 || implémentation ;
+ *   5. vérifie qu'une tx ECDSA de l'EOA est désormais refusée ;
+ *   6. envoi relayed n°2 : marche toujours ;
+ *   7. soldes de l'EOA et du destinataire.
+ *
+ * Lancement depuis la racine, après Deploy.s.sol :
+ *   npm run e2e:7702                    # ML-DSA-65
+ *   SCHEME=falcon1024 npm run e2e:7702  # Falcon-1024
+ *
+ * Variables (`.env` à la racine ou environnement) : RPC_URL, PRIVATE_KEY (EOA de déploiement : finance et relaie),
+ * ADDRESS (facultatif, contrôle), SCHEME (mldsa65 | falcon1024, défaut mldsa65), FUND_WEI (défaut 0,2 ETH),
+ * SEND_WEI (défaut 0,01 ETH par envoi), TO (destinataire, défaut : une adresse neuve), DEPLOYMENTS.
+ * Chaque lancement crée une nouvelle EOA ; ses clés sont écrites dans e2e-out/7702-<scheme>-<adresse>.json
+ * (devnet seulement : l'EOA n'est plus pilotable que par la clé PQ après l'étape 4).
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import {
+  bytesToHex,
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  formatEther,
+  hexToBytes,
+  http,
+  parseEther,
+  type Address,
+  type Hex,
+} from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type Scheme } from '../sdk/src/index.ts';
+import {
+  delegateAndInitialize,
+  disableEcdsa,
+  readDelegation,
+  readRelayNonce,
+  relayedExecutionDigest,
+  rpc,
+  sendRelayed,
+  SCHEME_ID,
+} from '../frametx/src/index.ts';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
+const env = process.env;
+const need = (k: string) => {
+  const v = env[k];
+  if (!v) throw new Error(`variable ${k} manquante (.env à la racine ou environnement)`);
+  return v;
+};
+const eth = (wei: bigint) => `${formatEther(wei)} ETH`;
+const step = (s: string) => console.log(`\n=== ${s}`);
+const ok = (s: string) => console.log(`  ✔ ${s}`);
+
+async function main() {
+  const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
+  if (scheme !== 'mldsa65' && scheme !== 'falcon1024') throw new Error(`SCHEME inconnu : ${scheme}`);
+  const rpcUrl = need('RPC_URL');
+  const deployer = privateKeyToAccount(need('PRIVATE_KEY') as Hex);
+  if (env.ADDRESS && env.ADDRESS.toLowerCase() !== deployer.address.toLowerCase())
+    throw new Error(`ADDRESS ${env.ADDRESS} ne correspond pas à PRIVATE_KEY (${deployer.address})`);
+  const fund = env.FUND_WEI ? BigInt(env.FUND_WEI) : parseEther('0.2');
+  const amount = env.SEND_WEI ? BigInt(env.SEND_WEI) : parseEther('0.01');
+
+  const chainId = BigInt(await rpc<Hex>(rpcUrl, 'eth_chainId'));
+  const chain = defineChain({
+    id: Number(chainId),
+    name: `chain-${chainId}`,
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: { default: { http: [rpcUrl] } },
+  });
+  const transport = http(rpcUrl, { timeout: 120_000 });
+  const pub = createPublicClient({ chain, transport });
+  const relayer = createWalletClient({ chain, transport, account: deployer });
+
+  const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
+  if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance d'abord contracts/script/Deploy.s.sol`);
+  const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
+  const implementation = dep.pqAccountImplementation as Address;
+  const relayVerifier = (scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
+  const proofVerifier = (scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
+  for (const [k, v] of Object.entries({ pqAccountImplementation: implementation, relayVerifier, proofVerifier })) {
+    if (!v) throw new Error(`${k} absent de ${depFile}`);
+    if (((await pub.getCode({ address: v as Address })) ?? '0x') === '0x')
+      throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : relance Deploy.s.sol avec --skip-simulation`);
+  }
+
+  step(`Réseau chain id ${chainId}, schéma ${scheme}, relayer ${deployer.address} (${eth(await pub.getBalance({ address: deployer.address }))})`);
+  console.log(`PQAccount ${implementation}, vérifieur ERC-7913 ${relayVerifier}, vérifieur PROOF ${proofVerifier}`);
+
+  // ---- 1. nouvelle EOA + clé PQ
+  step('1. Nouvelle EOA et clé PQ, financement');
+  const eoaKey = generatePrivateKey();
+  const eoaAccount = privateKeyToAccount(eoaKey);
+  const eoa = createWalletClient({ chain, transport, account: eoaAccount });
+  const pqSeed = bytesToHex(randomBytes(scheme === 'falcon1024' ? 48 : 32)); // noble : 48 o pour Falcon, 32 o pour ML-DSA
+  const signer = nobleSigner(scheme, hexToBytes(pqSeed));
+  const verifierPkBytes = toVerifierPk(scheme, await signer.getPublicKey());
+  const verifierPk = bytesToHex(verifierPkBytes);
+  const pkh = pkHash(verifierPkBytes) as Hex;
+  const to = (env.TO as Address | undefined) ?? privateKeyToAccount(generatePrivateKey()).address;
+  const out = resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}.json`);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, `${JSON.stringify({ chainId: chainId.toString(), scheme, eoa: eoaAccount.address, eoaKey, pqSeed, pkHash: pkh, to }, null, 2)}\n`);
+  console.log(`EOA ${eoaAccount.address}, pkHash ${pkh}, destinataire ${to}`);
+  console.log(`clés (devnet seulement) : ${out}`);
+  {
+    const hash = await relayer.sendTransaction({ to: eoaAccount.address, value: fund });
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`financement échoué (${hash})`);
+    ok(`EOA financée de ${eth(fund)} (tx ${hash})`);
+  }
+
+  // ---- 2. délégation 7702 + initialize
+  step('2. Délégation 7702 vers PQAccount + initialize (tx type 4 envoyée par l\'EOA)');
+  {
+    const hash = await delegateAndInitialize(eoa as never, { implementation, scheme, pkHash: pkh, relayVerifier, proofVerifier });
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`tx type 4 échouée (${hash})`);
+    const d = await readDelegation(pub as never, eoaAccount.address);
+    if (d.kind !== 'eip7702' || d.delegate?.toLowerCase() !== implementation.toLowerCase())
+      throw new Error(`délégation inattendue : ${JSON.stringify(d)}`);
+    const abi = [
+      { type: 'function', name: 'scheme', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint8' }] },
+      { type: 'function', name: 'pkHash', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes32' }] },
+    ] as const;
+    const [s, h] = await Promise.all([
+      pub.readContract({ address: eoaAccount.address, abi, functionName: 'scheme' }),
+      pub.readContract({ address: eoaAccount.address, abi, functionName: 'pkHash' }),
+    ]);
+    if (s !== SCHEME_ID[scheme] || h.toLowerCase() !== pkh.toLowerCase()) throw new Error(`initialize : scheme ${s}, pkHash ${h}`);
+    ok(`tx ${hash}, gas ${r.gasUsed} ; code 0xef0100 || ${implementation} ; scheme ${s}, pkHash enregistré`);
+  }
+
+  const relayedSend = async (label: string) => {
+    const calls = [{ to, value: amount, data: '0x' as Hex }];
+    const nonce = await readRelayNonce(pub as never, eoaAccount.address);
+    const deadline = (await pub.getBlock()).timestamp + 3600n;
+    const digest = relayedExecutionDigest({ chainId, account: eoaAccount.address, calls, nonce, deadline });
+    const verifierSig = bytesToHex(toVerifierSig(scheme, await signer.signHash(hexToBytes(digest))));
+    const before = await pub.getBalance({ address: to });
+    const hash = await sendRelayed(relayer as never, { account: eoaAccount.address, calls, nonce, deadline, verifierPk, verifierSig });
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`${label} : executeRelayed a échoué (${hash})`);
+    const after = await pub.getBalance({ address: to });
+    if (after - before !== amount) throw new Error(`${label} : le destinataire a reçu ${eth(after - before)}`);
+    ok(`${label} : ${eth(amount)} envoyés, relay nonce ${nonce}, tx ${hash}, gas ${r.gasUsed} (payé par le relayer)`);
+  };
+
+  // ---- 3. envoi relayed n°1
+  step(`3. Envoi relayed n°1 signé ${scheme}`);
+  await relayedSend('envoi n°1');
+
+  // ---- 4. désactivation ECDSA (7851)
+  step('4. disableEcdsa() : désactivation définitive de l\'ECDSA (EIP-7851)');
+  {
+    const hash = await disableEcdsa(eoa as never);
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`disableEcdsa a échoué (${hash})`);
+    const code = ((await pub.getCode({ address: eoaAccount.address })) ?? '0x').toLowerCase();
+    const expected = `0xef0101${implementation.slice(2).toLowerCase()}`;
+    if (code !== expected) throw new Error(`code après disableEcdsa : ${code}, attendu ${expected}`);
+    ok(`tx ${hash}, gas ${r.gasUsed} ; code = ${code}`);
+  }
+
+  // ---- 5. une tx ECDSA de l'EOA doit être refusée
+  step('5. Une tx ECDSA de l\'EOA doit maintenant être refusée');
+  {
+    let accepted: Hex | undefined;
+    try {
+      const nonce = await pub.getTransactionCount({ address: eoaAccount.address, blockTag: 'pending' });
+      const fees = await pub.estimateFeesPerGas();
+      const raw = await eoa.signTransaction({
+        account: eoaAccount,
+        chain,
+        to,
+        value: 1n,
+        gas: 100_000n,
+        nonce,
+        maxFeePerGas: fees.maxFeePerGas,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+      });
+      accepted = await pub.sendRawTransaction({ serializedTransaction: raw });
+    } catch (e) {
+      ok(`refusée par le nœud : ${((e as Error).message.split('\n')[0] ?? '').slice(0, 200)}`);
+    }
+    if (accepted) {
+      const r = await pub.waitForTransactionReceipt({ hash: accepted, timeout: 60_000 }).catch(() => undefined);
+      throw new Error(`la tx ECDSA ${accepted} a été acceptée${r ? ` et incluse (statut ${r.status})` : ' par le mempool'} : 7851 non appliqué`);
+    }
+  }
+
+  // ---- 6. envoi relayed n°2
+  step('6. Envoi relayed n°2 après désactivation de l\'ECDSA');
+  await relayedSend('envoi n°2');
+
+  // ---- 7. soldes
+  step('7. Soldes');
+  const [b1, b2] = await Promise.all([pub.getBalance({ address: eoaAccount.address }), pub.getBalance({ address: to })]);
+  console.log(`  EOA (compte PQ) ${eoaAccount.address} : ${eth(b1)}`);
+  console.log(`  destinataire    ${to} : ${eth(b2)}`);
+  console.log('\nOK');
+}
+
+main().catch((e) => {
+  console.error(`\nÉCHEC : ${(e as Error).message}`);
+  process.exit(1);
+});

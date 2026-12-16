@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { ledgerEcmlSigner, ledgerFalconSigner, LedgerStatusError, hexToBytes, bytesToHex, toVerifierPk, pkHash } from "../src/index.js";
+import {
+  ledgerEcmlSigner,
+  ledgerFalconSigner,
+  LedgerStatusError,
+  LedgerUserRejectedError,
+  LedgerBlindSigningDisabledError,
+  hexToBytes,
+  bytesToHex,
+  toVerifierPk,
+  pkHash,
+} from "../src/index.js";
 import { fixture, ReplayTransport } from "./helpers.js";
 
 describe("ledgerEcmlSigner (ecml-signer, trace recorded under Speculos)", () => {
@@ -39,7 +49,14 @@ describe("ledgerEcmlSigner (ecml-signer, trace recorded under Speculos)", () => 
       .signHash(hexToBytes(trace.signatures[0].hash))
       .catch((e) => e);
     expect(err).toBeInstanceOf(LedgerStatusError);
+    expect(err).toBeInstanceOf(LedgerBlindSigningDisabledError);
     expect(err.statusCode).toBe(0xb00a);
+    const rejected = new ReplayTransport([{ apdu: trace.exchanges[9].apdu, response: "6985" }]);
+    const err2 = await ledgerEcmlSigner(rejected as any)
+      .signHash(hexToBytes(trace.signatures[0].hash))
+      .catch((e) => e);
+    expect(err2).toBeInstanceOf(LedgerUserRejectedError);
+    expect(err2.statusCode).toBe(0x6985);
   });
 });
 
@@ -83,6 +100,53 @@ describe("ledgerFalconSigner (ZKNOX-HW-FALCON handlers on the host shim)", () =>
       .catch((e) => e);
     expect(err).toBeInstanceOf(LedgerStatusError);
     expect(err.statusCode).toBe(0x6a80);
+  });
+  // App >= 2.4.0: SIGN_ALL (exchange #13) is answered after the on-device review.
+  const SIGN_ALL = 13;
+  it("SIGN_ALL waits for the user: hook called with the hash first, no timeout", async () => {
+    expect(trace.exchanges[SIGN_ALL].apdu).toBe("e053100a00");
+    const seen: string[] = [];
+    const t: any = new ReplayTransport(trace.exchanges);
+    const realExchange = t.exchange.bind(t);
+    let release!: () => void;
+    const approved = new Promise<void>((r) => (release = r));
+    t.exchange = async (apdu: Buffer) => {
+      if (t.i === SIGN_ALL) {
+        seen.push("SIGN_ALL sent");
+        await approved; // the user takes their time
+      }
+      return realExchange(apdu);
+    };
+    const s = ledgerFalconSigner(t as any, {
+      onConfirmationRequest: (h) => seen.push(`review ${bytesToHex(h)}`),
+    });
+    const hash = hexToBytes(trace.signatures[0].hash);
+    let settled = false;
+    const p = s.signHash(hash).finally(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 1500)); // longer than any short timeout would allow
+    expect(settled).toBe(false);
+    expect(seen).toEqual([`review ${trace.signatures[0].hash}`, "SIGN_ALL sent"]);
+    release();
+    expect(bytesToHex(await p)).toBe(trace.signatures[0].sig);
+  });
+  it("maps the user's refusal (0x6985) and the blind-signing setting (0xB00A)", async () => {
+    const upTo = (sw: string) => [...trace.exchanges.slice(0, SIGN_ALL), { apdu: trace.exchanges[SIGN_ALL].apdu, response: sw }];
+    const hash = hexToBytes(trace.signatures[0].hash);
+    const rejected = await ledgerFalconSigner(new ReplayTransport(upTo("6985")) as any).signHash(hash).catch((e) => e);
+    expect(rejected).toBeInstanceOf(LedgerUserRejectedError);
+    expect(rejected).toBeInstanceOf(LedgerStatusError);
+    expect(rejected.statusCode).toBe(0x6985);
+    expect(rejected.message).toMatch(/rejected by the user on the device/);
+    const off = await ledgerFalconSigner(new ReplayTransport(upTo("b00a")) as any).signHash(hash).catch((e) => e);
+    expect(off).toBeInstanceOf(LedgerBlindSigningDisabledError);
+    expect(off.statusCode).toBe(0xb00a);
+    expect(off.message).toMatch(/enable it in the app Settings \(Blind signing\)/);
+    // a refusal is not retried: the next signHash starts a fresh sequence
+    const t = new ReplayTransport([...upTo("6985"), ...trace.exchanges.slice(10, 24)]);
+    const s = ledgerFalconSigner(t as any);
+    await expect(s.signHash(hash)).rejects.toBeInstanceOf(LedgerUserRejectedError);
+    expect(bytesToHex(await s.signHash(hash))).toBe(trace.signatures[0].sig);
+    expect(t.done).toBe(true);
   });
   it("works with a minimal Uint8Array transport (no Buffer)", async () => {
     let i = 0;

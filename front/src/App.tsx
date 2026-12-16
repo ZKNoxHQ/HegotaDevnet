@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AccountPanel } from "./components/AccountPanel";
+import { Stepper, TopBar } from "./components/Brand";
 import { Warn } from "./components/common";
 import { NetworkPanel } from "./components/NetworkPanel";
 import { SendPanel } from "./components/SendPanel";
+import { SideloadPanel } from "./components/SideloadPanel";
 import { SignerPanel } from "./components/SignerPanel";
 import { loadConfig, saveConfig, type AppConfig } from "./config";
 import { loadBackend } from "./lib/backend";
@@ -52,18 +54,39 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
     return chainId === null ? null : createRpcChain(config.rpcUrl, chainId);
   }, [backend, chainId, config.rpcUrl, mockChain]);
 
-  if (!backend) return <main className="app">Chargement…</main>;
+  if (!backend)
+    return (
+      <>
+        <TopBar chainId={null} mock={false} />
+        <main className="app">
+          <p className="muted">Loading…</p>
+        </main>
+      </>
+    );
 
   return (
-    <main className="app">
-      <header>
-        <h1>Compte post-quantique sur hegota-devnet-0</h1>
-        <p className="muted">ML-DSA-65 / Falcon-1024 · frame tx EIP-8141 · délégation EIP-7702 + désactivation ECDSA EIP-7851</p>
+    <>
+    <TopBar chainId={chainId} chainError={chainError} mock={backend.mock} />
+    <main className="app" id="top">
+      <header className="hero">
+        <p className="eyebrow">Post-quantum account · hegota-devnet-0</p>
+        <h1>
+          Deploy a <span className="grad">post-quantum</span> account
+        </h1>
+        <p className="muted">ML-DSA-65 / Falcon-1024 · EIP-8141 frame tx · EIP-7702 delegation + EIP-7851 ECDSA disabling</p>
+        <div className="chips">
+          <span className="chip">ML-DSA-65</span>
+          <span className="chip">Falcon-1024</span>
+          <span className="chip">EIP-8141</span>
+          <span className="chip">EIP-7702</span>
+          <span className="chip">EIP-7851</span>
+        </div>
       </header>
+      <Stepper done={[chainId !== null, info !== null, account !== null, false]} />
       {backend.mock && (
         <Warn level="danger">
-          <strong>Mode mock</strong> ({backend.mockReason}) : SDK, frame tx et chaîne simulés. Aucune signature n'est réelle et rien n'est envoyé
-          au réseau.
+          <strong>Mock mode</strong> ({backend.mockReason}): SDK, frame tx and chain are simulated. No signature is real and nothing is sent
+          to the network.
         </Warn>
       )}
       <NetworkPanel
@@ -81,7 +104,12 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
       <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} />
       <AccountPanel config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
       <SendPanel backend={backend} config={effective} chain={chain} chainId={chainId} info={info} account={account} />
-      <footer className="muted">Secrets : clés ECDSA en mémoire seulement ; seed PQ en mémoire, ou en clair dans localStorage si vous cochez « mémoriser » (devnet seulement).</footer>
+      <SideloadPanel />
+      <footer className="muted">
+        <p>Secrets: ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only).</p>
+        <p className="footer-brand">ZKNOX · Hegota Bunker · ETHDILITHIUM / ETHFALCON verifiers</p>
+      </footer>
     </main>
+    </>
   );
 }

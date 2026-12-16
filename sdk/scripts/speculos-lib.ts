@@ -69,3 +69,15 @@ export async function approve(done: () => boolean) {
   }
 }
 
+
+/** Rejects a pending review: on Nano, "right" on the blind-signing warning leads to "Reject transaction". */
+export async function reject(done: () => boolean) {
+  for (let i = 0; i < 40 && !done(); i++) {
+    const s = await screen();
+    if (/^Reject/i.test(s)) {
+      await press("both");
+      return;
+    }
+    await press("right");
+  }
+}

@@ -36,17 +36,17 @@ describe("parcours en mode mock", () => {
 
     const account = await delegate7702({ chain, cfg, info, eoa: { kind: "local", privateKey: EOA_KEY }, onStep });
     expect((await chain.readAccountState(account.address)).pkHash).toBe(info.pkHash);
-    expect(steps.find((s) => s.label === "Délégation on-chain")?.kind).toBe("ok");
+    expect(steps.find((s) => s.label === "On-chain delegation")?.kind).toBe("ok");
 
     steps.length = 0;
     const r = await sendFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 1n, data: "0x" }], onStep });
     expect(r.frameReceipts).toHaveLength(3);
     const labels = steps.map((s) => s.label);
-    for (const l of ["Hash à signer", "Signature", "Tx encodée (type 0x06)", "Hash calculé", "Mempool", "Frame 0 (PROOF)", "Gas utilisé"]) {
+    for (const l of ["Hash to sign", "Signature", "Encoded tx (type 0x06)", "Computed hash", "Mempool", "Frame 0 (PROOF)", "Gas used"]) {
       expect(labels).toContain(l);
     }
-    const computed = steps.find((s) => s.label === "Hash calculé")!.value;
-    expect(steps.find((s) => s.label === "Hash renvoyé par la RPC")!.value).toBe(computed);
+    const computed = steps.find((s) => s.label === "Computed hash")!.value;
+    expect(steps.find((s) => s.label === "Hash returned by the RPC")!.value).toBe(computed);
 
     await sendRelayed({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], relayer: { kind: "local", privateKey: RELAYER_KEY }, onStep });
     expect(await chain.readRelayNonce(account.address)).toBe(1n);
@@ -61,7 +61,7 @@ describe("parcours en mode mock", () => {
     const account = { address: to, route: "8141" as const };
     await expect(
       sendFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], onStep: () => {} }),
-    ).rejects.toThrow(/vérifieur PROOF/);
+    ).rejects.toThrow(/PROOF verifier/);
   });
 
   it("déploiement 8141 : constructeur PQAccount avec pkHash", async () => {

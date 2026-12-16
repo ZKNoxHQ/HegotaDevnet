@@ -26,13 +26,13 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   const [nonce, setNonce] = useState("");
   const r = useRunner();
 
-  const disabled = !info ? "Choisissez d'abord un signer (étape 2)." : !account ? "Créez ou sélectionnez d'abord un compte (étape 3)." : !chain || chainId === null ? "RPC indisponible." : undefined;
+  const disabled = !info ? "Pick a signer first (step 2)." : !account ? "Create or select an account first (step 3)." : !chain || chainId === null ? "RPC unavailable." : undefined;
 
   let parsed: { value: bigint } | { error: string };
   try {
     parsed = { value: parseEther(value || "0") };
   } catch {
-    parsed = { error: "montant invalide" };
+    parsed = { error: "invalid amount" };
   }
   const nonceOk = nonce === "" || /^\d+$/.test(nonce);
 
@@ -43,7 +43,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       const call = parseCall(to, v, kind === "eth" ? "0x" : data);
       const common = { backend, chain, cfg: config, chainId, info, account, calls: [call], onStep };
       if (route === "8141") return sendFrameTx(common);
-      if (!relayer) throw new Error("clé du relayer manquante");
+      if (!relayer) throw new Error("relayer key missing");
       return sendRelayed({ ...common, relayer, nonce: nonce === "" ? undefined : BigInt(nonce) });
     });
   }
@@ -51,21 +51,21 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   return (
     <Section n={4} title="Envoi" disabled={disabled}>
       <div className="radios">
-        <strong>Opération :</strong>
+        <strong>Operation</strong>
         <label>
           <input type="radio" name="op" checked={kind === "eth"} onChange={() => setKind("eth")} />
-          transfert ETH
+          ETH transfer
         </label>
         <label>
           <input type="radio" name="op" checked={kind === "call"} onChange={() => setKind("call")} />
-          appel arbitraire
+          Arbitrary call
         </label>
       </div>
       <div className="grid2">
-        <Field label="Destinataire (to)">
+        <Field label="Recipient (to)">
           <input spellCheck={false} placeholder="0x…" value={to} onChange={(e) => setTo(e.target.value.trim())} />
         </Field>
-        <Field label="Valeur (ETH)">
+        <Field label="Value (ETH)">
           <input className={"error" in parsed ? "invalid" : ""} value={value} onChange={(e) => setValue(e.target.value.trim())} />
         </Field>
       </div>
@@ -76,31 +76,31 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       )}
 
       <div className="radios">
-        <strong>Route :</strong>
+        <strong>Route</strong>
         <label>
           <input type="radio" name="sendroute" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          frame tx 8141
+          8141 frame tx
         </label>
         <label>
           <input type="radio" name="sendroute" checked={route === "relayer"} onChange={() => setRoute("relayer")} />
-          relayer (executeRelayed)
+          Relayer (executeRelayed)
         </label>
       </div>
 
       {route === "8141" ? (
         <Warn>
-          La vérification {info ? (info.scheme === "mldsa65" ? "ML-DSA-65" : "Falcon-1024") : "PQ"} dans la frame PROOF coûte bien plus que le
-          plafond de {MAX_VERIFY_GAS.toLocaleString("fr-FR")} gas (MAX_VERIFY_GAS) des règles du mempool public EIP-8141 : la RPC peut refuser
-          la transaction ou ne jamais la propager. Il faut alors un nœud ou un mempool qui l'accepte hors règles publiques.
+          {info ? (info.scheme === "mldsa65" ? "ML-DSA-65" : "Falcon-1024") : "PQ"} verification in the PROOF frame costs far more than the
+          {MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules: the public RPC rejects it
+          (txErrorVerifyGasExceeded). You need a node or mempool that accepts it outside the public rules.
         </Warn>
       ) : (
         <>
           <p>
-            Le relayer (clé ECDSA tierce, qui paie le gas) envoie <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code> au compte ;
-            la signature PQ porte sur le digest EIP-712 <code>RelayedExecution</code>.
+            The relayer (a third-party ECDSA key that pays for gas) sends <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code> to the account;
+            the PQ signature covers the EIP-712 <code>RelayedExecution</code> digest.
           </p>
           <EcdsaPicker id="relayer" value={relayer} onChange={setRelayer} allowInjected />
-          <Field label="Nonce relayer" hint="vide : lu par relayNonce() sur le compte">
+          <Field label="Relayer nonce" hint="empty: read from relayNonce() on the account">
             <input className={nonceOk ? "" : "invalid"} value={nonce} placeholder="auto" onChange={(e) => setNonce(e.target.value.trim())} />
           </Field>
         </>
@@ -108,7 +108,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
 
       <div className="row">
         <button type="button" disabled={r.running || "error" in parsed || !nonceOk || (route === "relayer" && !relayer)} onClick={submit}>
-          {info?.kind === "ledger" ? "Signer sur le Ledger et envoyer" : "Signer et envoyer"}
+          {info?.kind === "ledger" ? "Sign on Ledger & send" : "Sign & send"}
         </button>
       </div>
       <StepsView {...r} />

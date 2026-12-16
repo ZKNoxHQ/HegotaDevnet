@@ -6,11 +6,11 @@ import type { Step } from "../lib/types";
 
 export function Section(props: { n: number; title: string; children: ReactNode; disabled?: string }) {
   return (
-    <section className="card">
+    <section className={`card${props.disabled ? " locked" : ""}`} id={`etape-${props.n}`}>
       <h2>
-        <span className="num">{props.n}</span> {props.title}
+        <span className="num">{String(props.n).padStart(2, "0")}</span> {props.title}
       </h2>
-      {props.disabled ? <p className="muted">{props.disabled}</p> : props.children}
+      {props.disabled ? <p className="muted locked-msg">{props.disabled}</p> : props.children}
     </section>
   );
 }
@@ -39,11 +39,11 @@ export function Mono(props: { value: string; max?: number }) {
       {shown}{" "}
       {long && (
         <button type="button" className="link" onClick={() => setOpen(!open)}>
-          {open ? "réduire" : `tout (${props.value.length} car.)`}
+          {open ? "less" : `all (${props.value.length} chars)`}
         </button>
       )}
       <button type="button" className="link" onClick={() => void navigator.clipboard?.writeText(props.value)}>
-        copier
+        copy
       </button>
     </span>
   );
@@ -58,7 +58,7 @@ export function StepsView(props: { steps: Step[]; error?: string; running?: bool
           <span className="step-label">{s.label}</span>
           {s.kind === "json" ? (
             <details>
-              <summary>afficher</summary>
+              <summary>show</summary>
               <pre>{s.value}</pre>
             </details>
           ) : s.kind === "link" && s.href ? (
@@ -72,10 +72,10 @@ export function StepsView(props: { steps: Step[]; error?: string; running?: bool
           )}
         </li>
       ))}
-      {props.running && <li className="step info">en cours…</li>}
+      {props.running && <li className="step info">running…</li>}
       {props.error && (
         <li className="step error">
-          <span className="step-label">Erreur</span>
+          <span className="step-label">Error</span>
           <span className="step-value">{props.error}</span>
         </li>
       )}
@@ -133,10 +133,10 @@ export function EcdsaPicker(props: {
   async function connectInjected() {
     setErr(undefined);
     const provider = window.ethereum;
-    if (!provider) return setErr("aucun wallet injecté (window.ethereum) détecté");
+    if (!provider) return setErr("no injected wallet (window.ethereum) detected");
     try {
       const accounts = (await provider.request({ method: "eth_requestAccounts" })) as Address[];
-      if (!accounts[0]) throw new Error("aucun compte autorisé");
+      if (!accounts[0]) throw new Error("no account authorized");
       props.onChange({ kind: "injected", address: accounts[0], provider });
     } catch (e) {
       setErr((e as Error).message);
@@ -149,16 +149,16 @@ export function EcdsaPicker(props: {
         <div className="radios">
           <label>
             <input type="radio" name={`${props.id}-mode`} checked={mode === "local"} onChange={() => { setMode("local"); props.onChange(address ? { kind: "local", privateKey: key.trim() as Hex } : null); }} />
-            clé ECDSA saisie
+            ECDSA private key
           </label>
           <label>
             <input type="radio" name={`${props.id}-mode`} checked={mode === "injected"} onChange={() => { setMode("injected"); props.onChange(null); }} />
-            wallet injecté (EIP-1193)
+            Injected wallet (EIP-1193)
           </label>
         </div>
       )}
       {mode === "local" ? (
-        <Field label="Clé privée ECDSA (0x + 64 hex)" hint={address ? <>adresse : <span className="mono">{address}</span></> : props.keyHint}>
+        <Field label="ECDSA private key (0x + 64 hex)" hint={address ? <>address: <span className="mono">{address}</span></> : props.keyHint}>
           <input
             type="password"
             autoComplete="off"
@@ -175,7 +175,7 @@ export function EcdsaPicker(props: {
       ) : (
         <div className="row">
           <button type="button" onClick={() => void connectInjected()}>
-            Connecter le wallet
+            Connect wallet
           </button>
           {props.value?.kind === "injected" && <span className="mono">{props.value.address}</span>}
         </div>

@@ -31,7 +31,7 @@ export const mockFrametx: FrameTxApi = {
   },
   attachProof(tx, proof) {
     const t = tx as MockFrameTx;
-    if (proof.length !== t.proof.length) throw new Error(`preuve de ${t.proof.length} octets attendue, reçu ${proof.length}`);
+    if (proof.length !== t.proof.length) throw new Error(`expected proof of ${t.proof.length} bytes, got ${proof.length}`);
     return { ...t, proof };
   },
   computeSigHash(tx) {

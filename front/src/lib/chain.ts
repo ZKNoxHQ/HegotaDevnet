@@ -15,6 +15,7 @@ import {
   type PublicClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { resolveRpcUrl } from "../config";
 import { PQ_ACCOUNT_ABI, PQ_ACCOUNT_VIEWS } from "./account";
 import type { Fees } from "./types";
 
@@ -82,7 +83,8 @@ export function evmAddressSync(signer: EvmSigner): Address {
   return signer.kind === "local" ? privateKeyToAccount(signer.privateKey).address : signer.address;
 }
 
-export function createRpcChain(rpcUrl: string, chainId: number): Chain {
+export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
+  const rpcUrl = resolveRpcUrl(rpcUrlRaw);
   const transport = http(rpcUrl, { timeout: 60_000 });
   const chain: ViemChain = defineChain({
     id: chainId,
@@ -129,7 +131,7 @@ export function createRpcChain(rpcUrl: string, chainId: number): Chain {
         if (r) return r;
         await new Promise((res) => setTimeout(res, 1_500));
       }
-      throw new Error(`pas de reçu pour ${hash} après ${timeoutMs / 1000} s`);
+      throw new Error(`no receipt for ${hash} after ${timeoutMs / 1000} s`);
     },
     evmAddress: async (s) => evmAddressSync(s),
     async sendEvmTx(signer, req) {
@@ -150,8 +152,8 @@ export function createRpcChain(rpcUrl: string, chainId: number): Chain {
           return wallet.sendTransaction({ account: signer.address, chain, to: req.to, data: req.data, value: req.value, authorizationList: [authorization] });
         } catch (e) {
           throw new Error(
-            "Le wallet injecté ne permet pas de signer une autorisation EIP-7702 par l'API standard. " +
-              `Utilisez la route « clé ECDSA saisie ». Détail : ${(e as Error).message}`,
+            "The injected wallet cannot sign an EIP-7702 authorization through the standard API. " +
+              `Use the "ECDSA private key" option. Details: ${(e as Error).message}`,
           );
         }
       }
@@ -167,6 +169,6 @@ export function createRpcChain(rpcUrl: string, chainId: number): Chain {
 
 /** Lit le chain id directement par eth_chainId (avant de construire le client complet). */
 export async function fetchChainId(rpcUrl: string): Promise<number> {
-  const client = createPublicClient({ transport: http(rpcUrl, { timeout: 15_000 }) });
+  const client = createPublicClient({ transport: http(resolveRpcUrl(rpcUrl), { timeout: 15_000 }) });
   return client.getChainId();
 }

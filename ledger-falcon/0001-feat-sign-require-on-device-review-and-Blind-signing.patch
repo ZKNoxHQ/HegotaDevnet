@@ -1,0 +1,1962 @@
+From 75e8cde49558646d6eb1e3dba01d86ea8fdcc4de Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 08:21:24 +0000
+Subject: [PATCH] feat(sign): require on-device review and Blind signing opt-in
+ for Falcon signatures
+
+FALCON_LR_SIGN SIGN_ALL (INS 0x53, P1 0x10) used to sign the 32-byte hash fed
+by FEED_MSG without asking the user. It now:
+
+- is refused with SW_BLIND_SIGNING_DISABLED (0xB00A) unless Settings > Blind
+  signing is on (NVM, off by default, warning to confirm when enabling it),
+  as in ecml-signer;
+- opens the SDK blind-signing review (nbgl_useCaseReviewBlindSigning, all
+  NBGL devices): scheme (Falcon-512 / Falcon-1024), hash in hex, origin of the
+  signing seed (Device RNG / Host-supplied), then Approve / Reject;
+- is answered from the review callback: 0x9000 when approved, 0x6985 when
+  rejected (message and seed cleared). The approved signature is computed by
+  the next GET_NONCE, in APDU context: the callback runs too deep in the UI
+  event handling for the ~2.2 KB stack of Stax / Flex. Any other SIGN APDU in
+  between drops the approval;
+- refuses FALCON_LR_SIGN and FALCON_LR_KEYGEN APDUs while the review is open.
+
+FEED_SEED (deterministic signatures, KATs) goes through the same review,
+labelled "Host-supplied". The archived legacy core, which has no review, is
+refused by the Makefile unless TEST_INS=1. SET_SETTING (0x0D) and the
+TEST_INS build switch are ported from ecml-signer for the functional tests.
+The Boilerplate "Blind-sign" SIGN_TX flow is gated by the same setting.
+
+No new BSS: the review reuses the Boilerplate review pairs and keeps the hash
+string in g_falcon_lr.out while no signature is held.
+
+Tests: tools/sim/sim_review (host simulation with a simulated review screen:
+setting, approve, reject, locks, FEED_SEED, display failure), sim_lowram now
+approves each review; tools/speculos/test_sign_review.py drives the ELF under
+Speculos (buttons and touch). Docs: README, APP_SPECIFICATION, CHANGELOG
+(2.4.0), DECISIONS (ADR-0004), js device test.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01XW3nrtPsjnUKmjrbkUk8sT
+---
+ APP_SPECIFICATION.md                | 106 ++++++--
+ CHANGELOG.md                        |  35 +++
+ DECISIONS.md                        |  26 ++
+ Makefile                            |  24 +-
+ README.md                           |  88 ++++++-
+ js/README.md                        |   3 +-
+ js/falcon-lowram-test.js            |  12 +-
+ src/apdu/dispatcher.c               |  12 +
+ src/app_main.c                      |   8 +-
+ src/globals.h                       |  27 +-
+ src/handler/handler_falcon_lowram.c |  89 +++++--
+ src/handler/handler_falcon_lowram.h |  11 +
+ src/handler/sign_tx.c               |   6 +-
+ src/handler/test_settings.c         |  31 +++
+ src/handler/test_settings.h         |  28 ++
+ src/sw.h                            |  10 +
+ src/types.h                         |   1 +
+ src/ui/display.h                    |  11 +
+ src/ui/menu_nbgl.c                  |  63 ++---
+ src/ui/nbgl_display_falcon_sign.c   |  89 +++++++
+ src/ui/nbgl_display_transaction.c   |   7 +-
+ tools/sim/.gitignore                |  12 +
+ tools/sim/build.sh                  |  18 +-
+ tools/sim/shim/os.h                 |   1 +
+ tools/sim/sim_lowram.c              |  15 +-
+ tools/sim/sim_review.c              | 197 ++++++++++++++
+ tools/sim/ui_sim.c                  |  26 ++
+ tools/sim/ui_sim.h                  |  19 ++
+ tools/speculos/test_sign_review.py  | 383 ++++++++++++++++++++++++++++
+ 29 files changed, 1244 insertions(+), 114 deletions(-)
+ create mode 100644 src/handler/test_settings.c
+ create mode 100644 src/handler/test_settings.h
+ create mode 100644 src/ui/nbgl_display_falcon_sign.c
+ create mode 100644 tools/sim/.gitignore
+ create mode 100644 tools/sim/sim_review.c
+ create mode 100644 tools/sim/ui_sim.c
+ create mode 100644 tools/sim/ui_sim.h
+ create mode 100644 tools/speculos/test_sign_review.py
+
+diff --git a/APP_SPECIFICATION.md b/APP_SPECIFICATION.md
+index 00886a1..863b6d0 100644
+--- a/APP_SPECIFICATION.md
++++ b/APP_SPECIFICATION.md
+@@ -1,24 +1,90 @@
+ # Technical Specification
+ 
+-> **Warning**
+-This documentation is a template and shall be updated with your own APDUs.
+-
+ ## About
+ 
+-This documentation describes the APDU messages interface to communicate with the Boilerplate application.
+-
+-The application covers the following functionalities :
+-
+-- Get a public Boilerplate address given a BIP 32 path
+-- Sign a basic Boilerplate transaction given a BIP 32 path and raw transaction
+-- Sign a token transaction given a BIP 32 path, token address, and raw transaction
+-- Provide dynamic token metadata via CAL (Crypto Asset List) signed descriptors
+-- Retrieve the Boilerplate app version
+-- Retrieve the Boilerplate app name
+-
+-The application interface can be accessed over HID or BLE
+-
+-## APDUs
++ZKNOX-HW-FALCON signs 32-byte hashes with Falcon-512 and Falcon-1024 (Round 3) on the low-RAM core
++(`src/falcon_lowram/`, see README.md). The Falcon APDUs (INS `0x50`..`0x54`) are specified below; the
++Boilerplate APDUs the app still carries (INS `0x03`..`0x07`, `0x22`) follow, unchanged.
++
++The application interface can be accessed over HID or BLE.
++
++## Falcon APDUs
++
++CLA `0xE0`. Every Falcon INS takes `P2 = logn`: `0x09` (Falcon-512) or `0x0A` (Falcon-1024); any other value is
++`0x6A86`.
++
++| INS | Name | P1 | Data | Response | User |
++| --- | --- | --- | --- | --- | --- |
++| `0x50` | `FALCON_LR_KEYGEN` | `0x00` | — | first 255 bytes of h (uint16 host order) | — |
++| `0x51` | `FALCON_LR_GET_PK` | chunk index | — | 255-byte chunks of h (2n bytes) | — |
++| `0x53` | `FALCON_LR_SIGN` | `0x00` INIT | — | — | — |
++| | | `0x06` FEED_MSG | 32 bytes (hash) | — | — |
++| | | `0x08` FEED_SEED | 40 bytes | — | — |
++| | | `0x09` GEN_SEED | — | — | — |
++| | | `0x10` SIGN_ALL | — | — (`0x9000` = approved) | **review, blind signing** |
++| | | `0x91` GET_NONCE | — | 40-byte nonce (computes the approved signature on first call) | — |
++| `0x54` | `FALCON_LR_GET_SIG` | chunk index | — | 255-byte chunks of s2 (int16 host order, 2n bytes) | — |
++| `0x0D` | `SET_SETTING` | setting id | — | — | test builds only |
++
++### SIGN_ALL: user confirmation
++
++The device only receives the 32-byte hash (FEED_MSG): what it commits to cannot be shown, so SIGN_ALL is
++**blind signing**.
++
++1. **Setting.** SIGN_ALL is refused with `SW_BLIND_SIGNING_DISABLED` (`0xB00A`), without any screen, unless the
++   user has turned on **Blind signing** in the app Settings. The setting is stored in NVM
++   (`internal_storage_t.blind_signing_allowed`), is **off** on a fresh install, and turning it on requires
++   confirming a warning ("I understand, confirm"); turning it off needs no confirmation. Same setting, same status
++   word and same semantics as ecml-signer.
++2. **Checks before the review.** `Lc = 0` (else `0x6A87`), message and seed present, key record of this seed in NVM
++   (else `0x6A80`).
++3. **Review** (`nbgl_useCaseReviewBlindSigning`, Nano S+, Nano X, Stax, Flex, Apex P):
++   - SDK blind-signing warning ("Blind signing ahead");
++   - "Review Falcon signature";
++   - **Scheme**: `Falcon-512` or `Falcon-1024` (from P2);
++   - **Hash**: the 32 bytes of FEED_MSG, in hexadecimal (64 characters);
++   - **Signing seed**: `Device RNG` (GEN_SEED) or `Host-supplied` (FEED_SEED: deterministic signature);
++   - "Accept risk and sign transaction" (on Stax / Flex: "Sign hash with Falcon-1024?") or "Reject".
++4. **Asynchronous answer.** SIGN_ALL returns no status word while the review is on screen; the host must wait for as
++   long as the user takes. The review callback answers it:
++   - approved: `0x9000`. The signature is computed by the **next GET_NONCE** (which therefore takes the signing
++     time, seconds on the device), then GET_SIG returns s2; the seed is consumed (one signature per seed). Any other
++     `FALCON_LR_SIGN` APDU between the approval and GET_NONCE drops the approval (nothing is signed, a new SIGN_ALL
++     and a new review are needed); GET_SIG before GET_NONCE is `0x6A80`. Rationale: the review callback runs deep
++     in the UI event handling, and Stax / Flex (about 2.2 KB of stack once the BSS is placed) cannot run the
++     signing core there; from GET_NONCE the stack depth is that of the 2.3.x SIGN_ALL;
++   - rejected: `0x6985` (`SWO_CONDITIONS_NOT_SATISFIED`); no signature, and the message and the seed are cleared
++     (start again from INIT);
++   - signing failure after approval: `0x6A80` on GET_NONCE.
++5. **Lock.** While the review is open, every `FALCON_LR_SIGN` APDU (any P1) and `FALCON_LR_KEYGEN` is refused with
++   `0x6A80`, so that the hash and seed that were reviewed are the ones signed. GET_SIG has nothing to return.
++
++FEED_SEED goes through the same review: it only selects the signing seed (deterministic signatures for KATs and
++reproducibility tests) and is shown as such. No production build signs without the review. The archived core
++(`FALCON_CORE=legacy`, INS `0x30`..`0x34`) has no review and only builds with `TEST_INS=1`.
++
++### SET_SETTING (test builds only)
++
++Compiled only with `TEST_INS=1` (or `DEBUG=1`), `0x6D00` otherwise. `P1` = setting id (`0x00` = blind signing),
++`P2` = value (`0x00` off, `0x01` on), `Lc = 0`; anything else is `0x6A86` or `0x6A87`. It lets the functional tests
++put the device in a known state without the Settings UI; it does not bypass the SIGN_ALL review.
++
++### Falcon status words
++
++| SW | Name | Meaning |
++| --- | --- | --- |
++| `9000` | `SWO_SUCCESS` | success (SIGN_ALL: approved by the user) |
++| `6985` | `SWO_CONDITIONS_NOT_SATISFIED` | SIGN_ALL rejected by the user on the device |
++| `B00A` | `SW_BLIND_SIGNING_DISABLED` | SIGN_ALL refused: Blind signing is off in Settings |
++| `6A80` | `SWO_INCORRECT_DATA` | state error: no key for this seed, message or seed missing, no signature, review in progress, signing failure |
++| `6A86` | `SWO_INCORRECT_P1_P2` | bad P1 or logn |
++| `6A87` | `SWO_WRONG_DATA_LENGTH` | bad Lc |
++| `6D00` | `SWO_INVALID_INS` | unknown INS (including SET_SETTING on a production build) |
++
++`0xB00A` is also the tree-MAC failure of INS `0x33` in the archived legacy core (test builds only); the two never
++come from the same INS.
++
++## Boilerplate APDUs (inherited)
+ 
+ ### GET BOILERPLATE PUBLIC ADDRESS
+ 
+@@ -60,6 +126,8 @@ The address can be optionally checked on the device before being returned.
+ #### Description
+ 
+ This command signs a Boilerplate transaction after having the user validate the transactions parameters.
++A transaction whose memo is `Blind-sign` takes the blind-signing review and is refused with `0xB00A` unless Blind
++signing is enabled in Settings.
+ 
+ The input data is the RLP encoded transaction streamed to the device in 255 bytes maximum data chunks.
+ 
+@@ -386,13 +454,13 @@ The following standard Status Words are returned for all APDUs.
+ 
+ | SW       | SW name                      | Description                                 |
+ | ---      | ---                          | ---                                         |
+-|   6985   | SWO_CONDITIONS_NOT_SATISFIED | Rejected by user                            |
++|   6985   | SWO_CONDITIONS_NOT_SATISFIED | Rejected by user (or bad state)             |
+ |   6A86   | SWO_INCORRECT_P1_P2          | Either P1 or P2 is incorrect                |
+ |   6A87   | SWO_WRONG_DATA_LENGTH        | Lc or minimum APDU length is incorrect      |
+ |   6D00   | SWO_INVALID_INS              | No command exists with INS                  |
+ |   6E00   | SWO_INVALID_CLA              | Bad CLA used for this application           |
+ |   6A80   | SWO_INCORRECT_DATA           | Failed to parse raw transaction             |
+-|   6985   | SWO_CONDITIONS_NOT_SATISFIED | Security issue with bad state               |
+ |   6600   | SWO_SECURITY_ISSUE           | Signature of raw transaction failed         |
+ |   B009   | SW_INVALID_DYNAMIC_TOKEN     | Dynamic token TLV parsing/validation failed |
++|   B00A   | SW_BLIND_SIGNING_DISABLED    | Blind signing disabled in Settings          |
+ |   9000   | OK                           | Success                                     |
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8dabcb3..41f9b56 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
++## [2.4.0] - 2026-12-16
++
++### Added
++- On-device confirmation of every Falcon signature: `FALCON_LR_SIGN` SIGN_ALL (INS 0x53, P1 0x10) opens a
++  blind-signing review (`nbgl_useCaseReviewBlindSigning`, all NBGL devices) showing the scheme (Falcon-512 /
++  Falcon-1024), the 32-byte hash in hex and the origin of the signing seed (Device RNG / Host-supplied), then
++  Approve / Reject. The APDU is answered from the review callback: `0x9000` once approved, `0x6985` on rejection
++  (message and seed cleared). `src/ui/nbgl_display_falcon_sign.c`.
++- Settings > **Blind signing** switch (NVM, off by default, warning to confirm when turning it on), as in
++  ecml-signer. While it is off, SIGN_ALL is refused with `SW_BLIND_SIGNING_DISABLED` (`0xB00A`) without any screen.
++  The Boilerplate "Blind-sign" memo flow of SIGN_TX is gated the same way.
++- `SET_SETTING` (INS 0x0D, ported from ecml-signer) and the `TEST_INS=1` build switch (`HAVE_TEST_INS`, implied by
++  `DEBUG=1`): test-only, absent from production builds.
++- `tools/sim/sim_review` (host simulation of the review with a simulated screen, `ui_sim.c`) and
++  `tools/speculos/test_sign_review.py` (Speculos driver: approve, reject, FEED_SEED, Settings path).
++
++### Changed
++- The signature is computed by the first GET_NONCE after the approval (in APDU context: the review callback is
++  too deep for the ~2.2 KB stack of Stax / Flex); any other SIGN APDU in between drops the approval, and GET_SIG
++  needs GET_NONCE first.
++- FEED_SEED signatures go through the same review (shown as "Host-supplied"); no build signs without it.
++- The review reuses the Boilerplate review's `pairs` / `pairList` and keeps the hash string in `g_falcon_lr.out`:
++  no new BSS (Nano S+ `_ebss` 0x8348 vs 0x8354 in 2.3.1, Stax / Flex 0x870e vs 0x871a).
++- While a review is open, `FALCON_LR_SIGN` and `FALCON_LR_KEYGEN` APDUs are refused with `0x6A80`.
++- `internal_storage_t` is now `{ blind_signing_allowed, initialized }` with a new magic (`0xB5`): the Boilerplate
++  dummy switches are gone, and an NVM written by an earlier layout is re-initialized (Blind signing off).
++- `FALCON_CORE=legacy` (archived core, signs without review) is refused by the Makefile unless `TEST_INS=1`.
++- `tools/sim/build.sh` builds `sim_review` and `sim_lowram` (which now approves each review and turns Blind signing
++  on through SET_SETTING); `shim/os.h` includes `stdbool.h`.
++- `g_falcon_lr` unchanged (29 848 B).
++
++### Compatibility
++- Hosts must enable Blind signing on the device once, then wait for the user on SIGN_ALL (no short timeout) and
++  handle `0x6985` and `0xB00A`. The APDU sequence itself is unchanged.
++
+ ## [2.1.0] - 2023-10-06
+ 
+ ### Changed
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 6852a49..ccfebac 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -22,3 +22,29 @@ Keep the legacy core selectable (`FALCON_CORE=legacy`) until the device measurem
+ - The c-fn-dsa-alt Cortex-M4 assembly is unusable as-is on the M35P (DSP instructions, FPU scratch registers):
+   start in C, then port `sign_fpr` (base Thumb-2) and, if measurements justify it, the NTT and Keccak routines.
+ - SCA-protected sampler: same countermeasure, ~×6 on the signature (measured on host), 1 216 B of BSS workspace.
++
++## ADR-0004 — On-device confirmation of every Falcon signature
++
++**Status**: accepted (Speculos-validated, device validation pending).
++
++**Context**: up to 2.3.1, `FALCON_LR_SIGN` SIGN_ALL signed whatever 32-byte hash the host fed, without any
++screen: any host with access to the open app could sign. The device only ever sees a hash, so it cannot show what
++is signed. The sister app ecml-signer already handles this case (bare-hash signing) as blind signing: an opt-in
++Settings switch (`0xB00A` while off) plus the SDK blind-signing review, answered asynchronously from its callback.
++
++**Decision**: do the same here. SIGN_ALL is refused with `0xB00A` unless Settings > Blind signing is on (NVM, off by
++default, warning on enabling), then opens `nbgl_useCaseReviewBlindSigning` with the scheme, the hash and the seed
++origin, and the callback answers `0x9000` (approved) or `0x6985`; the approved signature is computed by the next
++GET_NONCE, in APDU context, because the callback runs deep in the UI event handling and Stax / Flex (about
++2.2 KB of stack) overflow there (seen under Speculos), while the GET_NONCE depth equals the 2.3.x SIGN_ALL one. The other Falcon APDUs that could change
++the reviewed data are refused while the review is open. FEED_SEED is not exempted: it only picks the seed, so it
++goes through the same review, labelled "Host-supplied"; KAT runs approve on the device or under Speculos. The
++legacy core, which has no review, is confined to `TEST_INS=1` builds.
++
++**Consequences**:
++- No production build signs without the user; the host waits on SIGN_ALL for as long as the user takes, and
++  GET_NONCE carries the signing time.
++- No new BSS: Stax / Flex stack margin is thin (pre-existing); the review shares the Boilerplate review buffers.
++- Same status words as ecml-signer (`0x6985`, `0xB00A`): one host-side mapping for both apps.
++- The review cannot prove what the hash commits to; that stays the host's job (as for any blind signing).
++- Tests: `tools/sim/sim_review` (simulated screen) and `tools/speculos/test_sign_review.py` (ELF under Speculos).
+diff --git a/Makefile b/Makefile
+index cb8c521..d80c3e2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -29,8 +29,8 @@ APPNAME := FALCON1024
+ 
+ # Application version
+ APPVERSION_M = 2
+-APPVERSION_N = 3
+-APPVERSION_P = 1
++APPVERSION_N = 4
++APPVERSION_P = 0
+ APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
+ 
+ # Application source files
+@@ -105,6 +105,26 @@ VARIANT_VALUES = BOL
+ # Enabling DEBUG flag will enable PRINTF for speculos
+ #DEBUG = 1
+ 
++# Test-only instructions (HAVE_TEST_INS), never in a production build:
++#   SET_SETTING (0x0d)  writes an NVM setting (blind signing) without the
++#                       Settings UI, for the functional tests.
++# DEBUG=1 implies TEST_INS=1. Object files do not depend on DEFINES: always
++# `rm -rf build/<target>` when switching TEST_INS on or off.
++ifeq ($(DEBUG), 1)
++    TEST_INS = 1
++endif
++ifeq ($(TEST_INS), 1)
++    DEFINES += HAVE_TEST_INS
++endif
++
++# The archived v0.7.0 core signs (INS 0x33) without any on-device
++# confirmation: it is not allowed in a production build.
++ifeq ($(FALCON_CORE),legacy)
++ifneq ($(TEST_INS), 1)
++$(error FALCON_CORE=legacy signs without on-device confirmation: test builds only (add TEST_INS=1))
++endif
++endif
++
+ # Enabling DEBUG_OVER_USB flag will enable PRINTF over USB
+ # This will force DISABLE_OS_IO_STACK_USE and add USB CDC profile
+ # The log can be displayed using a COM port terminal
+diff --git a/README.md b/README.md
+index db4d6a0..afe482f 100644
+--- a/README.md
++++ b/README.md
+@@ -5,7 +5,8 @@ signing core ([c-fn-dsa-alt](https://github.com/pornin/c-fn-dsa-alt), September
+ backward compatibility: the signatures verify with the Falcon Round 3 reference `verify_raw`, the PQClean
+ KAT-validated JS verifiers and the ZKNOX on-chain verifiers, unchanged.
+ 
+-One APDU signs. Key generation and signing run in a 27 648-byte working area, without expanded key, LDL tree,
++One APDU signs, after the user has reviewed and approved it on the device (scheme and hash, blind-signing
++warning; Blind signing must be enabled in the app Settings). Key generation and signing run in a 27 648-byte working area, without expanded key, LDL tree,
+ NVM tree or host round trip. The private key is persisted per degree in the secure element's NVM, so a fresh
+ session signs directly. An SCA-protected Gaussian sampler (Lin et al., PKC 2025) is selectable at build time.
+ 
+@@ -66,11 +67,14 @@ still passes on them (14/14). FN-DSA proper lives in a separate ZKNOX repository
+ 
+ ```
+ src/falcon_lowram/                    Pornin's core in Falcon mode (see its README)
+-src/handler/handler_falcon_lowram.c   APDUs 0x50..0x54, session seed, NVM persistence
++src/handler/handler_falcon_lowram.c   APDUs 0x50..0x54, session seed, NVM persistence, SIGN_ALL review gate
++src/ui/nbgl_display_falcon_sign.c     SIGN_ALL review screen (NBGL, all devices)
++src/ui/menu_nbgl.c                    Settings: Blind signing switch (NVM, off by default)
+ src/handler/falcon_lowram_nvm.h       NVM key records
+ src/zknox/keys/derive.c               SLIP-10 seed derivation (Falcon-1024 and Falcon-512 modifiers)
+ src/falcon_core.h                     core selection (lowram | legacy)
+-tools/sim/                            host simulation of the handlers with a BOLOS shim
++tools/sim/                            host simulation of the handlers with a BOLOS shim and a simulated review screen
++tools/speculos/                       Speculos driver of the review (Nano S+ / Nano X)
+ js/                                   device test and JS verifiers
+ legacy/                               v0.7.0 core, handlers, harness and README (archived)
+ ```
+@@ -103,25 +107,66 @@ CLA `0xE0`. All INS take `P2 = logn`: `9` (Falcon-512) or `10` (Falcon-1024).
+ | | | `0x06` FEED_MSG | 32 bytes (hash of the payload) | — |
+ | | | `0x08` FEED_SEED | 40 bytes | deterministic signature (test, KAT) |
+ | | | `0x09` GEN_SEED | — | 40-byte seed from the TRNG |
+-| | | `0x10` SIGN_ALL | — | signs; one signature per seed |
+-| | | `0x91` GET_NONCE | — | 40-byte nonce |
++| | | `0x10` SIGN_ALL | — | on-device review; `0x9000` = approved (see below) |
++| | | `0x91` GET_NONCE | — | 40-byte nonce; computes the approved signature on first call (one per seed) |
+ | `0x54` | `FALCON_LR_GET_SIG` | chunk index | — | 255-byte chunks of s2 (int16 host order), 2n bytes |
++| `0x0D` | `SET_SETTING` | setting id (`0x00` = blind signing) | — | `TEST_INS=1` builds only: P2 = `0`/`1` writes the setting |
++
++### User confirmation (SIGN_ALL)
++
++The device only receives a 32-byte hash, so every Falcon signature is **blind signing**:
++
++1. `SIGN_ALL` is refused with `0xB00A` (`SW_BLIND_SIGNING_DISABLED`, same value as ecml-signer) unless the user has
++   turned on **Settings > Blind signing** (stored in NVM, off on a fresh install, enabling it asks to confirm a
++   warning).
++2. Otherwise the device shows the SDK blind-signing review (`nbgl_useCaseReviewBlindSigning`): the
++   "Blind signing ahead" warning, then *Review Falcon signature*, **Scheme** (Falcon-512 or Falcon-1024 from P2),
++   **Hash** (the 32 bytes of FEED_MSG in hex), **Signing seed** (*Device RNG* after GEN_SEED, *Host-supplied* after
++   FEED_SEED), then *Accept risk and sign* / *Reject*.
++3. The APDU stays unanswered while the review is open (no host timeout should be shorter than the time the user
++   needs). Approve: `0x9000`; the next GET_NONCE computes the signature (it takes the signing time), then GET_SIG
++   as before. Any other SIGN APDU in between drops the approval. Reject: `0x6985`, no signature, and the message
++   and seed are cleared (start again from INIT). The signature is computed in GET_NONCE rather than in the review
++   callback because the callback runs deep in the UI event handling, where Stax / Flex (about 2.2 KB of stack)
++   have no room for the signing core.
++4. While the review is open, every `FALCON_LR_SIGN` and `FALCON_LR_KEYGEN` APDU is refused with `0x6A80`, so the
++   reviewed hash is the signed hash.
++
++FEED_SEED (deterministic signature, KATs) goes through the same review, which shows the seed as *Host-supplied*:
++the KAT flows stay reproducible (approve on the device, or automatically under Speculos) and no build signs
++without confirmation. The archived core (`FALCON_CORE=legacy`, INS 0x30..0x34) has no review: the Makefile
++refuses it unless `TEST_INS=1`.
+ 
+ Verification (Falcon Round 3): `c = hash_to_point(SHAKE256(nonce ‖ msg))`, `s1 = c − s2·h mod q`,
+ `‖(s1, s2)‖² ≤ 34034726` (512) or `70265242` (1024). The host applies the Falcon compressed encoding to s2 if it
+ needs the standard signature format.
+ 
+-Status words: `0x9000` success, `0x6A86` bad P1/P2 (including an unsupported logn), `0x6A87` bad length,
+-`0x6A80` state error (no key for this seed, message or seed missing, signature not available).
++Status words:
++
++| SW | Meaning |
++|----|---------|
++| `0x9000` | success |
++| `0x6985` | rejected by the user on the device (`SWO_CONDITIONS_NOT_SATISFIED`) |
++| `0xB00A` | blind signing disabled in Settings: SIGN_ALL refused without any screen (`SW_BLIND_SIGNING_DISABLED`) |
++| `0x6A86` | bad P1/P2 (including an unsupported logn) |
++| `0x6A87` | bad length |
++| `0x6A80` | state error: no key for this seed, message or seed missing, signature not available, review in progress |
++| `0x6D00` | unknown INS (`SET_SETTING` on a production build) |
+ 
+ ## Build options
+ 
+ ```
+ make                          # FALCON_CORE=lowram, FALCON_SCA_PROTECT=1
+ make FALCON_SCA_PROTECT=0     # plain sampler
+-make FALCON_CORE=legacy       # archived v0.7.0 core from legacy/src (unmaintained)
++make TEST_INS=1               # + SET_SETTING (0x0D) for the functional tests; never for a release
++make FALCON_CORE=legacy TEST_INS=1   # archived v0.7.0 core (unmaintained, signs without review: test only)
+ ```
+ 
++Built for this change with the Ledger C SDK v27.5.2 (API level 27, the one of Speculos 0.27.8) and Ubuntu
++`clang` 18 + `gcc-arm-none-eabi`: nanos2, stax, flex and apex_p link. nanox does not link (`.bss` too large by
++~5 KB), as before this change. Stax and Flex have only ~2.2 KB of stack once the BSS is placed: the margin of the
++signing path is thin (it was already), so any new BSS on those targets must be checked under Speculos.
++
+ The Nano S+ target is `cortex-m35p+nodsp -msoft-float`. Pornin's Cortex-M4 assembly uses DSP instructions and
+ FPU registers as scratch, so the C paths are compiled for now. Two of his assembly files are DSP-free
+ (`sign_sampler`, `codec`) and the Falcon reference's fpr assembly is plain Thumb-2: candidates for a later port.
+@@ -143,12 +188,24 @@ Falcon-1024 signature, 17.4 s protected, at 32 MHz).
+ 
+ ## Testing
+ 
+-- `tools/sim`: `./build.sh [SCA=0|1] && python3 derive_seed.py && ./sim_lowram [N]` drives the unmodified
+-  handlers through `apdu_dispatcher()` with a BOLOS shim (yellow×12 seeds derived on host). It checks the
+-  public keys against a host run of the keygen, verifies every signature with the archived Falcon reference
+-  `verify_raw`, replays a signature after a simulated restart without KEYGEN (byte-identical with the same
+-  seed), checks that a repeated KEYGEN writes nothing to NVM, and reports ‖s‖² statistics against 2n·σ².
+-- `js/falcon-lowram-test.js [logn] [count] [--seeded]`: device flow with per-APDU timings and JS verification.
++- `tools/sim`: `./build.sh [SCA=0|1] && python3 derive_seed.py && ./sim_review && ./sim_lowram [N]` drives the
++  unmodified handlers through `apdu_dispatcher()` with a BOLOS shim (yellow×12 seeds derived on host) and a
++  simulated review screen (`ui_sim.c`). `sim_review` covers the confirmation: `0xB00A` while blind signing is
++  off, review contents (scheme, hash, seed origin), APDUs refused while the review is open, approve (`0x9000`,
++  signature verified by the Falcon reference `verify_raw`), reject (`0x6985`, nothing left to fetch), FEED_SEED
++  through the review (deterministic; the Falcon-1024 vector is byte-identical to the Speculos run), display
++  failure. `sim_lowram` approves every review and checks the public keys against a host run of the keygen,
++  verifies every signature, replays a signature after a simulated restart without KEYGEN (byte-identical with
++  the same seed), checks that a repeated KEYGEN writes nothing to NVM, and reports ‖s‖² statistics against 2n·σ².
++- `tools/speculos/test_sign_review.py`: the same flows on the real ELF under Speculos (Nano S+), with the
++  buttons driven through the REST API: keys vs the vectors below, `0xB00A` by default, review screens read
++  back (scheme, hash, seed origin), approve and verify (Falcon-512 and Falcon-1024), reject at the end of the
++  review and on the warning, FEED_SEED twice (identical, sha256 `ee4708f8…` for SHA-256("approve 10") and
++  seed 00..27). `--production` runs on a release build and enables Blind signing through the Settings UI;
++  `--touch` drives Stax / Flex (Continue anyway, page arrows, Hold to sign, Reject / Yes, reject, Back to safety).
++  Passed on nanos2 (TEST_INS and release), stax and flex (TEST_INS; release: `0xB00A` checks).
++- `js/falcon-lowram-test.js [logn] [count] [--seeded]`: device flow with per-APDU timings and JS verification
++  (enable Blind signing first, and approve each signature on the device).
+ - `js/kat_validation`: the JS verifier against the PQClean Falcon-1024 KATs.
+ 
+ Test vectors, mnemonic `yellow × 12`, no passphrase (SHA-256 of the raw h):
+@@ -162,6 +219,9 @@ Signatures are randomized (TRNG seed) unless FEED_SEED is used.
+ 
+ ## Security notes
+ 
++- No signature without the user: SIGN_ALL needs Blind signing enabled and an on-screen approval. The review can
++  only show the hash; checking that it is the hash of the intended payload is up to the host.
++
+ - The SCA-hardened build targets the half-Gaussian and sign leakages of the integer Gaussian sampler
+   (Guerreau et al. 2022; Zhang, Lin, Yu, Wang 2023): with the Lin et al. countermeasure the single-trace
+   template accuracy drops to about 58–62 %, below the 65 % threshold above which their key recovery needs
+diff --git a/js/README.md b/js/README.md
+index 7adb65b..d8b2260 100644
+--- a/js/README.md
++++ b/js/README.md
+@@ -2,7 +2,8 @@
+ 
+ - `falcon-lowram-test.js` — device test of the low-RAM Falcon core (INS 0x50..0x54): KEYGEN, GET_PK, N signatures
+   (TRNG or seeded), GET_NONCE, GET_SIG, `verify_raw` on the host, per-APDU timings.
+-  `node falcon-lowram-test.js 10 5`, `node falcon-lowram-test.js 9 2 --seeded`.
++  `node falcon-lowram-test.js 10 5`, `node falcon-lowram-test.js 9 2 --seeded`. App >= 2.4.0: enable Blind signing in
++  the app Settings, then approve each signature on the device.
+ - `falcon512-verify.js`, `falcon1024-verify.js` — Falcon Round 3 verification in pure JS (`hashToPoint`, `verifyRaw`),
+   bounds 34034726 / 70265242. `falcon1024-kat-verify.js` + `kat_validation/` validate the verifier against the
+   PQClean Falcon-1024 KATs (`node kat_validation/validate_pqclean_kat.js`).
+diff --git a/js/falcon-lowram-test.js b/js/falcon-lowram-test.js
+index 2376d9f..4e22664 100644
+--- a/js/falcon-lowram-test.js
++++ b/js/falcon-lowram-test.js
+@@ -12,6 +12,10 @@
+  *     --seeded  deterministic signatures (FEED_SEED with a fixed 40-byte seed): two runs
+  *               on the same device must give byte-identical signatures
+  *
++ * App >= 2.4.0: enable Settings > Blind signing on the device first (else SIGN_ALL fails with 0xB00A),
++ * then approve each signature on the device (0x6985 if rejected). SIGN_ALL returns once the user has
++ * approved (its timing is the user's); the device signs during the next GET_NONCE (signing time).
++ *
+  * Timings are wall-clock per APDU (USB HID round trips included).
+  */
+ 'use strict';
+@@ -29,6 +33,8 @@ async function apdu(t, ins, p1, p2, data = Buffer.alloc(0)) {
+     const t0 = Date.now();
+     const r = await t.exchange(buf);
+     const sw = (r[r.length - 2] << 8) | r[r.length - 1];
++    if (sw === 0x6985) throw new Error(`INS ${ins.toString(16)} P1 ${p1.toString(16)}: rejected on the device (sw=6985)`);
++    if (sw === 0xB00A) throw new Error(`INS ${ins.toString(16)} P1 ${p1.toString(16)}: enable Settings > Blind signing on the device (sw=b00a)`);
+     if (sw !== SW_OK) throw new Error(`INS ${ins.toString(16)} P1 ${p1.toString(16)} failed: sw=${sw.toString(16)}`);
+     return { data: r.slice(0, r.length - 2), ms: Date.now() - t0 };
+ }
+@@ -60,12 +66,14 @@ async function pull(t, ins, logn, total) {
+         await apdu(t, INS.SIGN, P1.FEED_MSG, logn, msg);
+         if (seeded) await apdu(t, INS.SIGN, P1.FEED_SEED, logn, Buffer.alloc(40, 0xA0 + it));
+         else await apdu(t, INS.SIGN, P1.GEN_SEED, logn);
++        console.log(`sig ${it}: approve on the device (hash ${msg.toString('hex').toUpperCase()})`);
+         const rs = await apdu(t, INS.SIGN, P1.SIGN_ALL, logn);
+-        const nonce = (await apdu(t, INS.SIGN, P1.GET_NONCE, logn)).data;
++        const rn = await apdu(t, INS.SIGN, P1.GET_NONCE, logn);
++        const nonce = rn.data;
+         const sig = await pull(t, INS.GET_SIG, logn, 2 * n);
+         const hm = verify.hashToPoint(nonce, msg);
+         const ok = verify.verifyRaw(hm, sig.data, pk);
+-        console.log(`sig ${it}: SIGN_ALL ${rs.ms} ms, GET_SIG ${sig.ms} ms, verify_raw ${ok ? 'VALID' : 'INVALID'}` +
++        console.log(`sig ${it}: review ${rs.ms} ms, sign (GET_NONCE) ${rn.ms} ms, GET_SIG ${sig.ms} ms, verify_raw ${ok ? 'VALID' : 'INVALID'}` +
+                     (seeded ? `, sha256 ${crypto.createHash('sha256').update(sig.data).digest('hex').slice(0, 16)}…` : ''));
+         if (!ok) process.exitCode = 1;
+     }
+diff --git a/src/apdu/dispatcher.c b/src/apdu/dispatcher.c
+index 7863a37..22d7a98 100644
+--- a/src/apdu/dispatcher.c
++++ b/src/apdu/dispatcher.c
+@@ -20,6 +20,7 @@
+ #include "get_public_key.h"
+ #include "sign_tx.h"
+ #include "provide_token_info.h"
++#include "test_settings.h"
+ 
+ #include "falcon_core.h"
+ #if FALCON_CORE_LEGACY
+@@ -99,6 +100,17 @@ int apdu_dispatcher(const command_t *cmd) {
+             buf.offset = 0;
+             return handler_provide_token_info(&buf);
+ 
++#ifdef HAVE_TEST_INS
++        // Test-only INS: absent from production builds (see TEST_INS in the
++        // Makefile). An unknown INS falls through to SWO_INVALID_INS below.
++        case SET_SETTING:
++            // Takes everything in P1/P2; no data expected.
++            if (cmd->lc != 0) {
++                return io_send_sw(SWO_WRONG_DATA_LENGTH);
++            }
++            return handler_set_setting(cmd->p1, cmd->p2);
++#endif  // HAVE_TEST_INS
++
+         /* ---- Falcon-1024 post-quantum signature ---- */
+ #if FALCON_CORE_LOWRAM
+         case FALCON_LR_KEYGEN:
+diff --git a/src/app_main.c b/src/app_main.c
+index 927a2a4..fbc4e92 100644
+--- a/src/app_main.c
++++ b/src/app_main.c
+@@ -68,11 +68,11 @@ void app_main() {
+     init_dynamic_token_storage();
+ 
+     // Initialize the NVM data if required
+-    if (N_storage.initialized != 0x01) {
++    if (N_storage.initialized != N_STORAGE_MAGIC) {
+         internal_storage_t storage;
+-        storage.dummy1_allowed = 0x00;
+-        storage.dummy2_allowed = 0x00;
+-        storage.initialized = 0x01;
++        // Blind signing is opt-in: default OFF on a fresh install.
++        storage.blind_signing_allowed = 0x00;
++        storage.initialized = N_STORAGE_MAGIC;
+         nvm_write((void *) &N_storage, &storage, sizeof(internal_storage_t));
+     }
+ 
+diff --git a/src/globals.h b/src/globals.h
+index 5a38dfb..7e30eb8 100644
+--- a/src/globals.h
++++ b/src/globals.h
+@@ -7,13 +7,25 @@
+ 
+ extern global_ctx_t G_context;
+ typedef struct internal_storage_t {
+-    uint8_t dummy1_allowed;
+-    uint8_t dummy2_allowed;
+-    uint8_t initialized;
++    // Blind signing: allow FALCON_LR_SIGN SIGN_ALL, whose review screen can only
++    // show the 32-byte hash, never what it commits to. OFF on first boot; the
++    // user must enable it in Settings, behind a confirmation (same setting and
++    // semantics as the sister app ecml-signer).
++    uint8_t blind_signing_allowed;
++    uint8_t initialized;  // N_STORAGE_MAGIC once initialized
+ } internal_storage_t;
+ extern const internal_storage_t N_storage_real;
+ #define N_storage (*(volatile internal_storage_t *) PIC(&N_storage_real))
+ 
++// Not 0x01: the previous layout (dummy1, dummy2, initialized = 0x01) must not
++// be mistaken for an initialized one if the NVM ever survives an update.
++#define N_STORAGE_MAGIC 0xB5
++
++/**
++ * True when the user has opted in to blind signing in Settings.
++ */
++#define BLIND_SIGNING_ALLOWED() (N_storage.blind_signing_allowed == 0x01)
++
+ #define SIG_MAX_SIZE 2420
+ 
+ /* v0.6.0 + Dilithium-stripped: Falcon-1024 only, no Dilithium / no hybrid.
+@@ -30,16 +42,21 @@ extern const internal_storage_t N_storage_real;
+ #define FALCON_LR_AREA_SIZE 27648
+ typedef struct {
+     uint64_t area[FALCON_LR_AREA_SIZE / 8];
+-    uint8_t  out[41 + 2048];    /* 0x30+logn | nonce(40) | s2 raw int16 */
++    uint8_t  out[41 + 2048];    /* 0x30+logn | nonce(40) | s2 raw int16; hash hex string of the
++                                   SIGN_ALL review while it is open (no signature then) */
+     uint8_t  msg[32];
+     uint8_t  sign_seed[40];
+     uint8_t  seed[32];          /* session seed (SLIP-10), never in NVM */
+     uint8_t  seed_ready;        /* logn whose seed is cached, or 0 */
+     uint8_t  msg_ready;
+-    uint8_t  sseed_ready;
++    uint8_t  sseed_ready;       /* 0, FALCON_LR_SEED_TRNG or FALCON_LR_SEED_HOST */
+     uint8_t  sig_ready;         /* logn of the signature in out[], or 0 */
++    uint8_t  review_logn;       /* logn of the SIGN_ALL under on-screen review, or 0 */
++    uint8_t  approved_logn;     /* logn of an approved SIGN_ALL not signed yet, or 0 */
+ } falcon_lr_storage_t;
+ extern falcon_lr_storage_t g_falcon_lr;
++#define FALCON_LR_SEED_TRNG 1   /* GEN_SEED */
++#define FALCON_LR_SEED_HOST 2   /* FEED_SEED (deterministic, host-chosen) */
+ #endif
+ 
+ #if FALCON_CORE_LEGACY
+diff --git a/src/handler/handler_falcon_lowram.c b/src/handler/handler_falcon_lowram.c
+index f6a900b..d3e9bb4 100644
+--- a/src/handler/handler_falcon_lowram.c
++++ b/src/handler/handler_falcon_lowram.c
+@@ -9,6 +9,18 @@
+  * Key material at rest: NVM record per degree (falcon_lowram_nvm.h), bound to
+  * key_id = SHAKE256("falcon-key-id" || seed). The seed is cached per session
+  * in g_falcon_lr.seed (tag g_falcon_lr.seed_ready = logn) and never written to NVM.
++ *
++ * User consent: SIGN_ALL never signs on its own. It is refused unless Blind
++ * signing is enabled in Settings (the device only sees a hash), then it opens
++ * an on-screen review (ui_display_falcon_sign) and returns without answering;
++ * the review callback calls handler_falcon_lr_sign_choice(), which answers
++ * 0x9000 on approval or 0x6985 on rejection. While the review is open, every
++ * APDU that could change what gets signed (SIGN, KEYGEN) is refused.
++ *
++ * The approved signature is computed by the next GET_NONCE, in APDU context:
++ * the review callback runs deep inside the UI event handling, and Stax / Flex
++ * do not have the stack the signing core needs there. Any other SIGN APDU in
++ * between drops the approval; GET_SIG needs GET_NONCE first.
+  */
+ #include <stdint.h>
+ #include <string.h>
+@@ -20,6 +32,7 @@
+ 
+ #include "../sw.h"
+ #include "../globals.h"
++#include "../ui/display.h"
+ #include "handler_falcon_lowram.h"
+ #include "falcon_lowram_nvm.h"
+ #include "fndsa.h"   /* src/falcon_lowram: c-fn-dsa-alt in Falcon mode */
+@@ -89,6 +102,7 @@ int handler_falcon_lr_keygen(buffer_t *cdata, uint8_t p1, uint8_t p2) {
+     key_view_t kv;
+     if (p1 != 0 || !key_view(logn, &kv)) return io_send_sw(SWO_INCORRECT_P1_P2);
+     if (cdata->size != 0) return io_send_sw(SWO_WRONG_DATA_LENGTH);
++    if (g_falcon_lr.review_logn) return io_send_sw(SWO_INCORRECT_DATA);   /* review open */
+ 
+     uint8_t id[32];
+     if (!session_seed(logn, id)) return io_send_sw(SWO_INCORRECT_DATA);
+@@ -162,10 +176,34 @@ int handler_falcon_lr_get_pk(buffer_t *cdata, uint8_t p1, uint8_t p2) {
+ /* ===================================================================== *
+  * SIGN
+  * ===================================================================== */
++bool handler_falcon_lr_sign_choice(bool approved) {
++    unsigned logn = g_falcon_lr.review_logn;
++    g_falcon_lr.review_logn = 0;
++    if (logn == 0) {               /* no review pending: nothing to answer */
++        return false;
++    }
++    if (!approved) {
++        /* A rejected request leaves nothing behind. */
++        g_falcon_lr.msg_ready = 0;
++        g_falcon_lr.sseed_ready = 0;
++        explicit_bzero(g_falcon_lr.sign_seed, sizeof g_falcon_lr.sign_seed);
++        io_send_sw(SWO_CONDITIONS_NOT_SATISFIED);
++        return false;
++    }
++    g_falcon_lr.approved_logn = (uint8_t)logn;
++    io_send_sw(SWO_SUCCESS);
++    return true;
++}
++
+ int handler_falcon_lr_sign(buffer_t *cdata, uint8_t p1, uint8_t p2) {
+     unsigned logn = p2;
+     key_view_t kv;
+     if (!key_view(logn, &kv)) return io_send_sw(SWO_INCORRECT_P1_P2);
++    /* A SIGN_ALL is under review: nothing may change the message, the seed or
++     * the output until the user has answered. */
++    if (g_falcon_lr.review_logn) return io_send_sw(SWO_INCORRECT_DATA);
++    /* An approval is only good for the GET_NONCE that follows. */
++    if (p1 != 0x91) g_falcon_lr.approved_logn = 0;
+ 
+     switch (p1) {
+     case 0x00: /* INIT */
+@@ -185,36 +223,57 @@ int handler_falcon_lr_sign(buffer_t *cdata, uint8_t p1, uint8_t p2) {
+     case 0x08: /* FEED_SEED: 40 bytes, deterministic signature (test / KAT) */
+         if (cdata->size != 40) return io_send_sw(SWO_WRONG_DATA_LENGTH);
+         memcpy(g_falcon_lr.sign_seed, cdata->ptr, 40);
+-        g_falcon_lr.sseed_ready = 1;
++        g_falcon_lr.sseed_ready = FALCON_LR_SEED_HOST;
+         return io_send_sw(SWO_SUCCESS);
+ 
+     case 0x09: /* GEN_SEED: 40 bytes from the TRNG */
+         if (cdata->size != 0) return io_send_sw(SWO_WRONG_DATA_LENGTH);
+         cx_rng_no_throw(g_falcon_lr.sign_seed, 40);
+-        g_falcon_lr.sseed_ready = 1;
++        g_falcon_lr.sseed_ready = FALCON_LR_SEED_TRNG;
+         return io_send_sw(SWO_SUCCESS);
+ 
+-    case 0x10: { /* SIGN_ALL */
++    case 0x10: { /* SIGN_ALL: on-screen review, the response comes from the callback */
+         if (cdata->size != 0) return io_send_sw(SWO_WRONG_DATA_LENGTH);
++        /* The device only sees a hash: blind signing, opt-in (Settings). */
++        if (!BLIND_SIGNING_ALLOWED()) return io_send_sw(SW_BLIND_SIGNING_DISABLED);
+         if (!g_falcon_lr.msg_ready || !g_falcon_lr.sseed_ready) return io_send_sw(SWO_INCORRECT_DATA);
+         uint8_t id[32];
+         if (!session_seed(logn, id) || !key_ok(&kv, id)) return io_send_sw(SWO_INCORRECT_DATA);
+-        size_t n = (size_t)1 << logn;
+-        size_t r = fndsa_falcon_sign_seeded_temp(logn, kv.fgF, g_falcon_lr.msg, 32,
+-                                                 g_falcon_lr.sign_seed, 40,
+-                                                 g_falcon_lr.out, sizeof g_falcon_lr.out,
+-                                                 area_ptr(), 20 * n + 31);
+-        explicit_bzero(area_ptr(), 20 * n + 31);
+-        if (r != 41 + 2 * n) return io_send_sw(SWO_INCORRECT_DATA);
+-        g_falcon_lr.sig_ready = (uint8_t)logn;
+-        g_falcon_lr.sseed_ready = 0;   /* one signature per seed */
+-        return io_send_sw(SWO_SUCCESS);
++        g_falcon_lr.sig_ready = 0;
++        g_falcon_lr.review_logn = (uint8_t)logn;
++        if (ui_display_falcon_sign(logn, g_falcon_lr.msg,
++                                   g_falcon_lr.sseed_ready == FALCON_LR_SEED_HOST) != 0) {
++            g_falcon_lr.review_logn = 0;
++            return io_send_sw(SWO_INCORRECT_DATA);
++        }
++        return 0;   /* answered by handler_falcon_lr_sign_choice() */
+     }
+ 
+-    case 0x91: /* GET_NONCE */
+-        if (g_falcon_lr.sig_ready != logn) return io_send_sw(SWO_INCORRECT_DATA);
++    case 0x91: { /* GET_NONCE: computes the approved signature on first call */
++        if (g_falcon_lr.sig_ready != logn) {
++            /* Signed here, in APDU context, with the same stack depth as the
++             * SIGN_ALL of 2.3.x: the review callback is too deep for Stax / Flex. */
++            if (g_falcon_lr.approved_logn != logn) return io_send_sw(SWO_INCORRECT_DATA);
++            g_falcon_lr.approved_logn = 0;
++            uint8_t id[32];
++            int ok = g_falcon_lr.msg_ready && g_falcon_lr.sseed_ready && session_seed(logn, id) && key_ok(&kv, id);
++            if (ok) {
++                size_t n = (size_t)1 << logn;
++                size_t r = fndsa_falcon_sign_seeded_temp(logn, kv.fgF, g_falcon_lr.msg, 32,
++                                                         g_falcon_lr.sign_seed, 40,
++                                                         g_falcon_lr.out, sizeof g_falcon_lr.out,
++                                                         area_ptr(), 20 * n + 31);
++                explicit_bzero(area_ptr(), 20 * n + 31);
++                ok = (r == 41 + 2 * n);
++            }
++            g_falcon_lr.sseed_ready = 0;   /* one signature per seed */
++            explicit_bzero(g_falcon_lr.sign_seed, sizeof g_falcon_lr.sign_seed);
++            if (!ok) return io_send_sw(SWO_INCORRECT_DATA);
++            g_falcon_lr.sig_ready = (uint8_t)logn;
++        }
+         io_send_response_pointer(g_falcon_lr.out + 1, 40, SWO_SUCCESS);
+         return 0;
++    }
+ 
+     default:
+         return io_send_sw(SWO_INCORRECT_P1_P2);
+diff --git a/src/handler/handler_falcon_lowram.h b/src/handler/handler_falcon_lowram.h
+index 0855ffa..325f60a 100644
+--- a/src/handler/handler_falcon_lowram.h
++++ b/src/handler/handler_falcon_lowram.h
+@@ -13,12 +13,18 @@
+  *        0x10 SIGN_ALL (whole signature, ~20.5 KB temp for 1024) |
+  *        0x91 GET_NONCE (40 bytes). No KEYGEN needed in the session: the
+  *        seed is re-derived and the key read from NVM.
++ *        SIGN_ALL needs the user: refused with SW_BLIND_SIGNING_DISABLED
++ *        (0xB00A) unless Blind signing is enabled in Settings, otherwise the
++ *        scheme and the hash are reviewed on screen and the response is sent
++ *        from the review callback: 0x9000 once approved, 0x6985 if rejected.
++ *        The approved signature is computed by the next GET_NONCE.
+  *   0x54 FALCON_LR_GET_SIG  P1=chunk index. s2 raw int16 host order (2n bytes).
+  *        Falcon verification: c = hash_to_point(SHAKE256(nonce || msg)),
+  *        s1 = c - s2*h mod q, ||(s1, s2)||^2 <= Round 3 bound.
+  */
+ #pragma once
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ #include "buffer.h"
+ 
+@@ -26,3 +32,8 @@ int handler_falcon_lr_keygen(buffer_t *cdata, uint8_t p1, uint8_t p2);
+ int handler_falcon_lr_get_pk(buffer_t *cdata, uint8_t p1, uint8_t p2);
+ int handler_falcon_lr_sign(buffer_t *cdata, uint8_t p1, uint8_t p2);
+ int handler_falcon_lr_get_sig(buffer_t *cdata, uint8_t p1, uint8_t p2);
++
++/* Review outcome of a pending SIGN_ALL (called by the review screen only):
++ * approved -> answer 0x9000 (the next GET_NONCE signs); rejected ->
++ * answer 0x6985. Sends the APDU response itself. Returns true if approved. */
++bool handler_falcon_lr_sign_choice(bool approved);
+diff --git a/src/handler/sign_tx.c b/src/handler/sign_tx.c
+index e554241..18b2241 100644
+--- a/src/handler/sign_tx.c
++++ b/src/handler/sign_tx.c
+@@ -192,8 +192,12 @@ int handler_sign_tx(buffer_t *cdata, uint8_t chunk, bool more, bool is_token_tx)
+             }
+ #endif  // HAVE_SWAP
+ 
+-            // Example to trig a blind-sign flow
++            // Example to trig a blind-sign flow (opt-in, like FALCON_LR_SIGN)
+             if (strcmp((char *) G_context.tx_info.transaction.memo, "Blind-sign") == 0) {
++                if (!BLIND_SIGNING_ALLOWED()) {
++                    G_context.state = STATE_NONE;
++                    return io_send_sw(SW_BLIND_SIGNING_DISABLED);
++                }
+                 return ui_display_blind_signed_transaction();
+             } else if (is_token_tx) {
+                 return ui_display_token_transaction();
+diff --git a/src/handler/test_settings.c b/src/handler/test_settings.c
+new file mode 100644
+index 0000000..0e8927c
+--- /dev/null
++++ b/src/handler/test_settings.c
+@@ -0,0 +1,31 @@
++#include "test_settings.h"
++
++#ifdef HAVE_TEST_INS
++
++#include <stdint.h>
++
++#include "os.h"
++#include "io.h"
++
++#include "globals.h"
++#include "sw.h"
++
++#define SETTING_ID_BLIND_SIGNING 0x00
++
++int handler_set_setting(uint8_t p1, uint8_t p2) {
++    if (p2 > 0x01) {
++        return io_send_sw(SWO_INCORRECT_P1_P2);
++    }
++
++    switch (p1) {
++        case SETTING_ID_BLIND_SIGNING: {
++            uint8_t value = p2;
++            nvm_write((void *) &N_storage.blind_signing_allowed, &value, 1);
++            return io_send_sw(SWO_SUCCESS);
++        }
++        default:
++            return io_send_sw(SWO_INCORRECT_P1_P2);
++    }
++}
++
++#endif  // HAVE_TEST_INS
+diff --git a/src/handler/test_settings.h b/src/handler/test_settings.h
+new file mode 100644
+index 0000000..66d4c8b
+--- /dev/null
++++ b/src/handler/test_settings.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#ifdef HAVE_TEST_INS
++
++#include <stdint.h>
++
++/**
++ * SET_SETTING (INS 0x0D) — test-only write access to the NVM settings
++ * (ported from ecml-signer, same INS and encoding).
++ *
++ * Exists so the functional tests can put the device in a known settings state
++ * without driving the Settings UI, which differs per device. Compiled out of
++ * production builds along with the other test-only instructions; see
++ * HAVE_TEST_INS in the Makefile.
++ *
++ *   P1 = setting id   0x00 = blind signing
++ *   P2 = value        0x00 = off, 0x01 = on
++ *   Lc = 0
++ *
++ * Unknown P1 or a P2 outside {0, 1} returns SWO_INCORRECT_P1_P2.
++ *
++ * The user-facing path (Settings switch with its confirmation screen) is a
++ * separate code path in src/ui/menu_nbgl.c; this instruction deliberately
++ * bypasses it. It does not bypass the SIGN_ALL review.
++ */
++int handler_set_setting(uint8_t p1, uint8_t p2);
++
++#endif  // HAVE_TEST_INS
+diff --git a/src/sw.h b/src/sw.h
+index 062def0..a00f4f3 100644
+--- a/src/sw.h
++++ b/src/sw.h
+@@ -7,6 +7,16 @@
+ #define SW_INVALID_DYNAMIC_TOKEN 0xB009
+ 
+ /**
++ * Status word for a blind-signing operation (FALCON_LR_SIGN SIGN_ALL: the
++ * device only sees a 32-byte hash) refused because the user has not enabled
++ * Blind signing in Settings. Same value and meaning as in ecml-signer.
++ */
++#define SW_BLIND_SIGNING_DISABLED 0xB00A
++
++/**
++ * Legacy core only (FALCON_CORE=legacy, test builds): INS 0x33 reuses 0xB00A
++ * for a tree MAC failure. The two never come from the same INS.
++ *
+  * Status word for Falcon-1024 streaming tree node MAC verification failure.
+  * v0.3.0+: handler_falcon_sign's FEED_TREE_STREAM / FEED_SWAP (L0 auth path)
+  * returns this code when a ct||tag record's tag doesn't verify, so the host
+diff --git a/src/types.h b/src/types.h
+index b307472..9bc5e06 100644
+--- a/src/types.h
++++ b/src/types.h
+@@ -18,6 +18,7 @@ typedef enum {
+     GET_PUBLIC_KEY = 0x05,      /// public key of corresponding BIP32 path
+     SIGN_TX = 0x06,             /// sign transaction with BIP32 path
+     SIGN_TOKEN_TX = 0x07,       /// sign token transaction with BIP32 path and token address
++    SET_SETTING = 0x0D,         /// test-only (HAVE_TEST_INS): write an NVM setting (P1=id, P2=value)
+     PROVIDE_TOKEN_INFO = 0x22,  /// provide dynamic token info via CAL TLV descriptor
+     /* Falcon-1024 post-quantum signature */
+     FALCON_KEYGEN = 0x30,       /// Falcon keygen (BIP-32 derived seed, no host data)
+diff --git a/src/ui/display.h b/src/ui/display.h
+index 740fafe..4a85629 100644
+--- a/src/ui/display.h
++++ b/src/ui/display.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <stdbool.h>  // bool
++#include <stdint.h>   // uint8_t
+ 
+ #if defined(TARGET_NANOX) || defined(TARGET_NANOS2)
+ #define ICON_APP_ZKNOX   C_app_zknox_14px
+@@ -53,3 +54,13 @@ int ui_display_blind_sign_hash(void);
+  * @return 0 if success, negative integer otherwise.
+  */
+ int ui_display_token_transaction(void);
++
++/**
++ * Review of FALCON_LR_SIGN SIGN_ALL (blind signing): scheme, 32-byte hash in
++ * hex, origin of the signing seed, then Approve / Reject. The choice callback
++ * calls handler_falcon_lr_sign_choice(), which sends the APDU response.
++ *
++ * @return 0 if the review is displayed, negative integer otherwise (no
++ *         response sent: the caller answers).
++ */
++int ui_display_falcon_sign(unsigned logn, const uint8_t hash[32], bool host_seed);
+diff --git a/src/ui/menu_nbgl.c b/src/ui/menu_nbgl.c
+index 33f8b9d..04a6463 100644
+--- a/src/ui/menu_nbgl.c
++++ b/src/ui/menu_nbgl.c
+@@ -41,8 +41,8 @@ static const char* const INFO_TYPES[SETTING_INFO_NB] = {"Version", "Developer"};
+ static const char* const INFO_CONTENTS[SETTING_INFO_NB] = {APPVERSION, "Ledger"};
+ 
+ // settings switches definitions
+-enum { DUMMY_SWITCH_1_TOKEN = FIRST_USER_TOKEN, DUMMY_SWITCH_2_TOKEN };
+-enum { DUMMY_SWITCH_1_ID = 0, DUMMY_SWITCH_2_ID, SETTINGS_SWITCHES_NB };
++enum { BLIND_SIGNING_TOKEN = FIRST_USER_TOKEN };
++enum { BLIND_SIGNING_ID = 0, SETTINGS_SWITCHES_NB };
+ 
+ static nbgl_contentSwitch_t switches[SETTINGS_SWITCHES_NB] = {0};
+ 
+@@ -72,11 +72,12 @@ static const nbgl_genericContents_t settingContents = {.callbackCallNeeded = fal
+ static void review_warning_choice(bool confirm) {
+     uint8_t switch_value;
+     if (confirm) {
+-        // toggle the switch value
+-        switch_value = !N_storage.dummy2_allowed;
+-        switches[DUMMY_SWITCH_2_ID].initState = (nbgl_state_t) switch_value;
++        // Only ever reached when turning blind signing ON (turning it OFF needs
++        // no confirmation), so this always enables it.
++        switch_value = 0x01;
++        switches[BLIND_SIGNING_ID].initState = (nbgl_state_t) switch_value;
+         // store the new setting value in NVM
+-        nvm_write((void*) &N_storage.dummy2_allowed, &switch_value, 1);
++        nvm_write((void*) &N_storage.blind_signing_allowed, &switch_value, 1);
+     }
+ 
+     // Reset setting menu to the right page
+@@ -96,32 +97,22 @@ static void controls_callback(int token, uint8_t index, int page) {
+     initSettingPage = page;
+ 
+     uint8_t switch_value;
+-    if (token == DUMMY_SWITCH_1_TOKEN) {
+-        // Dummy 1 switch touched
+-        // toggle the switch value
+-        switch_value = !N_storage.dummy1_allowed;
+-        switches[DUMMY_SWITCH_1_ID].initState = (nbgl_state_t) switch_value;
+-        // store the new setting value in NVM
+-        nvm_write((void*) &N_storage.dummy1_allowed, &switch_value, 1);
+-    } else if (token == DUMMY_SWITCH_2_TOKEN) {
+-        // Dummy 2 switch touched
+-
+-        // in this example we display a warning when the user wants
+-        // to activate the dummy 2 setting
+-        if (!N_storage.dummy2_allowed) {
+-            // Display the warning message and ask the user to confirm
++    if (token == BLIND_SIGNING_TOKEN) {
++        if (!N_storage.blind_signing_allowed) {
++            // Enabling is the dangerous direction: warn and require an
++            // explicit confirmation before writing it to NVM.
+             nbgl_useCaseChoice(&ICON_APP_WARNING,
+-                               "Dummy 2",
+-                               "Are you sure to\nallow dummy 2\nin transactions?",
++                               "Blind signing",
++                               "Allow signing data\nthat cannot be\ndisplayed? Only "
++                               "enable if you\ntrust the application.",
+                                "I understand, confirm",
+                                "Cancel",
+                                review_warning_choice);
+         } else {
+-            // toggle the switch value
+-            switch_value = !N_storage.dummy2_allowed;
+-            switches[DUMMY_SWITCH_2_ID].initState = (nbgl_state_t) switch_value;
+-            // store the new setting value in NVM
+-            nvm_write((void*) &N_storage.dummy2_allowed, &switch_value, 1);
++            // Disabling is always safe: no confirmation needed.
++            switch_value = 0x00;
++            switches[BLIND_SIGNING_ID].initState = (nbgl_state_t) switch_value;
++            nvm_write((void*) &N_storage.blind_signing_allowed, &switch_value, 1);
+         }
+     }
+ }
+@@ -129,20 +120,12 @@ static void controls_callback(int token, uint8_t index, int page) {
+ // home page definition
+ void ui_menu_main(void) {
+     // Initialize switches data
+-    switches[DUMMY_SWITCH_1_ID].initState = (nbgl_state_t) N_storage.dummy1_allowed;
+-    switches[DUMMY_SWITCH_1_ID].text = "Dummy 1";
+-    switches[DUMMY_SWITCH_1_ID].subText = "Allow dummy 1\nin transactions";
+-    switches[DUMMY_SWITCH_1_ID].token = DUMMY_SWITCH_1_TOKEN;
+-#ifdef HAVE_PIEZO_SOUND
+-    switches[DUMMY_SWITCH_1_ID].tuneId = TUNE_TAP_CASUAL;
+-#endif
+-
+-    switches[DUMMY_SWITCH_2_ID].initState = (nbgl_state_t) N_storage.dummy2_allowed;
+-    switches[DUMMY_SWITCH_2_ID].text = "Dummy 2";
+-    switches[DUMMY_SWITCH_2_ID].subText = "Allow dummy 2\nin transactions";
+-    switches[DUMMY_SWITCH_2_ID].token = DUMMY_SWITCH_2_TOKEN;
++    switches[BLIND_SIGNING_ID].initState = (nbgl_state_t) N_storage.blind_signing_allowed;
++    switches[BLIND_SIGNING_ID].text = "Blind signing";
++    switches[BLIND_SIGNING_ID].subText = "Allow signing data\nthat cannot be displayed";
++    switches[BLIND_SIGNING_ID].token = BLIND_SIGNING_TOKEN;
+ #ifdef HAVE_PIEZO_SOUND
+-    switches[DUMMY_SWITCH_2_ID].tuneId = TUNE_TAP_CASUAL;
++    switches[BLIND_SIGNING_ID].tuneId = TUNE_TAP_CASUAL;
+ #endif
+ 
+     nbgl_useCaseHomeAndSettings(APPNAME,
+diff --git a/src/ui/nbgl_display_falcon_sign.c b/src/ui/nbgl_display_falcon_sign.c
+new file mode 100644
+index 0000000..722f285
+--- /dev/null
++++ b/src/ui/nbgl_display_falcon_sign.c
+@@ -0,0 +1,89 @@
++/*
++ * nbgl_display_falcon_sign.c — on-device review of FALCON_LR_SIGN SIGN_ALL.
++ *
++ * The device only receives a 32-byte hash: nothing about what it commits to
++ * can be shown, so this is a blind-signing review (SDK warning screens), and
++ * the handler only gets here when the user has enabled Blind signing in
++ * Settings. Screens: scheme (Falcon-512 / Falcon-1024), hash in hex, origin of
++ * the signing seed, then Approve / Reject. The SIGN_ALL response is sent from
++ * the choice callback (handler_falcon_lr_sign_choice), not by the handler.
++ */
++#include "falcon_core.h"
++
++#if FALCON_CORE_LOWRAM
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "os.h"
++#include "glyphs.h"
++#include "nbgl_use_case.h"
++#include "io.h"
++#include "format.h"
++
++#include "display.h"
++#include "menu.h"
++#include "globals.h"
++#include "handler_falcon_lowram.h"
++
++// NBGL keeps the pointers for the whole review. No new BSS (Stax / Flex have
++// ~2.2 KB of stack, what is left after the BSS, and the signing core needs most
++// of it): the pairs are the Boilerplate review's (nbgl_display_transaction.c,
++// one review at a time) and the hash string lives in g_falcon_lr.out, which
++// holds no signature from SIGN_ALL (sig_ready = 0) until the signature is
++// computed, after the review has closed.
++extern nbgl_contentTagValue_t pairs[5];
++extern nbgl_contentTagValueList_t pairList;
++#define FALCON_HASH_HEX ((char *) g_falcon_lr.out)
++
++static void falcon_sign_review_choice(bool confirm) {
++    // Answers the pending SIGN_ALL: 0x9000 (approved) or 0x6985 (rejected).
++    // The signature itself is computed by the next GET_NONCE, in
++    // APDU context: this callback runs at the bottom of the touch / button
++    // event handling, where Stax / Flex (2.2 KB of stack in all) do not have
++    // the ~2 KB the Falcon signature needs.
++    bool approved = handler_falcon_lr_sign_choice(confirm);
++    nbgl_useCaseReviewStatus(approved ? STATUS_TYPE_TRANSACTION_SIGNED : STATUS_TYPE_TRANSACTION_REJECTED,
++                             ui_menu_main);
++}
++
++int ui_display_falcon_sign(unsigned logn, const uint8_t hash[32], bool host_seed) {
++    explicit_bzero(FALCON_HASH_HEX, 64 + 1);
++    if (format_hex(hash, 32, FALCON_HASH_HEX, 64 + 1) == -1) {
++        return -1;
++    }
++
++    memset(pairs, 0, sizeof(pairs));
++    pairs[0].item = "Scheme";
++    pairs[0].value = (logn == 9) ? "Falcon-512" : "Falcon-1024";
++    pairs[1].item = "Hash";
++    pairs[1].value = FALCON_HASH_HEX;
++    // FEED_SEED (host-chosen, deterministic signature) is shown as such.
++    pairs[2].item = "Signing seed";
++    pairs[2].value = host_seed ? "Host-supplied" : "Device RNG";
++
++    memset(&pairList, 0, sizeof(pairList));
++    pairList.nbMaxLinesForValue = 0;
++    pairList.nbPairs = 3;
++    pairList.pairs = pairs;
++    pairList.wrapping = true;
++
++#ifdef SCREEN_SIZE_WALLET
++    const char *sign_text = (logn == 9) ? "Sign hash with\nFalcon-512?" : "Sign hash with\nFalcon-1024?";
++#else
++    const char *sign_text = NULL;
++#endif
++
++    nbgl_useCaseReviewBlindSigning(TYPE_TRANSACTION,
++                                   &pairList,
++                                   &ICON_APP_ZKNOX,
++                                   "Review\nFalcon signature",
++                                   NULL,
++                                   sign_text,
++                                   NULL,
++                                   falcon_sign_review_choice);
++    return 0;
++}
++
++#endif /* FALCON_CORE_LOWRAM */
+diff --git a/src/ui/nbgl_display_transaction.c b/src/ui/nbgl_display_transaction.c
+index bfe15ce..08f1a99 100644
+--- a/src/ui/nbgl_display_transaction.c
++++ b/src/ui/nbgl_display_transaction.c
+@@ -44,9 +44,10 @@ static char g_address[43];
+ static char g_token[10];
+ 
+ 
+-// Max pairs needed: 5
+-static nbgl_contentTagValue_t pairs[5];
+-static nbgl_contentTagValueList_t pairList;
++// Max pairs needed: 5. Shared with the Falcon review (nbgl_display_falcon_sign.c):
++// only one review is on screen at a time, and Stax / Flex have no RAM to spare.
++nbgl_contentTagValue_t pairs[5];
++nbgl_contentTagValueList_t pairList;
+ 
+ // called when long press button on 3rd page is long-touched or when reject footer is touched
+ static void review_choice(bool confirm) {
+diff --git a/tools/sim/.gitignore b/tools/sim/.gitignore
+new file mode 100644
+index 0000000..f3be57c
+--- /dev/null
++++ b/tools/sim/.gitignore
+@@ -0,0 +1,12 @@
++obj/
++objv/
++sim_review
++sim_lowram
++seed_512.bin
++seed_1024.bin
++seeded_sig_1024.bin
++sig512.bin
++sig1024.bin
++pk512.bin
++pk1024.bin
++msg32.bin
+diff --git a/tools/sim/build.sh b/tools/sim/build.sh
+index d990b42..c6d2435 100755
+--- a/tools/sim/build.sh
++++ b/tools/sim/build.sh
+@@ -1,21 +1,29 @@
+ #!/bin/sh
+ # Host simulation of the app's low-RAM Falcon APDUs, with the UNMODIFIED
+-# app sources (dispatcher + handler_fndsa + src/fndsa) linked against a tiny BOLOS shim.
+-# Usage: ./build.sh [SCA=0|1] && python3 derive_seed.py && ./sim_lowram
++# app sources (dispatcher + handler + src/falcon_lowram) linked against a tiny BOLOS shim
++# and a simulated review screen (ui_sim.c, in place of src/ui/nbgl_display_falcon_sign.c).
++# Usage: ./build.sh [SCA=0|1] && python3 derive_seed.py && ./sim_review && ./sim_lowram [N]
++#   sim_review: on-device review of SIGN_ALL (blind-signing setting, approve, reject, FEED_SEED)
++#   sim_lowram [N]: keys vs host reference, restart, idempotent keygen, ||s||^2 statistics (auto-approve)
+ set -e
+ SCA=${SCA:-1}
+ S=${SRC:-../../src}
+-CF="-O2 -std=gnu11 -w -DAPPNAME=\"Falcon\" -DFALCON_CORE_LOWRAM=1 -DFNDSA_FALCON_R3=1 -DFNDSA_SAMPLER_PROTECT=$SCA -DFNDSA_SSE2=0 -DFNDSA_AVX2=0 -DFNDSA_NEON=0 -DFNDSA_64=0 -DFNDSA_ASM_CORTEXM4=0 -Ishim -I$S -I$S/handler -I$S/apdu -I$S/helper -I$S/falcon_lowram -I$S/zknox -I$S/zknox/keys -I$S/transaction"
++CF="-O2 -std=gnu11 -w -DAPPNAME=\"Falcon\" -DHAVE_TEST_INS -DFALCON_CORE_LOWRAM=1 -DFNDSA_FALCON_R3=1 -DFNDSA_SAMPLER_PROTECT=$SCA -DFNDSA_SSE2=0 -DFNDSA_AVX2=0 -DFNDSA_NEON=0 -DFNDSA_64=0 -DFNDSA_ASM_CORTEXM4=0 -Ishim -I. -I$S -I$S/ui -I$S/handler -I$S/apdu -I$S/helper -I$S/falcon_lowram -I$S/zknox -I$S/zknox/keys -I$S/transaction"
+ mkdir -p obj objv
+ for f in $S/falcon_lowram/*.c; do gcc $CF -c $f -o obj/$(basename $f .c).o; done
+ gcc $CF -c $S/handler/handler_falcon_lowram.c -o obj/handler_falcon_lowram.o
++gcc $CF -c $S/handler/test_settings.c -o obj/test_settings.o
+ gcc $CF -c $S/zknox/keys/derive.c -o obj/derive.o
+ gcc $CF -c $S/apdu/dispatcher.c -o obj/dispatcher.o
++gcc $CF -c ui_sim.c -o obj/ui_sim.o
+ # verification-only build of the archived Falcon reference library (host oracle): verify_raw, hash_to_point
+ L=${LEGACY:-../../legacy/src}
+ CV="-O2 -std=gnu11 -w -DFALCON_FPEMU=1 -I$L/zknox/falcon"
+ for f in vrfy common shake codec fpr; do gcc $CV -c $L/zknox/falcon/$f.c -o objv/$f.o; done
++gcc $CV -c oracle.c -o objv/oracle.o
++APP_OBJ=$(ls obj/*.o | grep -v obj/sim_)
++gcc $CF -c sim_review.c -o obj/sim_review.o
++gcc $APP_OBJ obj/sim_review.o objv/*.o -o sim_review -lm
+ gcc $CF -c sim_lowram.c -o obj/sim_lowram.o
+-gcc $CV -c oracle.c -o obj/oracle.o
+-gcc obj/*.o objv/*.o -o sim_lowram -lm
++gcc $APP_OBJ obj/sim_lowram.o objv/*.o -o sim_lowram -lm
+ echo "BUILD OK (SCA=$SCA)"
+diff --git a/tools/sim/shim/os.h b/tools/sim/shim/os.h
+index d607e0c..66154bc 100644
+--- a/tools/sim/shim/os.h
++++ b/tools/sim/shim/os.h
+@@ -1,6 +1,7 @@
+ /* Host-side BOLOS shim for wire simulation */
+ #pragma once
+ #include <stdint.h>
++#include <stdbool.h>
+ #include <stddef.h>
+ #include <string.h>
+ #include <stdio.h>
+diff --git a/tools/sim/sim_lowram.c b/tools/sim/sim_lowram.c
+index 5effcfc..3359fb1 100644
+--- a/tools/sim/sim_lowram.c
++++ b/tools/sim/sim_lowram.c
+@@ -2,6 +2,9 @@
+  * sim_lowram.c — drives the app's FALCON_CORE_* APDUs through apdu_dispatcher() on host.
+  * Checks: keygen determinism (host reference), sign -> verify (legacy reference verify_raw),
+  * persistence across a simulated restart, idempotent keygen, signature-norm statistics.
++ * SIGN_ALL needs the user since 2.4.0: Blind signing is enabled with SET_SETTING (TEST_INS) and
++ * every review is approved through the simulated screen (ui_sim.c), and GET_NONCE computes the
++ * signature; sim_review covers rejection and the review itself.
+  */
+ #include <stdint.h>
+ #include <stdbool.h>
+@@ -16,6 +19,7 @@
+ #include "sw.h"
+ #include "dispatcher.h"
+ #include "falcon_lowram_nvm.h"
++#include "ui_sim.h"
+ 
+ falcon_lr_storage_t g_falcon_lr;
+ global_ctx_t G_context;
+@@ -58,9 +62,13 @@ static int sign_once(uint8_t logn, const uint8_t *msg, const uint8_t *seed40, ui
+     size_t n = (size_t)1 << logn;
+     need(apdu(0x53, 0x00, logn, NULL, 0), "INIT"); need(apdu(0x53, 0x06, logn, msg, 32), "FEED_MSG");
+     if (seed40) need(apdu(0x53, 0x08, logn, seed40, 40), "FEED_SEED"); else need(apdu(0x53, 0x09, logn, NULL, 0), "GEN_SEED");
+-    clock_t c0 = clock(); uint16_t sw = apdu(0x53, 0x10, logn, NULL, 0); if (ms) *ms = (double)(clock() - c0) * 1000.0 / CLOCKS_PER_SEC;
++    clock_t c0 = clock(); uint16_t sw = apdu(0x53, 0x10, logn, NULL, 0);
++    if (sw == 0 && g_sim_review.open) { sim_ui_answer(true); sw = g_resp_sw; }   /* user approves */
+     if (sw != SWO_SUCCESS) return 0;
+-    need(apdu(0x53, 0x91, logn, NULL, 0), "GET_NONCE"); memcpy(nonce, g_resp, 40);
++    sw = apdu(0x53, 0x91, logn, NULL, 0);   /* GET_NONCE computes the approved signature */
++    if (ms) *ms = (double)(clock() - c0) * 1000.0 / CLOCKS_PER_SEC;
++    if (sw != SWO_SUCCESS) return 0;
++    memcpy(nonce, g_resp, 40);
+     pull(0x54, logn, 2 * n, (uint8_t *)s2); return 1;
+ }
+ 
+@@ -69,6 +77,7 @@ int main(int argc, char **argv) {
+     int nstat = argc > 1 ? atoi(argv[1]) : 50;
+     static uint8_t pk[2048], nonce[40], msg[32], seed40[40]; static int16_t s2[1024];
+     for (int i = 0; i < 32; i++) msg[i] = (uint8_t)i; for (int i = 0; i < 40; i++) seed40[i] = (uint8_t)(0xA0 + i);
++    need(apdu(0x0D, 0x00, 0x01, NULL, 0), "SET_SETTING blind signing");
+     for (uint8_t logn = 9; logn <= 10; logn++) {
+         size_t n = (size_t)1 << logn;
+         printf("== Falcon-%u low-RAM core (INS 0x50..0x54, P2 = %u)\n", 1u << logn, logn);
+@@ -82,7 +91,7 @@ int main(int argc, char **argv) {
+         double ms; uint32_t sqn;
+         if (!sign_once(logn, msg, seed40, nonce, s2, &ms)) { printf("  SIGN failed\n"); return 1; }
+         int ok = oracle_verify(logn, (uint16_t *)pk, nonce, msg, 32, s2, &sqn);
+-        printf("  SIGN_ALL (seeded): %.1f ms host; legacy verify_raw: %s, ||s||^2 = %u (bound %u)\n", ms, ok ? "VALID" : "INVALID", sqn, logn == 9 ? 34034726u : 70265242u);
++        printf("  SIGN_ALL + GET_NONCE (seeded): %.1f ms host; legacy verify_raw: %s, ||s||^2 = %u (bound %u)\n", ms, ok ? "VALID" : "INVALID", sqn, logn == 9 ? 34034726u : 70265242u);
+         { char fn[64]; snprintf(fn, 64, "sig%u.bin", 1u << logn); FILE *f = fopen(fn, "wb"); fwrite(nonce, 1, 40, f); fwrite(s2, 2, n, f); fclose(f);
+           snprintf(fn, 64, "pk%u.bin", 1u << logn); f = fopen(fn, "wb"); fwrite(pk, 1, 2 * n, f); fclose(f); fwrite(msg, 1, 32, f = fopen("msg32.bin", "wb")); fclose(f); }
+         /* restart: BSS wiped, NVM kept -> SIGN without KEYGEN, same seed -> same signature */
+diff --git a/tools/sim/sim_review.c b/tools/sim/sim_review.c
+new file mode 100644
+index 0000000..9ba88fe
+--- /dev/null
++++ b/tools/sim/sim_review.c
+@@ -0,0 +1,197 @@
++/*
++ * sim_review.c — host simulation of the FALCON_LR_SIGN on-device review.
++ *
++ * Drives the unmodified handlers through apdu_dispatcher() with the BOLOS shim
++ * (shim/) and the simulated review screen (ui_sim.c), mnemonic "yellow x 12"
++ * (seed_*.bin from derive_seed.py). Checks:
++ *   - Blind signing off (fresh NVM): SIGN_ALL refused with 0xB00A, no screen;
++ *   - SET_SETTING (TEST_INS) turns it on;
++ *   - SIGN_ALL opens the review (scheme, hash, seed origin) and sends nothing;
++ *     while it is open, SIGN / KEYGEN are refused (0x6A80);
++ *   - Approve: 0x9000; GET_NONCE computes the signature, which verifies with
++ *     the Falcon reference verify_raw (oracle.c); an approval is dropped by
++ *     any other SIGN APDU before GET_NONCE, and GET_SIG needs GET_NONCE first;
++ *   - Reject: 0x6985, no signature, message and seed cleared;
++ *   - FEED_SEED goes through the same review (shown as host-supplied) and is
++ *     deterministic; the signature is written to seeded_sig_1024.bin;
++ *   - a display failure answers 0x6A80 and leaves no review pending.
++ * Usage: ./build.sh && python3 derive_seed.py && ./sim_review
++ */
++#include <stdint.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include <stdlib.h>
++#include "os.h"
++#include "buffer.h"
++#include "globals.h"
++#include "sw.h"
++#include "dispatcher.h"
++#include "ui_sim.h"
++
++falcon_lr_storage_t g_falcon_lr;
++global_ctx_t G_context;
++const internal_storage_t N_storage_real = {0};
++uint8_t g_resp[1024]; size_t g_resp_len; uint16_t g_resp_sw;
++unsigned long g_nvm_write_calls, g_nvm_write_bytes;
++int handler_get_version(void) { return io_send_sw(SWO_SUCCESS); }
++int handler_get_app_name(void) { return io_send_sw(SWO_SUCCESS); }
++int handler_get_public_key(buffer_t *b, bool d) { (void)b; (void)d; return io_send_sw(SWO_SUCCESS); }
++int handler_sign_tx(buffer_t *b, uint8_t c, bool m, bool t) { (void)b; (void)c; (void)m; (void)t; return io_send_sw(SWO_SUCCESS); }
++int handler_provide_token_info(buffer_t *b) { (void)b; return io_send_sw(SWO_SUCCESS); }
++void *pic_shim(const void *p) { return (void *)p; }
++
++int oracle_verify(unsigned logn, const uint16_t *h_raw, const uint8_t *nonce, const uint8_t *msg, size_t msg_len,
++                  const int16_t *s2, uint32_t *sqn_out);
++
++cx_err_t os_perso_derive_node_with_seed_key(unsigned mode, cx_curve_t curve, const uint32_t *path, unsigned pathlen,
++        uint8_t *priv, uint8_t *chain, unsigned char *seed_key, unsigned seed_key_len) {
++    (void)mode; (void)curve; (void)path; (void)pathlen;
++    const char *fn = (seed_key_len == 16 && !memcmp(seed_key, "Falcon-1024 seed", 16)) ? "seed_1024.bin"
++                   : (seed_key_len == 15 && !memcmp(seed_key, "Falcon-512 seed", 15))  ? "seed_512.bin" : NULL;
++    FILE *f = fn ? fopen(fn, "rb") : NULL;
++    if (!f || fread(priv, 1, 32, f) != 32) { fprintf(stderr, "seed file missing: run derive_seed.py\n"); exit(2); }
++    fclose(f); memset(chain, 0, 32); return CX_OK;
++}
++
++#define NO_RESPONSE 0   /* g_resp_sw when the handler answered nothing */
++static int fails;
++
++static void check(int cond, const char *what) {
++    printf("  %s %s\n", cond ? "ok  " : "FAIL", what);
++    if (!cond) fails++;
++}
++
++static uint16_t ex(uint8_t ins, uint8_t p1, uint8_t p2, const uint8_t *data, uint8_t lc) {
++    uint8_t d[256];
++    if (lc) memcpy(d, data, lc);
++    command_t cmd = { 0xE0, ins, p1, p2, lc, lc ? d : NULL };
++    g_resp_len = 0; g_resp_sw = NO_RESPONSE;
++    apdu_dispatcher(&cmd);
++    return g_resp_sw;
++}
++
++static int pull(uint8_t ins, unsigned logn, uint8_t *out) {
++    size_t total = (size_t)2 << logn, got = 0;
++    for (uint8_t i = 0; got < total; i++) {
++        if (ex(ins, i, (uint8_t)logn, NULL, 0) != SWO_SUCCESS) return 0;
++        memcpy(out + got, g_resp, g_resp_len); got += g_resp_len;
++    }
++    return 1;
++}
++
++static int load(const char *fn, void *buf, size_t n) {
++    FILE *f = fopen(fn, "rb");
++    int ok = f && fread(buf, 1, n, f) == n;
++    if (f) fclose(f);
++    return ok;
++}
++
++static uint16_t h[2][1024];   /* [0] = 512, [1] = 1024 */
++
++/* INIT, FEED_MSG, GEN_SEED or FEED_SEED, then SIGN_ALL: returns its SW (0 = review open). */
++static uint16_t prepare_and_sign(unsigned logn, const uint8_t msg[32], const uint8_t *seed) {
++    ex(0x53, 0x00, logn, NULL, 0);
++    ex(0x53, 0x06, logn, msg, 32);
++    if (seed) ex(0x53, 0x08, logn, seed, 40); else ex(0x53, 0x09, logn, NULL, 0);
++    return ex(0x53, 0x10, logn, NULL, 0);
++}
++
++static int fetch_and_verify(unsigned logn, const uint8_t msg[32], uint8_t sig[40 + 2048]) {
++    if (ex(0x53, 0x91, logn, NULL, 0) != SWO_SUCCESS || g_resp_len != 40) return 0;
++    memcpy(sig, g_resp, 40);
++    if (!pull(0x54, logn, sig + 40)) return 0;
++    int16_t s2[1024]; memcpy(s2, sig + 40, (size_t)2 << logn);
++    uint32_t sqn = 0;
++    int ok = oracle_verify(logn, h[logn - 9], sig, msg, 32, s2, &sqn);
++    printf("       ||s||^2 = %u\n", sqn);
++    return ok;
++}
++
++int main(void) {
++    uint8_t msg[32], sig[40 + 2048], sig2[40 + 2048], seed[40];
++    for (int i = 0; i < 32; i++) msg[i] = (uint8_t)(0xA0 + i);
++    for (int i = 0; i < 40; i++) seed[i] = (uint8_t)i;
++
++    printf("keys\n");
++    for (unsigned logn = 9; logn <= 10; logn++) {
++        uint16_t ref[1024];
++        check(ex(0x50, 0, logn, NULL, 0) == SWO_SUCCESS, "KEYGEN");
++        check(pull(0x51, logn, (uint8_t *)h[logn - 9]), "GET_PK");
++        check(load(logn == 9 ? "ref_h512.bin" : "ref_h1024.bin", ref, (size_t)2 << logn) &&
++              !memcmp(ref, h[logn - 9], (size_t)2 << logn), logn == 9 ? "Falcon-512 h = ref_h512.bin" : "Falcon-1024 h = ref_h1024.bin");
++    }
++
++    printf("blind signing disabled (fresh NVM)\n");
++    check(prepare_and_sign(10, msg, NULL) == SW_BLIND_SIGNING_DISABLED, "SIGN_ALL refused with 0xB00A");
++    check(!g_sim_review.open && g_sim_review.shown == 0, "no review displayed");
++    check(ex(0x54, 0, 10, NULL, 0) == SWO_INCORRECT_DATA, "no signature (GET_SIG 0x6A80)");
++    check(ex(0x0D, 0, 2, NULL, 0) == SWO_INCORRECT_P1_P2, "SET_SETTING P2=2 refused");
++    check(ex(0x0D, 0, 1, NULL, 0) == SWO_SUCCESS, "SET_SETTING blind signing ON");
++
++    for (unsigned logn = 9; logn <= 10; logn++) {
++        printf("Falcon-%u: approve\n", 1u << logn);
++        msg[0] = (uint8_t)logn;
++        check(prepare_and_sign(logn, msg, NULL) == NO_RESPONSE, "SIGN_ALL answers nothing yet");
++        check(g_sim_review.open && g_sim_review.logn == logn, "review shows the scheme");
++        check(!memcmp(g_sim_review.hash, msg, 32), "review shows the hash");
++        check(!g_sim_review.host_seed, "review shows Device RNG");
++        uint8_t other[32] = {0};
++        check(ex(0x53, 0x06, logn, other, 32) == SWO_INCORRECT_DATA, "FEED_MSG refused during the review");
++        check(ex(0x53, 0x00, logn, NULL, 0) == SWO_INCORRECT_DATA, "INIT refused during the review");
++        check(ex(0x53, 0x08, logn, seed, 40) == SWO_INCORRECT_DATA, "FEED_SEED refused during the review");
++        check(ex(0x50, 0, logn, NULL, 0) == SWO_INCORRECT_DATA, "KEYGEN refused during the review");
++        check(ex(0x54, 0, logn, NULL, 0) == SWO_INCORRECT_DATA, "GET_SIG: nothing during the review");
++        g_resp_sw = NO_RESPONSE;
++        check(sim_ui_answer(true) && g_resp_sw == SWO_SUCCESS, "Approve: 0x9000");
++        check(ex(0x54, 0, logn, NULL, 0) == SWO_INCORRECT_DATA, "GET_SIG before GET_NONCE: 0x6A80");
++        check(fetch_and_verify(logn, msg, sig), "signature of the reviewed hash verifies (verify_raw)");
++
++        printf("Falcon-%u: approval dropped by another SIGN APDU\n", 1u << logn);
++        check(prepare_and_sign(logn, msg, NULL) == NO_RESPONSE && sim_ui_answer(true), "approved");
++        check(ex(0x53, 0x06, logn, other, 32) == SWO_SUCCESS, "FEED_MSG (another hash) after the approval");
++        check(ex(0x53, 0x91, logn, NULL, 0) == SWO_INCORRECT_DATA, "GET_NONCE: 0x6A80, nothing signed");
++        check(ex(0x53, 0x10, logn, NULL, 0) == NO_RESPONSE && g_sim_review.open &&
++              !memcmp(g_sim_review.hash, other, 32), "the new hash needs its own review");
++        g_resp_sw = NO_RESPONSE;
++        check(!sim_ui_answer(false) && g_resp_sw == SWO_CONDITIONS_NOT_SATISFIED, "rejected: 0x6985");
++
++        printf("Falcon-%u: reject\n", 1u << logn);
++        check(prepare_and_sign(logn, msg, NULL) == NO_RESPONSE && g_sim_review.open, "review open");
++        g_resp_sw = NO_RESPONSE;
++        check(!sim_ui_answer(false) && g_resp_sw == SWO_CONDITIONS_NOT_SATISFIED, "Reject: 0x6985");
++        check(ex(0x54, 0, logn, NULL, 0) == SWO_INCORRECT_DATA, "no signature (GET_SIG 0x6A80)");
++        check(ex(0x53, 0x91, logn, NULL, 0) == SWO_INCORRECT_DATA, "no nonce (GET_NONCE 0x6A80)");
++        check(ex(0x53, 0x10, logn, NULL, 0) == SWO_INCORRECT_DATA, "message and seed cleared (SIGN_ALL 0x6A80)");
++    }
++
++    printf("Falcon-1024: FEED_SEED (deterministic) goes through the review\n");
++    /* Same vector as tools/speculos/test_sign_review.py: msg = SHA-256("approve 10"),
++     * seed = 00 01 .. 27; the signature must be byte-identical on the device. */
++    static const uint8_t spec_msg[32] = {
++        0x17, 0xd9, 0xcc, 0xa9, 0xf2, 0x72, 0x87, 0xd1, 0x4b, 0xc6, 0xb4, 0xa0, 0xb9, 0x08, 0x9f, 0xf2,
++        0x99, 0xcc, 0xed, 0xcb, 0xe5, 0x1d, 0xe4, 0x76, 0x3d, 0x96, 0x70, 0x12, 0x20, 0x0e, 0xee, 0xd0};
++    memcpy(msg, spec_msg, 32);
++    for (int k = 0; k < 2; k++) {
++        check(prepare_and_sign(10, msg, seed) == NO_RESPONSE && g_sim_review.open, "review open");
++        check(g_sim_review.host_seed, "review shows a host-supplied seed");
++        check(sim_ui_answer(true) && g_resp_sw == SWO_SUCCESS, "Approve: 0x9000");
++        check(fetch_and_verify(10, msg, k ? sig2 : sig), "signature verifies");
++    }
++    check(!memcmp(sig, sig2, sizeof sig), "same seed and message: byte-identical");
++    FILE *f = fopen("seeded_sig_1024.bin", "wb");
++    if (f) { fwrite(sig, 1, sizeof sig, f); fclose(f); }
++
++    printf("display failure, stray answer\n");
++    g_sim_ui_fail = 1;
++    check(prepare_and_sign(10, msg, NULL) == SWO_INCORRECT_DATA, "display error: 0x6A80");
++    g_sim_ui_fail = 0;
++    check(ex(0x53, 0x00, 10, NULL, 0) == SWO_SUCCESS, "no review left pending (INIT accepted)");
++    g_resp_sw = NO_RESPONSE;
++    check(!sim_ui_answer(true) && g_resp_sw == NO_RESPONSE, "answer without a review: nothing signed, nothing sent");
++    check(ex(0x0D, 0, 0, NULL, 0) == SWO_SUCCESS, "SET_SETTING blind signing OFF");
++    check(prepare_and_sign(10, msg, NULL) == SW_BLIND_SIGNING_DISABLED, "SIGN_ALL refused again (0xB00A)");
++
++    printf(fails ? "%d FAILURE(S)\n" : "ALL CHECKS PASSED\n", fails);
++    return fails != 0;
++}
+diff --git a/tools/sim/ui_sim.c b/tools/sim/ui_sim.c
+new file mode 100644
+index 0000000..a38dc26
+--- /dev/null
++++ b/tools/sim/ui_sim.c
+@@ -0,0 +1,26 @@
++/* Simulated review screen for the host simulation: same contract as
++ * src/ui/nbgl_display_falcon_sign.c (display, then the choice callback calls
++ * handler_falcon_lr_sign_choice(), which answers the pending APDU). */
++#include <stdio.h>
++#include <string.h>
++#include "display.h"
++#include "handler_falcon_lowram.h"
++#include "ui_sim.h"
++
++sim_review_t g_sim_review;
++int g_sim_ui_fail;
++
++int ui_display_falcon_sign(unsigned logn, const uint8_t hash[32], bool host_seed) {
++    if (g_sim_ui_fail) return -1;
++    g_sim_review.open = 1;
++    g_sim_review.logn = logn;
++    memcpy(g_sim_review.hash, hash, 32);
++    g_sim_review.host_seed = host_seed;
++    g_sim_review.shown++;
++    return 0;
++}
++
++bool sim_ui_answer(bool approve) {
++    g_sim_review.open = 0;
++    return handler_falcon_lr_sign_choice(approve);
++}
+diff --git a/tools/sim/ui_sim.h b/tools/sim/ui_sim.h
+new file mode 100644
+index 0000000..34b9997
+--- /dev/null
++++ b/tools/sim/ui_sim.h
+@@ -0,0 +1,19 @@
++/* Simulated review screen for the host simulation (replaces src/ui/nbgl_display_falcon_sign.c). */
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++
++typedef struct {
++    int      open;        /* a SIGN_ALL review is on screen */
++    unsigned logn;        /* what the screen shows: scheme ... */
++    uint8_t  hash[32];    /* ... the hash ... */
++    bool     host_seed;   /* ... and the seed origin */
++    unsigned shown;       /* reviews displayed so far */
++} sim_review_t;
++
++extern sim_review_t g_sim_review;
++extern int g_sim_ui_fail;   /* 1: ui_display_falcon_sign fails (display error path) */
++
++/* The user presses Approve (true) or Reject (false): calls the app's review
++ * callback, which sends the APDU response. Returns its result. */
++bool sim_ui_answer(bool approve);
+diff --git a/tools/speculos/test_sign_review.py b/tools/speculos/test_sign_review.py
+new file mode 100644
+index 0000000..f219bb7
+--- /dev/null
++++ b/tools/speculos/test_sign_review.py
+@@ -0,0 +1,383 @@
++#!/usr/bin/env python3
++"""
++On-device review of FALCON_LR_SIGN SIGN_ALL, driven under Speculos: buttons
++(Nano S+ / Nano X, default) or touch (--touch: Stax / Flex).
++
++Needs a TEST_INS=1 build (SET_SETTING 0x0D toggles Blind signing without the
++Settings UI) and the mnemonic "yellow x 12", for the known public keys:
++
++    make TARGET=nanos2 TEST_INS=1
++    speculos --model nanosp --display headless --api-port 5000 --apdu-port 9999 \
++        --seed "yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow" \
++        build/nanos2/bin/app.elf &
++    python3 tools/speculos/test_sign_review.py [--url http://127.0.0.1:5000] [--shots DIR] [--touch]
++
++With a production build (no SET_SETTING), pass --production: the script checks
++that SET_SETTING is absent and that SIGN_ALL is refused with 0xB00A on a fresh
++NVM, then enables Blind signing through the Settings UI (switch + warning
++confirmation) and runs the same review checks. Start from the home screen.
++(Buttons only: with --touch, --production stops after the 0xB00A check.)
++
++Standard library only. Every signature is verified here (Falcon Round 3
++verify: hash_to_point(SHAKE256(nonce || msg)), s1 = c - s2*h mod q, norm bound).
++"""
++import argparse
++import hashlib
++import json
++import os
++import sys
++import threading
++import time
++import urllib.request
++
++Q = 12289
++BOUND = {9: 34034726, 10: 70265242}
++PK_SHA256 = {  # README, mnemonic yellow x 12
++    9: "d058c32a17758dee5cccd3e77a58591be757dda43af812c6f5043d23d841e0bc",
++    10: "6a3c1570bd7b86c2ace25d449a893d077e0870f485182972df3c0e8df3b44f6f",
++}
++SW_OK, SW_DENY, SW_BLIND_OFF, SW_STATE, SW_INS = 0x9000, 0x6985, 0xB00A, 0x6A80, 0x6D00
++TOUCH = False
++
++
++class Speculos:
++    def __init__(self, url, shots=None):
++        self.url, self.shots, self.n_shot = url.rstrip("/"), shots, 0
++
++    def _req(self, method, path, body=None, raw=False):
++        data = json.dumps(body).encode() if body is not None else None
++        r = urllib.request.Request(self.url + path, method=method, data=data,
++                                   headers={"Content-Type": "application/json"})
++        out = urllib.request.urlopen(r, timeout=600).read()
++        return out if raw else json.loads(out or b"{}")
++
++    def apdu(self, ins, p1, p2, data=b""):
++        h = bytes([0xE0, ins, p1, p2, len(data)]) + data
++        r = bytes.fromhex(self._req("POST", "/apdu", {"data": h.hex()})["data"])
++        return r[:-2], int.from_bytes(r[-2:], "big")
++
++    def screen(self):
++        return [e["text"] for e in self._req("GET", "/events?currentscreenonly=true")["events"]]
++
++    def events(self):
++        return self._req("GET", "/events?currentscreenonly=true")["events"]
++
++    def tap_text(self, text):
++        for e in self.events():
++            if text in e["text"]:
++                self._req("POST", "/finger", {"action": "press-and-release",
++                                              "x": e["x"] + e["w"] // 2, "y": e["y"] + e["h"] // 2})
++                time.sleep(0.8)
++                return True
++        return False
++
++    def hold_text(self, text, seconds=3):
++        e = next(e for e in self.events() if text in e["text"])
++        xy = {"x": e["x"] + e["w"] // 2, "y": e["y"] + e["h"] // 2}
++        self._req("POST", "/finger", dict(action="press", **xy))
++        time.sleep(seconds)
++        self._req("POST", "/finger", dict(action="release", **xy))
++        time.sleep(0.8)
++
++    def swipe_next(self):
++        # the "next page" arrow of the NBGL review footer, right of the "k of n" indicator
++        for e in self.events():
++            t = e["text"].split()
++            if len(t) == 3 and t[1] == "of" and t[0].isdigit() and t[2].isdigit():
++                self._req("POST", "/finger", {"action": "press-and-release",
++                                              "x": e["x"] + e["w"] + 50, "y": e["y"] + e["h"] // 2})
++                time.sleep(0.8)
++                return
++        raise SystemExit(f"  FAIL no page indicator on {self.screen()}")
++
++    def press(self, button):
++        self._req("POST", "/button/" + button, {"action": "press-and-release"})
++        time.sleep(0.3)
++
++    def shot(self, name):
++        if not self.shots:
++            return
++        os.makedirs(self.shots, exist_ok=True)
++        self.n_shot += 1
++        with open(os.path.join(self.shots, f"{self.n_shot:02d}_{name}.png"), "wb") as f:
++            f.write(self._req("GET", "/screenshot", raw=True))
++
++
++def check(cond, what):
++    print(("  ok   " if cond else "  FAIL ") + what)
++    if not cond:
++        raise SystemExit(1)
++
++
++def pull(sp, ins, logn):
++    total, out, i = 2 << logn, b"", 0
++    while len(out) < total:
++        d, sw = sp.apdu(ins, i, logn)
++        check(sw == SW_OK, f"INS {ins:#x} chunk {i}: sw {sw:#06x}")
++        out += d
++        i += 1
++    return out
++
++
++def hash_to_point(nonce, msg, n):
++    stream = hashlib.shake_256(nonce + msg).digest(8 * n + 4096)
++    c, i = [], 0
++    while len(c) < n:
++        w = (stream[i] << 8) | stream[i + 1]
++        i += 2
++        if w < 5 * Q:
++            c.append(w % Q)
++    return c
++
++
++def falcon_verify(logn, h, nonce, msg, s2):
++    n = 1 << logn
++    c = hash_to_point(nonce, msg, n)
++    acc = [0] * n
++    for i, a in enumerate(s2):
++        if a == 0:
++            continue
++        for j, b in enumerate(h):
++            k = i + j
++            if k < n:
++                acc[k] += a * b
++            else:
++                acc[k - n] -= a * b
++    norm = 0
++    for i in range(n):
++        v = (c[i] - acc[i]) % Q
++        if v > Q // 2:
++            v -= Q
++        norm += v * v + s2[i] * s2[i]
++    return norm <= BOUND[logn], norm
++
++
++def u16(b):
++    return [int.from_bytes(b[2 * i:2 * i + 2], "little") for i in range(len(b) // 2)]
++
++
++def i16(b):
++    return [int.from_bytes(b[2 * i:2 * i + 2], "little", signed=True) for i in range(len(b) // 2)]
++
++
++def sign_all_async(sp, logn):
++    res = {}
++    t = threading.Thread(target=lambda: res.setdefault("r", sp.apdu(0x53, 0x10, logn)), daemon=True)
++    t.start()
++    return t, res
++
++
++def wait_screen(sp, pred, what, timeout=30):
++    end = time.time() + timeout
++    while time.time() < end:
++        s = sp.screen()
++        if pred(" ".join(s)):
++            return s
++        time.sleep(0.3)
++    raise SystemExit(f"  FAIL timeout waiting for {what}: {sp.screen()}")
++
++
++def shown_hash(screens):
++    """Hex lines following a 'Hash' / 'Hash (k/n)' title, over every screen."""
++    out = ""
++    for scr in screens:
++        collecting = False
++        for t in scr:
++            t = t.strip()
++            if t.startswith("Hash"):
++                collecting = True
++            elif collecting and t and all(c in "0123456789ABCDEFabcdef" for c in t):
++                out += t
++            else:
++                collecting = False
++    return out
++
++
++def review_touch(sp, approve, at_warning=False, tag=""):
++    """Stax / Flex: warning (Continue anyway / Back to safety), pages, Hold to sign / Reject."""
++    seen, screens = [], []
++    s = wait_screen(sp, lambda t: "Blind signing" in t, "blind-signing warning")
++    seen += s
++    sp.shot(f"{tag}warning")
++    if at_warning:
++        check(sp.tap_text("Back to safety"), "warning -> Back to safety")
++        return seen, []
++    sp.tap_text("Continue anyway")
++    for step in range(12):
++        s = sp.screen()
++        seen += s
++        screens.append(s)
++        sp.shot(f"{tag}step{step:02d}")
++        if not approve and "Reject" in s:
++            sp.tap_text("Reject")
++            sp.shot(f"{tag}reject_confirm")
++            check(sp.tap_text("Yes, reject"), "Reject -> Yes, reject")
++            return seen, screens
++        if approve and any("Hold to sign" in t for t in s):
++            sp.hold_text("Hold to sign")
++            return seen, screens
++        if not sp.tap_text("Tap to continue"):
++            sp.swipe_next()
++    raise SystemExit("  FAIL review: approve/reject not found")
++
++
++def review(sp, logn, approve, at_warning=False, tag=""):
++    """Walk the review: blind-signing warning, pairs, then approve / reject.
++    Returns every text seen on the way, and the screens."""
++    if TOUCH:
++        return review_touch(sp, approve, at_warning, tag)
++    seen, screens = [], []
++    s = wait_screen(sp, lambda t: "Blind signing" in t, "blind-signing warning")
++    seen += s
++    sp.shot(f"{tag}warning")
++    if at_warning:      # right on the warning = "Reject transaction"
++        sp.press("right")
++        s = sp.screen()
++        seen += s
++        check("Reject" in " ".join(s), "warning -> Reject")
++        sp.shot(f"{tag}reject")
++        sp.press("both")
++        return seen, []
++    sp.press("both")    # accept the risk and continue to the review
++    for step in range(40):
++        s = sp.screen()
++        seen += s
++        screens.append(s)
++        txt = " ".join(" ".join(s).split())
++        sp.shot(f"{tag}step{step:02d}")
++        if approve and (txt.startswith("Sign transaction") or "and sign" in txt):
++            sp.press("both")
++            return seen, screens
++        if not approve and txt.startswith("Reject"):
++            sp.press("both")
++            return seen, screens
++        sp.press("right")
++    raise SystemExit("  FAIL review: approve/reject screen not found")
++
++
++def enable_blind_signing_ui(sp):
++    """Home -> App settings -> Blind signing switch -> warning -> 'I understand, confirm'."""
++    wait_screen(sp, lambda t: "is ready" in t, "home screen")
++    sp.press("right")
++    check("App settings" in " ".join(sp.screen()), "home -> App settings")
++    sp.press("both")
++    check("Blind signing" in " ".join(sp.screen()), "Blind signing switch")
++    sp.shot("settings_switch")
++    sp.press("both")
++    for _ in range(6):
++        txt = " ".join(" ".join(sp.screen()).split())
++        if txt.startswith("I understand"):
++            sp.shot("settings_confirm")
++            sp.press("both")
++            print("  ok   Blind signing enabled in Settings (warning confirmed)")
++            return
++        sp.press("right")
++    raise SystemExit("  FAIL settings: confirmation not found")
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--url", default="http://127.0.0.1:5000")
++    ap.add_argument("--shots", default=None, help="directory for PNG screenshots of the review")
++    ap.add_argument("--production", action="store_true", help="build without TEST_INS")
++    ap.add_argument("--touch", action="store_true", help="Stax / Flex (touch screen)")
++    a = ap.parse_args()
++    global TOUCH
++    TOUCH = a.touch
++    sp = Speculos(a.url, a.shots)
++
++    print("keys (KEYGEN + GET_PK)")
++    pks = {}
++    for logn in (9, 10):
++        head, sw = sp.apdu(0x50, 0, logn)
++        check(sw == SW_OK, f"KEYGEN logn={logn}")
++        pk = pull(sp, 0x51, logn)
++        check(head == pk[:255], "KEYGEN response = first GET_PK chunk")
++        check(hashlib.sha256(pk).hexdigest() == PK_SHA256[logn], f"Falcon-{1 << logn} h = README vector")
++        pks[logn] = u16(pk)
++
++    _, sw = sp.apdu(0x0D, 0, 0)
++    if a.production:
++        check(sw == SW_INS, "SET_SETTING absent from the production build (0x6D00)")
++    else:
++        check(sw == SW_OK, "SET_SETTING blind signing OFF")
++
++    print("blind signing disabled")
++    msg = hashlib.sha256(b"falcon review").digest()
++    for p1, d in ((0x00, b""), (0x06, msg), (0x09, b"")):
++        check(sp.apdu(0x53, p1, 10, d)[1] == SW_OK, f"SIGN P1={p1:#04x}")
++    _, sw = sp.apdu(0x53, 0x10, 10)
++    check(sw == SW_BLIND_OFF, "SIGN_ALL refused with 0xB00A, no screen")
++    check(sp.apdu(0x54, 0, 10)[1] == SW_STATE, "no signature available (GET_SIG 0x6A80)")
++    if a.production and TOUCH:
++        print("PRODUCTION CHECKS PASSED (touch: Settings path not driven)")
++        return
++    if a.production:
++        enable_blind_signing_ui(sp)
++        check(sp.apdu(0x53, 0x00, 10)[1] == SW_OK, "SIGN INIT")
++        check(sp.apdu(0x53, 0x10, 10)[1] == SW_STATE, "SIGN_ALL past the setting (0x6A80: no message)")
++    else:
++        check(sp.apdu(0x0D, 0, 1)[1] == SW_OK, "SET_SETTING blind signing ON")
++
++    for logn in (9, 10):
++        name = f"Falcon-{1 << logn}"
++        print(f"{name}: approve (GEN_SEED)")
++        msg = hashlib.sha256(b"approve %d" % logn).digest()
++        for p1, d in ((0x00, b""), (0x06, msg), (0x09, b"")):
++            check(sp.apdu(0x53, p1, logn, d)[1] == SW_OK, f"SIGN P1={p1:#04x}")
++        t, res = sign_all_async(sp, logn)
++        seen, screens = review(sp, logn, approve=True, tag=f"{logn}_approve_")
++        t.join(600)
++        # the hash spans several lines (and "Hash (k/n)" pages on Nano): concatenate them
++        hash_on_screen = shown_hash(screens)
++        check(name in " ".join(seen), f"screen shows the scheme ({name})")
++        check(hash_on_screen.upper() == msg.hex().upper(), "screen shows the 32-byte hash in hex")
++        check("Device RNG" in " ".join(seen), "screen shows the seed origin (Device RNG)")
++        check(res["r"][1] == SW_OK, "SIGN_ALL answered 0x9000 after approval")
++        check(sp.apdu(0x54, 0, logn)[1] == SW_STATE, "GET_SIG before GET_NONCE: 0x6A80 (GET_NONCE signs)")
++        nonce, sw = sp.apdu(0x53, 0x91, logn)
++        check(sw == SW_OK and len(nonce) == 40, "GET_NONCE")
++        s2 = i16(pull(sp, 0x54, logn))
++        ok, norm = falcon_verify(logn, pks[logn], nonce, msg, s2)
++        check(ok, f"signature verifies (||s||^2 = {norm} <= {BOUND[logn]})")
++
++        print(f"{name}: reject at the end of the review")
++        for p1, d in ((0x00, b""), (0x06, msg), (0x09, b"")):
++            check(sp.apdu(0x53, p1, logn, d)[1] == SW_OK, f"SIGN P1={p1:#04x}")
++        t, res = sign_all_async(sp, logn)
++        review(sp, logn, approve=False, tag=f"{logn}_reject_")
++        t.join(60)
++        check(res["r"][1] == SW_DENY, "SIGN_ALL answered 0x6985")
++        check(sp.apdu(0x54, 0, logn)[1] == SW_STATE, "no signature after rejection (GET_SIG 0x6A80)")
++        check(sp.apdu(0x53, 0x10, logn)[1] == SW_STATE, "message and seed cleared (SIGN_ALL 0x6A80)")
++
++    print("Falcon-1024: reject on the blind-signing warning")
++    for p1, d in ((0x00, b""), (0x06, msg), (0x09, b"")):
++        check(sp.apdu(0x53, p1, 10, d)[1] == SW_OK, f"SIGN P1={p1:#04x}")
++    t, res = sign_all_async(sp, 10)
++    review(sp, 10, approve=False, at_warning=True, tag="10_warning_reject_")
++    t.join(60)
++    check(res["r"][1] == SW_DENY, "SIGN_ALL answered 0x6985")
++
++    print("Falcon-1024: FEED_SEED (deterministic) also goes through the review")
++    seed = bytes(range(40))
++    sigs = []
++    for k in range(2):
++        for p1, d in ((0x00, b""), (0x06, msg), (0x08, seed)):
++            check(sp.apdu(0x53, p1, 10, d)[1] == SW_OK, f"SIGN P1={p1:#04x}")
++        t, res = sign_all_async(sp, 10)
++        seen, _ = review(sp, 10, approve=True, tag=f"10_seeded{k}_")
++        t.join(600)
++        check("Host-supplied" in " ".join(seen), "screen shows a host-supplied seed")
++        check(res["r"][1] == SW_OK, "SIGN_ALL answered 0x9000")
++        nonce = sp.apdu(0x53, 0x91, 10)[0]
++        sigs.append(nonce + pull(sp, 0x54, 10))
++    check(sigs[0] == sigs[1], "same seed, same message: byte-identical signature")
++    ok, norm = falcon_verify(10, pks[10], sigs[0][:40], msg, i16(sigs[0][40:]))
++    check(ok, f"deterministic signature verifies (||s||^2 = {norm})")
++    print("seeded signature sha256:", hashlib.sha256(sigs[0]).hexdigest())
++    print("ALL CHECKS PASSED")
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+-- 
+2.43.0
+

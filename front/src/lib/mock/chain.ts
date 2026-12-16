@@ -49,7 +49,7 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
       return { code: code.get(k) ?? "0x", scheme: st?.scheme ?? null, pkHash: st?.pkHash ?? null, relayNonce: relayNonces.get(k) ?? 0n, balance: 10n ** 18n };
     },
     async sendRawTransaction(raw) {
-      if (!raw.startsWith("0x06")) throw new Error("mock : seul le type 0x06 est accepté par eth_sendRawTransaction");
+      if (!raw.startsWith("0x06")) throw new Error("mock: only type 0x06 is accepted by eth_sendRawTransaction");
       const hash = keccak256(raw);
       const len = (raw.length - 2) / 2;
       // Gas fictif mais ordre de grandeur plausible : vérification PQ très au-dessus de 100k.
@@ -74,14 +74,14 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
     async waitForReceipt(hash) {
       await new Promise((r) => setTimeout(r, 200));
       const r = receipts.get(hash);
-      if (!r) throw new Error(`mock : reçu inconnu ${hash}`);
+      if (!r) throw new Error(`mock: unknown receipt ${hash}`);
       return r;
     },
     evmAddress: async (s) => evmAddressSync(s),
     async sendEvmTx(signer, req) {
       const from = evmAddressSync(signer);
       if (req.delegateTo && signer.kind === "injected") {
-        throw new Error("mock : comme en vrai, un wallet injecté ne sait pas signer d'autorisation 7702");
+        throw new Error("mock: as in reality, an injected wallet cannot sign a 7702 authorization");
       }
       const nonce = bump(from);
       if (req.delegateTo) code.set(from.toLowerCase(), `0xef0100${req.delegateTo.slice(2).toLowerCase()}` as Hex);
@@ -99,7 +99,7 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
       if (req.to && req.data.slice(0, 10) === DISABLE_SELECTOR) {
         const k = req.to.toLowerCase();
         const cur = code.get(k);
-        if (!cur?.startsWith("0xef0100")) throw new Error("mock : disableEcdsa sur un compte non délégué");
+        if (!cur?.startsWith("0xef0100")) throw new Error("mock: disableEcdsa on a non-delegated account");
         code.set(k, `0xef0101${cur.slice(8)}` as Hex);
       }
       // executeRelayed : incrémente le nonce relayer du compte cible

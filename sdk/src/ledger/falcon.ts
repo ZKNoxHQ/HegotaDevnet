@@ -6,6 +6,11 @@
 //   GET_SIG 0x54 (P1 = chunk index, 255-byte chunks of s2, int16 little-endian, 2048 bytes).
 // The device returns salt and raw s2; the host applies the Round 3 compressed encoding so that both
 // Falcon signers return the same raw format (0x3A || salt || comp(s2)), checkable by noble falcon1024.
+// App >= 2.4.0: SIGN_ALL is answered only after the user has approved the on-device review (scheme, hash),
+// so it may stay pending for as long as the user takes (no timeout here); the device then computes the
+// signature during the next GET_NONCE (seconds on a Nano S+). SIGN_ALL fails with
+// LedgerBlindSigningDisabledError (0xB00A) while "Blind signing" is off in the app settings, and with
+// LedgerUserRejectedError (0x6985) when the user rejects.
 import { falcon1024 } from "@noble/post-quantum/falcon.js";
 import { assertLen, concatBytes } from "../bytes.js";
 import { falconDecodeLedgerPk, falconEncodeNistPk, falconEncodeSig } from "../falcon1024.js";
@@ -29,6 +34,11 @@ export interface FalconSignerOptions {
   verify?: boolean;
   /** Attempts when s2 does not fit the Round 3 compressed format (vanishingly rare). Default 3. */
   maxAttempts?: number;
+  /**
+   * Called right before SIGN_ALL, i.e. when the device shows the review and waits for the user
+   * (e.g. to display "Validez sur l'appareil"), with the hash shown on the device.
+   */
+  onConfirmationRequest?: (hash: Uint8Array) => void;
 }
 
 async function pull(t: LedgerTransport, ins: number, what: string): Promise<Uint8Array> {
@@ -80,7 +90,8 @@ export function ledgerFalconSigner(transport: LedgerTransport, opts: FalconSigne
           await sign(FALCON_SIGN_P1.INIT);
           await apdu(transport, FALCON_INS.SIGN, FALCON_SIGN_P1.FEED_MSG, P2, hash, "FALCON_LR_SIGN FEED_MSG");
           await sign(FALCON_SIGN_P1.GEN_SEED);
-          await sign(FALCON_SIGN_P1.SIGN_ALL);
+          opts.onConfirmationRequest?.(Uint8Array.from(hash));
+          await sign(FALCON_SIGN_P1.SIGN_ALL); // pending until the user approves (0x9000) or rejects (0x6985)
           const salt = await sign(FALCON_SIGN_P1.GET_NONCE);
           if (salt.length !== 40) throw new Error(`GET_NONCE: got ${salt.length} bytes`);
           const raw = await pull(transport, FALCON_INS.GET_SIG, "FALCON_LR_GET_SIG");

@@ -19,10 +19,12 @@ const verifierSig = toVerifierSig(signer.scheme, await signer.signHash(hash32));
 |---|---|
 | `nobleSigner(scheme, seed?, opts?)` | `@noble/post-quantum` 0.8.0. `seed` : 32 o (ML-DSA-65, ξ FIPS 204) ou 48 o (Falcon-1024, seed keygen noble), aléatoire sinon. `opts.deterministic` (extension, défaut `false`) : ML-DSA rnd = 0³², Falcon « Deterministic Falcon » de noble ; sert aux vecteurs. |
 | `ledgerEcmlSigner(transport, { path?, verify? })` | ecml-signer, ML-DSA-65 (P2 = 0x01). |
-| `ledgerFalconSigner(transport, { verify?, maxAttempts? })` | ZKNOX-HW-FALCON, Falcon-1024 (P2 = 10). |
+| `ledgerFalconSigner(transport, { verify?, maxAttempts?, onConfirmationRequest? })` | ZKNOX-HW-FALCON ≥ 2.4.0, Falcon-1024 (P2 = 10). `onConfirmationRequest(hash)` est appelé juste avant SIGN_ALL, quand l'appareil affiche la revue et attend l'utilisateur. |
 | `toVerifierPk(scheme, rawPk)` / `toVerifierSig(scheme, rawSig)` / `pkHash(verifierPk)` | §1. |
 
-Exportés aussi : `LedgerStatusError` (`statusCode`), `packDerivationPath`, les codecs Falcon
+Exportés aussi : `LedgerStatusError` (`statusCode`) et ses sous-classes `LedgerUserRejectedError` (0x6985, refus sur
+l'appareil) et `LedgerBlindSigningDisabledError` (0xB00A, « Blind signing » désactivé dans les réglages de l'app),
+`SW_USER_REJECTED`, `SW_BLIND_SIGNING_DISABLED`, `packDerivationPath`, les codecs Falcon
 (`falconDecodeNistPk`, `falconEncodeNistPk`, `falconDecodeLedgerPk`, `falconDecodeSig`, `falconEncodeSig`,
 `falconSubringKey`, `falconPackKey`, `falconCompact`), `mldsa65VerifierPk`, `hexToBytes`/`bytesToHex`,
 `VERIFIER_PK_BYTES`, `VERIFIER_SIG_BYTES`.
@@ -30,7 +32,9 @@ Exportés aussi : `LedgerStatusError` (`statusCode`), `packDerivationPath`, les 
 `transport` : tout objet ayant le `send(cla, ins, p1, p2, data, statusList)` de `@ledgerhq/hw-transport`
 (WebHID, node-hid, Speculos). Le SDK ne dépend pas de `@ledgerhq/*` à l'exécution ; il passe `data`
 en `Buffer` si `globalThis.Buffer` existe (hw-transport fait `Buffer.concat`), en `Uint8Array` sinon.
-Les séquences d'APDU d'un même signer sont sérialisées. Par défaut (`verify: true`) chaque signature
+Les séquences d'APDU d'un même signer sont sérialisées. Le SDK ne pose aucun timeout : un APDU qui attend la
+validation sur l'appareil reste en attente jusqu'à la réponse de l'utilisateur (ne pas passer d'`abortTimeoutMs`
+court au transport). Par défaut (`verify: true`) chaque signature
 rendue par un Ledger est vérifiée avec noble avant d'être retournée.
 
 ## Formats (conformes aux vérifieurs, vérifiés octet par octet)
@@ -61,10 +65,16 @@ Appel des vérifieurs : `ZKNOX_dilithium65.verify(verifierPk, hash, verifierSig)
   9 chunks : 8×255 + 8). Le signer vérifie que la réponse de KEYGEN est le premier chunk.
 - `signHash` : KEYGEN si la clé n'a pas encore été lue (la clé doit exister en NVM, sinon SW 0x6A80), puis `SIGN` (0x53)
   INIT, FEED_MSG (hash 32 o), GEN_SEED, SIGN_ALL, GET_NONCE (salt 40 o), `GET_SIG` (0x54, s2 int16 LE, 9 chunks).
-  L'hôte encode s2 au format compressé Round 3 ; si s2 ne tient pas (improbable), nouvelle signature (`maxAttempts`).
+  **SIGN_ALL demande une validation sur l'appareil** (app ≥ 2.4.0) : refus immédiat `LedgerBlindSigningDisabledError`
+  (0xB00A) tant que « Blind signing » est désactivé dans les réglages de l'app (désactivé par défaut) ; sinon l'appareil
+  affiche le schéma (Falcon-1024), le hash en hex et l'origine de la graine, et la réponse n'arrive qu'après
+  « Accept risk and sign » (0x9000) ou « Reject » (`LedgerUserRejectedError`, 0x6985). La signature est calculée
+  pendant le GET_NONCE qui suit (quelques secondes sur l'appareil).
+  L'hôte encode s2 au format compressé Round 3 ; si s2 ne tient pas (improbable), nouvelle signature (`maxAttempts`),
+  donc nouvelle validation sur l'appareil.
 - Chemin fixé par l'app : `m/44'/9004'/0'/0'/0'`, non paramétrable.
-- **Sécurité** : le handler Falcon ne demande aucune confirmation à l'utilisateur ; tout hôte ayant accès à l'app
-  peut faire signer n'importe quel hash.
+- **Sécurité** : jusqu'à la 2.3.x, l'app signait sans aucune confirmation ; à partir de la 2.4.0 chaque signature est
+  validée sur l'appareil (revue en signature aveugle : seul le hash est affiché, à comparer avec celui de l'hôte).
 
 ## Écarts / choix par rapport à SPEC.md
 
@@ -81,9 +91,10 @@ Appel des vérifieurs : `ZKNOX_dilithium65.verify(verifierPk, hash, verifierSig)
 ## Tests
 
 ```
-npm test -w sdk                                   # 21 tests, sans matériel
+npm test -w sdk                                   # 23 tests, sans matériel
 SPECULOS_APDU_PORT=9999 npm test -w sdk           # + test live ecml-signer sous Speculos
-FALCON_SIM_DIR=/chemin/apdu_server npm test -w sdk  # + test live des handlers Falcon compilés sur l'hôte
+FALCON_SIM_DIR=/chemin/apdu_server npm test -w sdk  # + test live des handlers Falcon compilés sur l'hôte (revue simulée)
+SPECULOS_FALCON_APDU_PORT=9999 SPECULOS_API=http://127.0.0.1:5000 npm test -w sdk  # + ZKNOX-HW-FALCON sous Speculos
 ```
 
 - `test/noble.test.ts` : aller-retour sign/verify noble des deux schémas, reproductibilité, rejets.
@@ -98,11 +109,17 @@ FALCON_SIM_DIR=/chemin/apdu_server npm test -w sdk  # + test live des handlers F
   (APDU comparés octet par octet) : `ecml_speculos_trace.json` (ELF release ecml-signer v2.4.0 nanos2 sous Speculos,
   seed par défaut : même clé que les vecteurs device d'ETHDILITHIUM) et `falcon_sim_trace.json` (handlers
   ZKNOX-HW-FALCON non modifiés compilés sur l'hôte avec le shim BOLOS de l'app, mnémonique yellow×12 : SHA-256 de h
-  = valeur du README de l'app). Signature altérée et status words (0xB00A, 0x6A80) testés.
+  = valeur du README de l'app ; app 2.4.0, Blind signing activé, revue approuvée par l'utilisateur simulé : les APDU
+  sont identiques à ceux de la 2.3.1). Signature altérée et status words (0xB00A, 0x6985, 0x6A80) testés ; SIGN_ALL
+  en attente de l'utilisateur (le hook est appelé avant, rien n'expire), refus non rejoué.
+- `test/falcon-sim.test.ts` (live, `FALCON_SIM_DIR`) : serveur en `FALCON_SIM_UI=ask`, le test joue l'utilisateur :
+  0xB00A tant que Blind signing est désactivé, puis approbations (signatures vérifiées, hash affiché = hash signé) et refus.
+- `test/speculos-falcon.test.ts` (live, `SPECULOS_FALCON_APDU_PORT`) : ELF ZKNOX-HW-FALCON 2.4.0 (build `TEST_INS=1`)
+  sous Speculos, approbation puis refus par l'API boutons.
 
 Régénération : `scripts/record-speculos-ecml.ts` (Speculos lancé, blind signing activé, approbation automatique
-par l'API boutons), `tools/falcon-sim/build.sh <clone ZKNOX-HW-FALCON> <dir>` puis
-`scripts/record-falcon-sim.ts`, `python3 -I tools/pyref/falcon_pyref.py <ETHFALCON/pythonref> vectors/cross_vectors.json test/fixtures/falcon_pyref.json`, `npm run vectors -w sdk`.
+par l'API boutons), `tools/falcon-sim/build.sh <clone ZKNOX-HW-FALCON ≥ 2.4.0> <dir>` puis
+`scripts/record-falcon-sim.ts` (lance le serveur avec `FALCON_SIM_BLIND=1 FALCON_SIM_UI=approve`), `python3 -I tools/pyref/falcon_pyref.py <ETHFALCON/pythonref> vectors/cross_vectors.json test/fixtures/falcon_pyref.json`, `npm run vectors -w sdk`.
 
 `tools/forge-check/Cross.t.sol` : test Foundry (hors du dépôt `contracts`) qui a fait passer tous les vecteurs croisés
 dans `ZKNOX_dilithium65` et `ZKNOX_falcon1024` d'origine (et rejeter un hash modifié).

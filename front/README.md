@@ -1,4 +1,7 @@
-# front : compte post-quantique sur hegota-devnet-0
+# front : ZKNOX Hegota Bunker, compte post-quantique sur hegota-devnet-0
+
+Habillage « ZKNOX Hegota Bunker » (thème sombre, barre du haut avec état du réseau, étapes 1 à 4 cliquables, sélecteurs segmentés) :
+`src/styles.css` et `src/components/Brand.tsx`. Aucune dépendance ni police externe.
 
 App web Vite + React + TypeScript + viem (spec : `docs/SPEC.md` §5). Quatre écrans sur une page :
 
@@ -31,10 +34,44 @@ npm test -w front           # vitest
 ```
 
 Ledger : Chrome ou Edge, page servie en `https` ou sur `localhost` (WebHID), app ECML ou ZKNOX-HW-FALCON ouverte sur l'appareil.
+Chaque signature se valide sur l'appareil (« Validez sur l'appareil » s'affiche pendant l'attente) et demande
+« Blind signing » activé dans les réglages de l'app (ZKNOX-HW-FALCON ≥ 2.4.0, comme ECML) ; un refus (0x6985) ou le
+réglage désactivé (0xB00A) sont affichés en clair.
 
 Pour la route (a), le bytecode de PQAccount est pris au build dans l'artefact Foundry
 `contracts/out/PQAccount.sol/PQAccount.json` (variable `PQH_PQACCOUNT_ARTIFACT` pour un autre chemin) : lancer
 `forge build` dans `contracts/` avant `npm run dev`/`build`. Sans artefact, seule la saisie d'un compte déjà déployé reste possible.
+
+## Netlify (100 % statique) et RPC
+
+L'UI est en anglais. Le build (`npm run build -w front` → `front/dist`) est purement statique : pas de serveur, pas de fonction.
+
+- **RPC** : la RPC publique `https://rpc.hegota-devnet-0.ethpandaops.io` n'envoie pas d'en-têtes CORS, donc un navigateur ne peut
+  pas l'appeler depuis une autre origine (« HTTP request failed »). Le front appelle par défaut `/rpc` sur sa propre origine :
+  proxy Vite en `npm run dev` / `npm run preview` (cible `PQH_RPC_TARGET`, défaut la RPC publique), rewrite Netlify (statut 200)
+  en production, défini dans `netlify.toml` à la racine. Une ancienne config enregistrée avec l'URL directe est migrée vers `/rpc`.
+- **Netlify** : `netlify.toml` à la racine du repo (build `npm run build -w front`, publish `front/dist`, Node 22). Aucun réglage à
+  saisir dans l'UI Netlify : importer le repo suffit.
+- **Adresses** : committer `contracts/deployments/<chainid>.json` (embarqué au build).
+- **Bytecode PQAccount** (route compte 8141 dédié) : Netlify n'a pas Foundry. Après `forge build`, lancer
+  `npm run snapshot-artifact -w front` et committer `front/artifacts/PQAccount.json` (utilisé quand `contracts/out` est absent).
+
+## Sideload des apps Ledger (section « Ledger apps »)
+
+Installe ZKNOX-HW-FALCON et ECML depuis le navigateur, sans Ledger Live, comme https://zknox.com/sideloader.html (même
+paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API level, CA de test « clé privée = 1 »).
+`src/lib/sideload.ts` est un portage TypeScript de ledgerblue 0.1.58 (`loadApp --tlv`, SCP v2/v3, `setupCustomCA`) ;
+`src/test/sideload.test.ts` vérifie que le flux d'APDU chiffrés est identique octet pour octet à celui de ledgerblue
+(vecteurs régénérables : `src/test/gen/sideload_fixture.mjs` puis `sideload_ref.py` dans un venv avec `pip install ledgerblue`).
+
+- Appareil déverrouillé, sur le dashboard ; WebHID (Chrome/Edge). L'appareil demande d'autoriser le manager inconnu et
+  marque l'app comme non authentique (normal pour un sideload), sauf avec une custom CA enrôlée.
+- Binaires : `npm run import-ledger-app -w front -- <repo de l'app> falcon1024` (ou `ecml`) après `make TARGET=nanos2|stax|flex`,
+  copie `build/<target>/bin/app.hex`, `app.map` et `app_load_params.json` s'il existe dans `public/apps/<id>/<appareil>/` et met
+  à jour `public/apps/catalog.json`. Committer `front/public/apps/` : Netlify les sert tels quels. Sans
+  `app_load_params.json`, l'API level et les flags se saisissent dans « Custom app ».
+- Custom CA (mode recovery) : « Enroll test CA » enrôle la clé publique G (clé privée 1, publique : devnet seulement) ;
+  cocher ensuite « use the ZKNOX test custom CA » pour charger et signer avec elle.
 
 ## Mode mock
 

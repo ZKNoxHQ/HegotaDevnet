@@ -17,15 +17,16 @@ interface Props {
 export function AccountPanel({ config, chain, info, account, onAccount }: Props) {
   const [route, setRoute] = useState<"8141" | "7702">("7702");
   return (
-    <Section n={3} title="Création du compte" disabled={!info ? "Choisissez d'abord un signer (étape 2)." : !chain ? "RPC indisponible." : undefined}>
+    <Section n={3} title="Account" disabled={!info ? "Pick a signer first (step 2)." : !chain ? "RPC unavailable." : undefined}>
       <div className="radios">
+        <strong>Account type</strong>
         <label>
           <input type="radio" name="route" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          (a) compte 8141 déployé
+          (a) Dedicated 8141 account
         </label>
         <label>
           <input type="radio" name="route" checked={route === "7702"} onChange={() => setRoute("7702")} />
-          (b) EOA existante déléguée en 7702
+          (b) Existing EOA delegated via 7702
         </label>
       </div>
       {chain && info && (route === "8141" ? (
@@ -35,13 +36,13 @@ export function AccountPanel({ config, chain, info, account, onAccount }: Props)
       ))}
       {account && (
         <div className="current">
-          Compte actif : <a className="mono" href={explorerAddress(config, account.address)} target="_blank" rel="noreferrer">{account.address}</a>{" "}
+          Active account: <a className="mono" href={explorerAddress(config, account.address)} target="_blank" rel="noreferrer">{account.address}</a>{" "}
           <span className="badge">{account.route === "8141" ? "8141" : "7702"}</span>
           {chain && info && <AccountStatus chain={chain} account={account} info={info} />}
           {account.route === "7702" && account.eoa && chain && (
             <DisableEcdsa config={config} chain={chain} account={account} onDone={() => onAccount({ ...account, eoa: undefined })} />
           )}
-          {account.route === "7702" && !account.eoa && <p className="muted">Clé ECDSA non disponible dans cette session (désactivée ou non saisie).</p>}
+          {account.route === "7702" && !account.eoa && <p className="muted">ECDSA key not available in this session (disabled or not entered).</p>}
         </div>
       )}
     </Section>
@@ -64,20 +65,20 @@ function Deploy8141(props: { config: AppConfig; chain: Chain; info: SignerInfo; 
   return (
     <>
       <p>
-        Déploie un PQAccount dédié à la clé : <code>new PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier)</code>, le
-        constructeur faisant l'initialisation. <code>frameOps</code> est lu sur l'implémentation configurée. Le déploiement est payé par une
-        clé ECDSA ordinaire (financeur), qui peut aussi approvisionner le compte.
+        Deploys a PQAccount bound to the key: <code>new PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier)</code>, the
+        constructor does the initialization. <code>frameOps</code> is read from the configured implementation. Deployment is paid by a
+        regular ECDSA key (funder), which can also fund the account.
       </p>
       {bytecode ? (
-        <p className="hint">Bytecode : artefact Foundry {mockBytecode ? "(mock)" : <code>{pqAccountArtifactPath}</code>}, {((bytecode.length - 2) / 2).toLocaleString("fr-FR")} octets.</p>
+        <p className="hint">Bytecode: Foundry artifact {mockBytecode ? "(mock)" : <code>{pqAccountArtifactPath}</code>}, {((bytecode.length - 2) / 2).toLocaleString("en-US")} bytes.</p>
       ) : (
         <Warn level="danger">
-          Bytecode PQAccount absent du build (<code>{pqAccountArtifactPath}</code>) : lancez <code>forge build</code> dans contracts/ puis
-          relancez le front, ou utilisez un compte déjà déployé ci-dessous.
+          PQAccount bytecode missing from this build (<code>{pqAccountArtifactPath}</code>): run <code>forge build</code> in contracts/ then
+          rebuild the front, or use an already deployed account below.
         </Warn>
       )}
       <EcdsaPicker id="funder" value={funder} onChange={setFunder} allowInjected />
-      <Field label="ETH envoyé au compte au déploiement">
+      <Field label="ETH sent to the account at deployment">
         <input className={fundWei === null ? "invalid" : ""} value={fund} onChange={(e) => setFund(e.target.value)} />
       </Field>
       <div className="row">
@@ -91,15 +92,15 @@ function Deploy8141(props: { config: AppConfig; chain: Chain; info: SignerInfo; 
             })
           }
         >
-          Déployer et initialiser
+          Deploy & initialize
         </button>
       </div>
       <StepsView {...r} />
-      <h3>Ou compte 8141 déjà déployé</h3>
+      <h3>Or use an existing 8141 account</h3>
       <div className="row">
         <input placeholder="0x…" spellCheck={false} value={existing} onChange={(e) => setExisting(e.target.value.trim())} />
         <button type="button" className="secondary" disabled={!isAddress(existing)} onClick={() => props.onAccount({ address: existing as Address, route: "8141" })}>
-          Utiliser
+          Use
         </button>
       </div>
     </>
@@ -112,12 +113,12 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
   return (
     <>
       <p>
-        L'EOA envoie une transaction type 4 vers elle-même : autorisation 7702 vers PQAccount et appel <code>initialize(…)</code> dans la même
+        The EOA sends a type 4 transaction to itself: 7702 authorization to PQAccount and an <code>initialize(…)</code> call in the same
         transaction (<code>msg.sender == address(this)</code>).
       </p>
       <Warn level="info">
-        Les wallets injectés n'exposent en général pas la signature d'autorisation 7702 : la route « clé ECDSA saisie » est la plus sûre
-        de fonctionner. La clé reste en mémoire.
+        Injected wallets usually do not expose 7702 authorization signing: the "ECDSA private key" option is the most reliable.
+        The key stays in memory.
       </Warn>
       <EcdsaPicker id="eoa" value={eoa} onChange={setEoa} allowInjected />
       <div className="row">
@@ -130,7 +131,7 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
             })
           }
         >
-          Déléguer et initialiser
+          Delegate & initialize
         </button>
         {eoa && (
           <button
@@ -138,7 +139,7 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
             className="secondary"
             onClick={() => props.onAccount({ address: evmAddressSync(eoa), route: "7702", eoa })}
           >
-            Déjà délégué : utiliser
+            Already delegated: use it
           </button>
         )}
       </div>
@@ -147,7 +148,7 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
   );
 }
 
-export const CONFIRM_PHRASE = "DESACTIVER";
+export const CONFIRM_PHRASE = "DISABLE";
 
 export function DisableEcdsa(props: { config: AppConfig; chain: Chain; account: AccountInfo; onDone: () => void }) {
   const [stage, setStage] = useState<0 | 1 | 2>(0);
@@ -156,32 +157,32 @@ export function DisableEcdsa(props: { config: AppConfig; chain: Chain; account: 
   const r = useRunner();
   return (
     <div className="danger-zone">
-      <h3>Désactiver l'ECDSA (EIP-7851, irréversible)</h3>
+      <h3>Disable ECDSA (EIP-7851, irreversible)</h3>
       {stage === 0 && (
         <button type="button" className="danger" onClick={() => setStage(1)}>
-          Désactiver l'ECDSA (7851, irréversible)
+          Disable ECDSA (7851, irreversible)
         </button>
       )}
       {stage >= 1 && (
         <>
           <Warn level="danger">
-            Après cette transaction, la clé ECDSA de <span className="mono">{props.account.address}</span> ne pourra plus jamais signer :
-            ni transaction, ni autorisation 7702, ni re-délégation. Le compte ne sera plus pilotable que par la signature post-quantique
-            (frame tx 8141 ou relayer). Si la clé PQ est perdue, les fonds le sont aussi.
+            After this transaction, the ECDSA key of <span className="mono">{props.account.address}</span> can never sign again:
+            no transaction, no 7702 authorization, no re-delegation. The account can only be controlled by the post-quantum signature
+            (8141 frame tx or relayer). If the PQ key is lost, the funds are lost too.
           </Warn>
           <label className="check">
             <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-            J'ai compris que la clé ECDSA ne pourra plus jamais signer et que c'est irréversible.
+            I understand that the ECDSA key will never be able to sign again and that this is irreversible.
           </label>
           <button type="button" className="danger" disabled={!ack || stage !== 1} onClick={() => setStage(2)}>
-            Continuer
+            Continue
           </button>
         </>
       )}
       {stage === 2 && (
         <>
-          <Field label={`Seconde confirmation : tapez ${CONFIRM_PHRASE}`}>
-            <input aria-label="phrase de confirmation" value={phrase} onChange={(e) => setPhrase(e.target.value)} />
+          <Field label={`Second confirmation: type ${CONFIRM_PHRASE}`}>
+            <input aria-label="confirmation phrase" value={phrase} onChange={(e) => setPhrase(e.target.value)} />
           </Field>
           <div className="row">
             <button
@@ -195,10 +196,10 @@ export function DisableEcdsa(props: { config: AppConfig; chain: Chain; account: 
                 })
               }
             >
-              Envoyer disableEcdsa()
+              Send disableEcdsa()
             </button>
             <button type="button" className="secondary" onClick={() => { setStage(0); setAck(false); setPhrase(""); }}>
-              Annuler
+              Cancel
             </button>
           </div>
         </>
@@ -210,10 +211,10 @@ export function DisableEcdsa(props: { config: AppConfig; chain: Chain; account: 
 
 function describeCode(code: string): string {
   const c = code.toLowerCase();
-  if (c === "0x") return "aucun code (EOA simple ou compte inexistant)";
-  if (c.startsWith("0xef0100") && c.length === 48) return `délégation 7702 → 0x${c.slice(8)} (ECDSA actif)`;
-  if (c.startsWith("0xef0101") && c.length === 48) return `délégation figée 7851 → 0x${c.slice(8)} (ECDSA désactivé)`;
-  return `contrat, ${((c.length - 2) / 2).toLocaleString("fr-FR")} octets`;
+  if (c === "0x") return "no code (plain EOA or nonexistent account)";
+  if (c.startsWith("0xef0100") && c.length === 48) return `7702 delegation → 0x${c.slice(8)} (ECDSA active)`;
+  if (c.startsWith("0xef0101") && c.length === 48) return `frozen 7851 delegation → 0x${c.slice(8)} (ECDSA disabled)`;
+  return `contract, ${((c.length - 2) / 2).toLocaleString("en-US")} bytes`;
 }
 
 export function AccountStatus(props: { chain: Chain; account: AccountInfo; info: SignerInfo }) {
@@ -230,16 +231,16 @@ export function AccountStatus(props: { chain: Chain; account: AccountInfo; info:
       live = false;
     };
   }, [props.chain, props.account, tick]);
-  if (err) return <Warn level="danger">Lecture de l'état impossible : {err}</Warn>;
-  if (!st) return <p className="muted">lecture de l'état…</p>;
+  if (err) return <Warn level="danger">Cannot read account state: {err}</Warn>;
+  if (!st) return <p className="muted">reading state…</p>;
   const pkOk = st.pkHash?.toLowerCase() === props.info.pkHash.toLowerCase();
   return (
     <table className="kv">
       <tbody>
         <tr><th>Code</th><td>{describeCode(st.code)}</td></tr>
-        <tr><th>Solde</th><td>{formatEther(st.balance)} ETH</td></tr>
-        <tr><th>scheme / pkHash</th><td>{st.scheme ?? "?"} / {st.pkHash ? <span className={pkOk ? "" : "error-text"}>{pkOk ? "correspond au signer" : `différent : ${st.pkHash}`}</span> : "non lisible (pas initialisé ?)"}</td></tr>
-        <tr><th>relayNonce</th><td>{st.relayNonce?.toString() ?? "?"} <button type="button" className="link" onClick={() => setTick(tick + 1)}>actualiser</button></td></tr>
+        <tr><th>Balance</th><td>{formatEther(st.balance)} ETH</td></tr>
+        <tr><th>scheme / pkHash</th><td>{st.scheme ?? "?"} / {st.pkHash ? <span className={pkOk ? "" : "error-text"}>{pkOk ? "matches the signer" : `differs: ${st.pkHash}`}</span> : "unreadable (not initialized?)"}</td></tr>
+        <tr><th>relayNonce</th><td>{st.relayNonce?.toString() ?? "?"} <button type="button" className="link" onClick={() => setTick(tick + 1)}>refresh</button></td></tr>
       </tbody>
     </table>
   );

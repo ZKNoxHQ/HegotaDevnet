@@ -18,7 +18,7 @@ function fakeSigner(scheme: Scheme, kind: SignerKind, seed: Uint8Array): PQSigne
       return pk;
     },
     async signHash(hash) {
-      if (hash.length !== 32) throw new Error(`hash de 32 octets attendu, reçu ${hash.length}`);
+      if (hash.length !== 32) throw new Error(`expected 32-byte hash, got ${hash.length}`);
       if (kind === "ledger") await new Promise((r) => setTimeout(r, 300)); // simule la validation sur l'appareil
       return expand(concat([seed, hash]), `mock-sig-${scheme}`, RAW_SIG[scheme]);
     },

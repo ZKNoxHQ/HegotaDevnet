@@ -45,8 +45,15 @@ d'ETHDILITHIUM : 3 signatures réelles d'un Ledger ECML-Signer sous speculos, al
 ```sh
 export RPC_URL=https://rpc.hegota-devnet-0.ethpandaops.io PRIVATE_KEY=0x…
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
-  --use ~/solc/solc-0.8.30 --offline
+  --skip-simulation --use ~/solc/solc-0.8.30 --offline
 ```
+
+`--skip-simulation` est obligatoire sur hegota-devnet-0 : sans lui, forge fixe le gas limit de chaque tx à 1,3 × le gas
+mesuré dans son EVM locale (règles osaka, dépôt de code à 200 gas/octet), alors que le devnet applique EIP-8037
+(dépôt de code à `CPSB` = 1 530 gas/octet, soit ≈ 36 M de gas pour un helper de 23 Ko) : la première création tombe
+à court de gas. Avec `--skip-simulation`, forge demande `eth_estimateGas` au nœud (vérifié : le gas limit devient
+1,3 × l'estimation du nœud). Compter environ 250 M de gas au total, ≈ 0,5 ETH à 2 gwei, et un gas limit de bloc
+d'au moins ≈ 50 M (`cast block latest gasLimit --rpc-url $RPC_URL`).
 
 Les adresses sont écrites dans `deployments/<chainid>.json` (clés `f1600HelperFalcon`, `falcon1024`,
 `falcon1024_7913`, `f1600HelperDilithium`, `mldsa65`, `frameOps`, `pqAccountImplementation`, `falcon1024Proof`,

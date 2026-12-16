@@ -27,8 +27,16 @@ export interface AppConfig {
   schemeIds: Record<Scheme, number>;
 }
 
+/** Public hegota-devnet-0 RPC. Browsers cannot call it directly (no CORS headers), hence the same-origin proxy below. */
+export const UPSTREAM_RPC_URL = "https://rpc.hegota-devnet-0.ethpandaops.io";
+/**
+ * Same-origin RPC path, proxied to UPSTREAM_RPC_URL: by Vite in dev/preview (vite.config.ts, PQH_RPC_TARGET)
+ * and by a Netlify rewrite in production (netlify.toml). Keeps the front 100 % static.
+ */
+export const PROXY_RPC_PATH = "/rpc";
+
 export const DEFAULT_CONFIG: AppConfig = {
-  rpcUrl: "https://rpc.hegota-devnet-0.ethpandaops.io",
+  rpcUrl: PROXY_RPC_PATH,
   explorerUrl: "https://dora.hegota-devnet-0.ethpandaops.io",
   pqAccountImpl: "",
   verifiers: {
@@ -52,7 +60,8 @@ export function normalizeConfig(raw: unknown): AppConfig {
   const ids = (r.schemeIds ?? {}) as Partial<Record<Scheme, number>>;
   const num = (x: unknown, d: number) => (Number.isInteger(x) && (x as number) >= 0 && (x as number) < 256 ? (x as number) : d);
   return {
-    rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
+    // the old default (direct upstream URL) fails in browsers (CORS): migrate it to the proxy
+    rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl && r.rpcUrl.replace(/\/$/, "") !== UPSTREAM_RPC_URL ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
     explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
     pqAccountImpl: addr(r.pqAccountImpl),
     verifiers: {
@@ -81,4 +90,9 @@ export function explorerTx(cfg: AppConfig, hash: string): string {
 }
 export function explorerAddress(cfg: AppConfig, address: string): string {
   return `${cfg.explorerUrl.replace(/\/$/, "")}/address/${address}`;
+}
+
+/** A path such as "/rpc" is resolved against the page origin (viem needs an absolute URL). */
+export function resolveRpcUrl(url: string, origin: string | undefined = globalThis.location?.origin): string {
+  return url.startsWith("/") && origin ? `${origin}${url}` : url;
 }

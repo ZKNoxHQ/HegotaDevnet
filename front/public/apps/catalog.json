@@ -1,0 +1,18 @@
+{
+  "apps": [
+    {
+      "id": "falcon1024",
+      "label": "ZKNOX-HW-FALCON",
+      "description": "Falcon-1024 signer (v2.4.0 with on-device review + Blind signing setting, ledger-falcon/ patch)",
+      "appName": "FALCON1024",
+      "builds": {}
+    },
+    {
+      "id": "ecml",
+      "label": "ECML",
+      "description": "ML-DSA-65 signer (ecml-signer)",
+      "appName": "ECML",
+      "builds": {}
+    }
+  ]
+}

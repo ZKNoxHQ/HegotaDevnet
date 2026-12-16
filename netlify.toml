@@ -1,0 +1,22 @@
+# Netlify: the front is a static Vite build (front/dist), no server code.
+[build]
+  base = ""
+  command = "npm run build -w front"
+  publish = "front/dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# Same-origin JSON-RPC proxy: the public hegota-devnet-0 RPC sends no CORS headers,
+# so the page calls /rpc and Netlify forwards it (status 200 = rewrite, POST bodies included).
+[[redirects]]
+  from = "/rpc"
+  to = "https://rpc.hegota-devnet-0.ethpandaops.io"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/rpc/*"
+  to = "https://rpc.hegota-devnet-0.ethpandaops.io/:splat"
+  status = 200
+  force = true
