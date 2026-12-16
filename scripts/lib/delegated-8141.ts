@@ -8,7 +8,7 @@
  * ACCOUNT=deployed keeps the former PQAccount deployment.
  */
 import { parseAbi, type Address, type Hex } from 'viem';
-import { privateKeyToAddress } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import {
   buildOnboardFrameTx,
   signOnboardFrameTx,
@@ -45,11 +45,24 @@ export function delegatedImplementation(dep: Record<string, string>, scheme?: st
   return impl;
 }
 
+/**
+ * Implementations an existing delegated account may already point to and still be reused: a 0xef0101 delegation is
+ * frozen (EIP-7851, the ECDSA key can no longer re-delegate), so an account onboarded on V5 stays on V5 after V6 is
+ * deployed. V5 and V6 have the same interface for schemes 1 to 5; ETHSHRINCS (6) needs V6.
+ */
+export function delegatedImplementations(dep: Record<string, string>, scheme?: string): Address[] {
+  const v6 = dep.pqAccountImplementationV6 as Address | undefined;
+  const v5 = dep.pqAccountImplementationV5 as Address | undefined;
+  return (scheme === 'ethshrincs' ? [v6] : [v6, v5]).filter((a): a is Address => !!a);
+}
+
 export const onboardLabels = ['PROOF secp256k1 (EOA)', 'VERIFY code par défaut (EOA)', 'SENDER set-delegate (0xef0101)', 'SENDER initialize'];
 
 /**
- * Funds `eoaKey`'s address with `fund` if it has less than half of it, then onboards it if its code is not yet the
- * delegation to `implementation`. Returns the account address.
+ * Reuses `eoaKey`'s account when it is already delegated (0xef0101) to `implementation` or one of `accepted`, with the
+ * same pkHash. Otherwise, if the address already has other code (older run, other key, other implementation), a new
+ * EOA key is generated and handed to `onNewKey` (to be saved BEFORE it is funded). Then funds the address with `fund`
+ * if it has less than half of it and onboards it. Returns the account address and the EOA key in use.
  */
 export async function onboardDelegated(o: {
   rpcUrl: string;
@@ -59,6 +72,10 @@ export async function onboardDelegated(o: {
   name: string;
   eoaKey: Hex;
   implementation: Address;
+  /** other implementations accepted for an account that is already delegated (see delegatedImplementations) */
+  accepted?: Address[];
+  /** called with a new EOA key when the given one cannot be used; persist it before returning */
+  onNewKey?: (eoaKey: Hex, account: Address) => void;
   scheme: Scheme;
   pkHash: Hex;
   relayVerifier: Address;
@@ -67,18 +84,28 @@ export async function onboardDelegated(o: {
   tip: bigint;
   gas?: GasReport;
   log?: (s: string) => void;
-}): Promise<Address> {
+}): Promise<{ account: Address; eoaKey: Hex }> {
   const log = o.log ?? console.log;
-  const account = privateKeyToAddress(o.eoaKey);
+  let eoaKey = o.eoaKey;
+  let account = privateKeyToAddress(eoaKey);
   const want = ecdsaDisabledDelegation(o.implementation);
+  const reusable = [o.implementation, ...(o.accepted ?? [])].map((a) => ecdsaDisabledDelegation(a).toLowerCase());
   const code = ((await o.pub.getCode({ address: account })) ?? '0x').toLowerCase();
-  if (code === want) {
-    const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' })) as Hex;
-    if (onChain.toLowerCase() !== o.pkHash.toLowerCase()) throw new Error(`${o.name} ${account} : déjà délégué avec un autre pkHash (${onChain})`);
-    log(`${o.name} = ${account} : déjà délégué (0xef0101 → ${o.implementation})`);
-    return account;
+  if (reusable.includes(code)) {
+    const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' }).catch(() => undefined)) as Hex | undefined;
+    if (onChain?.toLowerCase() === o.pkHash.toLowerCase()) {
+      log(`${o.name} = ${account} : déjà délégué (0xef0101 → 0x${code.slice(8)}), réutilisé`);
+      return { account, eoaKey };
+    }
+    log(`${o.name} ${account} : délégué avec un autre pkHash (${onChain ?? '?'}) : nouvelle EOA`);
+  } else if (code !== '0x') {
+    log(`${o.name} ${account} a déjà un autre code (${code.slice(0, 50)}…) : nouvelle EOA`);
   }
-  if (code !== '0x') throw new Error(`${o.name} ${account} a déjà du code (${code.slice(0, 50)}…) : nouvelle clé EOA nécessaire`);
+  if (code !== '0x') {
+    eoaKey = generatePrivateKey();
+    account = privateKeyToAddress(eoaKey);
+    o.onNewKey?.(eoaKey, account);
+  }
 
   if ((await o.pub.getBalance({ address: account })) < o.fund / 2n) {
     const hash = await o.wallet.sendTransaction({ to: account, value: o.fund });
@@ -101,7 +128,7 @@ export async function onboardDelegated(o: {
     proofVerifier: o.proofVerifier,
     fees: { maxPriorityFeePerGas: o.tip, baseFeePerGas: block.baseFeePerGas ?? 1_000_000_000n },
   });
-  const { tx } = await signOnboardFrameTx(unsigned, o.eoaKey);
+  const { tx } = await signOnboardFrameTx(unsigned, eoaKey);
   const hash = await sendRawFrameTx(o.rpcUrl, serialize(tx)).catch((e: Error) => {
     throw new Error(`la RPC refuse la tx 0x06 d'activation de ${o.name} : ${e.message}`);
   });
@@ -115,5 +142,5 @@ export async function onboardDelegated(o: {
   if (onChain.toLowerCase() !== o.pkHash.toLowerCase()) throw new Error(`activation de ${o.name} : pkHash ${onChain}`);
   log(`${o.name} = ${account} : délégué en une tx 0x06 ${hash} (code ${want}, ECDSA désactivé, pkHash ${o.pkHash})`);
   await o.gas?.frame(`activation 8141 déléguée ${o.name}`, hash, { role: 'déploiement', tx, labels: onboardLabels });
-  return account;
+  return { account, eoaKey };
 }

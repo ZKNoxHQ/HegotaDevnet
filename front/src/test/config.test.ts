@@ -40,6 +40,20 @@ describe("config", () => {
   });
 });
 
+describe("v18 mode", () => {
+  it("a config saved before v18 is custom only if it differs from the defaults; default mode ignores the custom values", async () => {
+    const { normalizeConfig, activeConfig } = await import("../config");
+    const { mode: _m, ...old } = DEFAULT_CONFIG;
+    expect(normalizeConfig(old).mode).toBe("default");
+    const custom = normalizeConfig({ ...old, rpcUrl: "http://127.0.0.1:8545" });
+    expect(custom.mode).toBe("custom");
+    expect(activeConfig(custom).rpcUrl).toBe("http://127.0.0.1:8545");
+    const back = { ...custom, mode: "default" as const };
+    expect(activeConfig(back)).toEqual(DEFAULT_CONFIG);
+    expect(normalizeConfig(back).rpcUrl).toBe("http://127.0.0.1:8545"); // kept for a later switch back
+  });
+});
+
 describe("v17 migration", () => {
   it("a v16 config (SHRINCS stored as ethshrincs) becomes shrincs, ETHSHRINCS starts empty", async () => {
     const { normalizeConfig } = await import("../config");

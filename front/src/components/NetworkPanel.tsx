@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { isAddress } from "viem";
 import { DEFAULT_CONFIG, normalizeConfig, PROXY_RPC_PATH, type AppConfig } from "../config";
+import { withDeployment } from "../lib/deployments";
 import { DIRECT_8141, SCHEMES, SIZES } from "../lib/sizes";
 import type { Deployment } from "../lib/deployments";
 import type { Scheme } from "../lib/types";
-import { Field, Section, Warn } from "./common";
+import { Field, Mono, Section, Warn } from "./common";
 
 interface Props {
   config: AppConfig;
@@ -44,7 +45,27 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
   );
 
   return (
-    <Section n={1} title="Network & contracts">
+    <Section id="contracts" title="Network & contracts">
+      <div className="radios">
+        <strong>Mode</strong>
+        <label>
+          <input type="radio" name="cfgmode" checked={draft.mode === "default"} onChange={() => setDraft({ ...draft, mode: "default" })} />
+          Default
+        </label>
+        <label>
+          <input type="radio" name="cfgmode" checked={draft.mode === "custom"} onChange={() => setDraft({ ...draft, mode: "custom" })} />
+          Custom
+        </label>
+      </div>
+      <p className="hint">
+        {draft.mode === "default"
+          ? "Public hegota-devnet-0 RPC and the contract addresses bundled in this build: nothing to configure."
+          : "Your own RPC, explorer and contract addresses (an empty address falls back to the bundled deployment)."}
+      </p>
+      {draft.mode === "default" ? (
+        <DefaultView deployment={deployment} chainId={chainId} />
+      ) : (
+      <>
       <div className="grid2">
         <Field label="RPC" hint={draft.rpcUrl.startsWith("/") ? "same-origin proxy to the public devnet RPC" : undefined}>
           <input value={draft.rpcUrl} onChange={(e) => setDraft({ ...draft, rpcUrl: e.target.value.trim() })} />
@@ -127,35 +148,63 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
           )}
         </div>
       ))}
-      <details>
-        <summary>Advanced: uint8 "scheme" value passed to initialize()</summary>
-        <p className="hint">The spec does not fix these values: keep them in line with PQAccount.</p>
-        <div className="grid2">
-          {SCHEMES.map((s) => (
-            <Field key={s} label={SIZES[s].label}>
-              <input
-                type="number"
-                min={0}
-                max={255}
-                value={draft.schemeIds[s]}
-                onChange={(e) => setDraft({ ...draft, schemeIds: { ...draft.schemeIds, [s]: Number(e.target.value) } })}
-              />
-            </Field>
-          ))}
-        </div>
-      </details>
+      </>
+      )}
       <div className="row">
-        <button type="button" disabled={!dirty || invalid} onClick={() => onSave(normalizeConfig(draft))}>
-          Save (localStorage)
+        <button type="button" disabled={!dirty || (invalid && draft.mode === "custom")} onClick={() => onSave(normalizeConfig(draft))}>
+          Save
         </button>
         <button type="button" className="secondary" disabled={!dirty} onClick={() => setDraft(config)}>
           Cancel
         </button>
-        <button type="button" className="secondary" onClick={() => setDraft(DEFAULT_CONFIG)}>
-          Defaults
-        </button>
-        {invalid && <span className="error-text">invalid address</span>}
+        {draft.mode === "custom" && (
+          <button type="button" className="secondary" onClick={() => setDraft({ ...DEFAULT_CONFIG, mode: "custom" })}>
+            Clear custom values
+          </button>
+        )}
+        {invalid && draft.mode === "custom" && <span className="error-text">invalid address</span>}
       </div>
     </Section>
+  );
+}
+
+/** Read-only view of the settings in force in default mode. */
+function DefaultView({ deployment, chainId }: { deployment?: Deployment | null; chainId: number | null }) {
+  const eff = withDeployment(DEFAULT_CONFIG, deployment ?? null);
+  const a = (x: string) => (x ? <Mono value={x} max={14} /> : <span className="muted">not deployed</span>);
+  return (
+    <>
+      <table className="kv">
+        <tbody>
+          <tr><th>RPC</th><td><code>{DEFAULT_CONFIG.rpcUrl}</code> <span className="muted">(same-origin proxy to the public RPC)</span></td></tr>
+          <tr><th>Explorer</th><td>{DEFAULT_CONFIG.explorerUrl}</td></tr>
+          <tr><th>Chain id</th><td>{chainId ?? <em>unknown</em>}</td></tr>
+          <tr>
+            <th>Contracts</th>
+            <td>{deployment ? <code>contracts/deployments/{deployment.chainId}.json</code> : <span className="error-text">no deployment file for this chain in this build: use Custom</span>}</td>
+          </tr>
+        </tbody>
+      </table>
+      {deployment && (
+        <details>
+          <summary>Addresses in use</summary>
+          <table className="kv">
+            <tbody>
+              <tr><th>PQAccount implementation</th><td>{a(eff.pqAccountImpl)}</td></tr>
+              <tr><th>KeyDataFactory</th><td>{a(eff.keyDataFactory)}</td></tr>
+              {SCHEMES.map((s) => (
+                <tr key={s}>
+                  <th>{SIZES[s].label}</th>
+                  <td>
+                    ERC-7913 {a(eff.verifiers[s].relayVerifier)}
+                    {DIRECT_8141[s] !== "none" && <> · PROOF {a(eff.verifiers[s].proofVerifier)}</>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </>
   );
 }

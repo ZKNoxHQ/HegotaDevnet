@@ -28,6 +28,8 @@ export interface SignerInfo {
   pkHash: Hex;
   /** SHRINCS: length of the NEXT signature (stateful leaf depth or stateless), needed before signing a 8141 frame tx. */
   nextSigLength?: () => Promise<number>;
+  /** Browser keystore key behind a software stateful signer. */
+  keyId?: string;
   /** Stateful signers: human-readable counter state (signatures used / left). */
   stateNote?: () => Promise<string>;
   /** ML-DSA-65p: the key-data contracts (verifierPk = their addresses); deposited by ensureKeyData. */

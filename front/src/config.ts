@@ -15,7 +15,15 @@ export interface SchemeAddresses {
   proofVerifier: Address | "";
 }
 
+export type ConfigMode = "default" | "custom";
+
 export interface AppConfig {
+  /**
+   * "default": public devnet RPC (same-origin proxy), default explorer and the addresses of deployments/<chainid>.json
+   * bundled in the build; the custom fields below are kept but ignored. "custom": the fields below apply (an empty
+   * address still falls back to the deployment).
+   */
+  mode: ConfigMode;
   rpcUrl: string;
   explorerUrl: string;
   /** Implémentation PQAccount (compte 8141 et délégué 7702). */
@@ -39,6 +47,7 @@ export const UPSTREAM_RPC_URL = "https://rpc.hegota-devnet-0.ethpandaops.io";
 export const PROXY_RPC_PATH = "/rpc";
 
 export const DEFAULT_CONFIG: AppConfig = {
+  mode: "default",
   rpcUrl: PROXY_RPC_PATH,
   explorerUrl: "https://dora.hegota-devnet-0.ethpandaops.io",
   pqAccountImpl: "",
@@ -74,7 +83,8 @@ export function normalizeConfig(raw: unknown): AppConfig {
     ids = { ...restIds, shrincs: oldId };
   }
   const num = (x: unknown, d: number) => (Number.isInteger(x) && (x as number) >= 0 && (x as number) < 256 ? (x as number) : d);
-  return {
+  const out: AppConfig = {
+    mode: "default",
     // the old default (direct upstream URL) fails in browsers (CORS): migrate it to the proxy
     rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl && r.rpcUrl.replace(/\/$/, "") !== UPSTREAM_RPC_URL ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
     explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
@@ -85,6 +95,26 @@ export function normalizeConfig(raw: unknown): AppConfig {
     schemeIds: Object.fromEntries(SCHEMES.map((s) => [s, num(ids[s], DEFAULT_CONFIG.schemeIds[s])])) as Record<Scheme, number>,
     keyDataFactory: addr(r.keyDataFactory),
   };
+  // no stored mode (config saved before v18): custom only if something differs from the defaults
+  out.mode = r.mode === "default" || r.mode === "custom" ? r.mode : isDefaultSettings(out) ? "default" : "custom";
+  return out;
+}
+
+/** True when RPC, explorer, addresses and scheme ids are the defaults (the mode is not compared). */
+export function isDefaultSettings(c: AppConfig): boolean {
+  const d = DEFAULT_CONFIG;
+  return (
+    c.rpcUrl === d.rpcUrl &&
+    c.explorerUrl === d.explorerUrl &&
+    c.pqAccountImpl === "" &&
+    c.keyDataFactory === "" &&
+    SCHEMES.every((s) => c.verifiers[s].relayVerifier === "" && c.verifiers[s].proofVerifier === "" && c.schemeIds[s] === d.schemeIds[s])
+  );
+}
+
+/** The settings in force: the defaults in default mode, the stored values in custom mode. */
+export function activeConfig(c: AppConfig): AppConfig {
+  return c.mode === "default" ? DEFAULT_CONFIG : c;
 }
 
 export function loadConfig(storage: Storage | undefined = globalThis.localStorage): AppConfig {

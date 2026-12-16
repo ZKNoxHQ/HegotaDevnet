@@ -21,7 +21,20 @@ export function BunkerLogo(props: { size?: number }) {
   );
 }
 
-export function TopBar(props: { chainId: number | null; chainError?: string; mock: boolean }) {
+export type Tab = "wallet" | "contracts" | "ledger";
+export const TABS: { id: Tab; label: string; hash: string }[] = [
+  { id: "wallet", label: "Wallet", hash: "#wallet" },
+  { id: "contracts", label: "Network & contracts", hash: "#contracts" },
+  { id: "ledger", label: "Ledger apps", hash: "#ledger" },
+];
+/** Tab of a location hash (older links: #sideload → Ledger apps). */
+export function tabOfHash(h: string): Tab {
+  if (h === "#contracts") return "contracts";
+  if (h === "#ledger" || h === "#sideload") return "ledger";
+  return "wallet";
+}
+
+export function TopBar(props: { chainId: number | null; chainError?: string; mock: boolean; tab?: Tab; onTab?: (t: Tab) => void }) {
   const state = props.mock ? "mock" : props.chainId !== null ? "ok" : props.chainError ? "down" : "wait";
   const text =
     state === "mock" ? "mock" : state === "ok" ? `chain ${props.chainId}` : state === "down" ? "RPC unreachable" : "connecting…";
@@ -36,7 +49,24 @@ export function TopBar(props: { chainId: number | null; chainError?: string; moc
           </span>
         </a>
         <span className="topbar-right">
-        <a className="nav-link" href="#sideload">Ledger apps</a>
+        {props.onTab && (
+          <nav className="tabs" aria-label="Sections">
+            {TABS.map((t) => (
+              <a
+                key={t.id}
+                href={t.hash}
+                className={`tab${props.tab === t.id ? " on" : ""}`}
+                aria-current={props.tab === t.id ? "page" : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  props.onTab?.(t.id);
+                }}
+              >
+                {t.label}
+              </a>
+            ))}
+          </nav>
+        )}
         <span className={`net-pill ${state}`} title="hegota-devnet-0">
           <span className="dot" /> hegota-devnet-0 · {text}
         </span>
@@ -47,7 +77,7 @@ export function TopBar(props: { chainId: number | null; chainError?: string; moc
 }
 
 export function Stepper(props: { done: boolean[] }) {
-  const labels = ["Network", "Signer", "Account", "Send"];
+  const labels = ["Signer", "Account", "Send"];
   const current = props.done.findIndex((d) => !d);
   return (
     <nav className="stepper" aria-label="Steps">

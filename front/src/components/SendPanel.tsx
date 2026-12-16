@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { parseEther } from "viem";
 import type { AppConfig } from "../config";
-import type { Chain, EvmSigner } from "../lib/chain";
+import type { Chain } from "../lib/chain";
 import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
 import { DIRECT_8141, MAX_VERIFY_GAS, SIZES } from "../lib/sizes";
 import type { Backend } from "../lib/types";
-import { EcdsaPicker, Field, Section, StepsView, useRunner, Warn } from "./common";
+import { Field, More, PayerPicker, Section, StepsView, usePayer, useRunner, Warn } from "./common";
 
 interface Props {
   backend: Backend;
@@ -23,18 +23,18 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   const [to, setTo] = useState("");
   const [value, setValue] = useState("0");
   const [data, setData] = useState("");
-  const [relayer, setRelayer] = useState<EvmSigner | null>(null);
-  const [sponsor, setSponsor] = useState<EvmSigner | null>(null);
+  const { payer } = usePayer();
+  const relayer = payer;
+  const sponsor = payer?.kind === "local" ? payer : null;
   const [nonce, setNonce] = useState("");
   const r = useRunner();
   const direct = info ? DIRECT_8141[info.scheme] : "over-cap";
-  // SHRINCS / ETHSHRINCS fit the direct route; HSS has no PROOF verifier
-  useEffect(() => {
-    if (direct === "ok") setRoute("8141");
-    else if (direct === "none") setRoute((x) => (x === "8141" ? (sponsoredAvailable ? "8141s" : "relayer") : x));
-  }, [direct, sponsoredAvailable]);
+  // automatic route: direct 8141 when the PQ verification fits MAX_VERIFY_GAS (SHRINCS, ETHSHRINCS), else sponsored 8141
+  const auto: "8141" | "8141s" | "relayer" = direct === "ok" ? "8141" : sponsoredAvailable ? "8141s" : "relayer";
+  useEffect(() => setRoute(auto), [auto]);
+  const ROUTE_NAME = { "8141": "direct 8141 frame tx (the account pays, no sponsor)", "8141s": "sponsored 8141 frame tx (the gas payer pays)", relayer: "relayer (executeRelayed, the gas payer pays)" } as const;
 
-  const disabled = !info ? "Pick a signer first (step 2)." : !account ? "Create or select an account first (step 3)." : !chain || chainId === null ? "RPC unavailable." : undefined;
+  const disabled = !info ? "Pick a signer first (step 1)." : !account ? "Create or select an account first (step 2)." : !chain || chainId === null ? "RPC unavailable." : undefined;
 
   let parsed: { value: bigint } | { error: string };
   try {
@@ -61,7 +61,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   }
 
   return (
-    <Section n={4} title="Send" disabled={disabled}>
+    <Section n={3} title="Send" disabled={disabled}>
       <div className="radios">
         <strong>Operation</strong>
         <label>
@@ -87,6 +87,11 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
         </Field>
       )}
 
+      <p className="route-line">
+        Route: <strong>{ROUTE_NAME[route]}</strong>
+        {route === auto ? <span className="muted"> · automatic for {info ? SIZES[info.scheme].label : "this scheme"}</span> : <> · <button type="button" className="link" onClick={() => setRoute(auto)}>back to automatic</button></>}
+      </p>
+      <More summary="Other routes">
       <div className="radios">
         <strong>Route</strong>
         <label>
@@ -102,31 +107,29 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
           Relayer (executeRelayed)
         </label>
       </div>
+      </More>
 
       {route === "8141s" ? (
         <>
-          <p>
+          <More summary="How the sponsored route works">
             Type 0x06 frame tx paid by a <strong>sponsor</strong> (an ECDSA key without code): PROOF secp256k1 of the sponsor ·
             VERIFY <code>verifySponsored()</code> on the account (approves execution only, and only for <code>executeRelayed</code> on
             itself) · VERIFY pay by the sponsor · SENDER <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code>. The PQ
             signature is checked in the SENDER frame, outside the validation prefix (50,000 gas declared, under the{" "}
-            {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool).
-          </p>
-          <Warn>
-            Requires an account created with the V2 or V3 implementation (PQFrameOps V2, <code>pqAccountImplementationV2/V3</code>). The sponsor
-            signs a raw hash, so it must be a local key (not an injected wallet); its balance must cover <code>max_fee</code>.
-          </Warn>
-          <EcdsaPicker id="sponsor" value={sponsor} onChange={setSponsor} keyHint="sponsor key (pays the gas, signs the sig hash)" />
+            {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool). The sponsor signs a raw hash, so it must
+            be a private key (not an injected wallet); its balance must cover <code>max_fee</code>.
+          </More>
+          <PayerPicker role="Sponsor" localOnly />
         </>
       ) : route === "8141" && direct === "ok" ? (
-        <Warn level="info">
+        <More summary="How the direct route works">
           Direct 8141: PROOF frame <code>{info?.scheme === "ethshrincs" ? "ZKNOX_ethshrincs_proof" : "ZKNOX_shrincs_proof"}</code> (pk ‖{" "}
           {info ? SIZES[info.scheme].label : "SHRINCS"} signature) · VERIFY <code>verify()</code> · SENDER <code>execute</code>. A stateful
           signature verifies in about {info?.scheme === "ethshrincs" ? "27,000 (Keccak-256)" : "70,000 (SHA-256 precompile)"} gas, so the
           validation prefix stays under the {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool: no sponsor, no
           relayer, the account pays its own gas. Once the stateful signatures are used up (stateless, about{" "}
           {info?.scheme === "ethshrincs" ? "170,000" : "410,000"} gas), use the sponsored route or the relayer.
-        </Warn>
+        </More>
       ) : route === "8141" ? (
         <Warn>
           {info ? SIZES[info.scheme].label : "PQ"} verification in the PROOF frame costs far more than the
@@ -135,14 +138,14 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
         </Warn>
       ) : (
         <>
-          <p>
+          <More summary="How the relayer route works">
             The relayer (a third-party ECDSA key that pays for gas) sends <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code> to the account;
             the PQ signature covers the EIP-712 <code>RelayedExecution</code> digest.
-          </p>
-          <EcdsaPicker id="relayer" value={relayer} onChange={setRelayer} allowInjected />
-          <Field label="Relayer nonce" hint="empty: read from relayNonce() on the account">
-            <input className={nonceOk ? "" : "invalid"} value={nonce} placeholder="auto" onChange={(e) => setNonce(e.target.value.trim())} />
-          </Field>
+            <Field label="Relayer nonce" hint="empty: read from relayNonce() on the account">
+              <input className={nonceOk ? "" : "invalid"} value={nonce} placeholder="auto" onChange={(e) => setNonce(e.target.value.trim())} />
+            </Field>
+          </More>
+          <PayerPicker role="Relayer" />
         </>
       )}
 

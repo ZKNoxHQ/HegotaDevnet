@@ -74,7 +74,7 @@ import {
 import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsDeployScript } from './lib/shrincs-e2e.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
-import { accountMode, delegatedImplementation, onboardDelegated } from './lib/delegated-8141.ts';
+import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated } from './lib/delegated-8141.ts';
 import { deviceKind, hybridDevice, closeDevice } from './lib/hybrid-device.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -222,10 +222,13 @@ async function main() {
         slot.account = privateKeyToAddress(slot.eoaKey);
       }
       save();
-      slot.account = await onboardDelegated({
-        rpcUrl, pub, wallet, chainId, name, eoaKey: slot.eoaKey, implementation: impl, scheme, pkHash: k.pkHash,
-        relayVerifier, proofVerifier, fund, tip, gas,
+      const r = await onboardDelegated({
+        rpcUrl, pub, wallet, chainId, name, eoaKey: slot.eoaKey, implementation: impl, accepted: delegatedImplementations(dep, scheme),
+        onNewKey: (eoaKey, account) => { slot.eoaKey = eoaKey; slot.account = account; save(); },
+        scheme, pkHash: k.pkHash, relayVerifier, proofVerifier, fund, tip, gas,
       });
+      slot.account = r.account;
+      slot.eoaKey = r.eoaKey;
       save();
     }
   } else {

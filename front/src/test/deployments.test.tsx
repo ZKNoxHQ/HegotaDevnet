@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../App";
 import { normalizeConfig } from "../config";
@@ -74,6 +74,8 @@ describe("deployments/<chainid>.json", () => {
       />,
     );
     await screen.findByText(new RegExp(`deployments/${MOCK_CHAIN_ID}\\.json`));
+    fireEvent.click(screen.getByRole("link", { name: "Network & contracts" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Custom/ }));
     expect(screen.getByPlaceholderText(/0x00000000000000000000000000000000000000d4 \(deployments/)).toBeTruthy();
     expect(screen.getByPlaceholderText(/0x00000000000000000000000000000000000000f4 \(deployments/)).toBeTruthy();
   });

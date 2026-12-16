@@ -1,14 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { isHex, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { EvmSigner } from "../lib/chain";
 import type { Step } from "../lib/types";
 
-export function Section(props: { n: number; title: string; children: ReactNode; disabled?: string }) {
+export function Section(props: { n?: number; id?: string; title: string; children: ReactNode; disabled?: string }) {
   return (
-    <section className={`card${props.disabled ? " locked" : ""}`} id={`etape-${props.n}`}>
+    <section className={`card${props.disabled ? " locked" : ""}`} id={props.id ?? (props.n ? `etape-${props.n}` : undefined)}>
       <h2>
-        <span className="num">{String(props.n).padStart(2, "0")}</span> {props.title}
+        {props.n ? <span className="num">{String(props.n).padStart(2, "0")}</span> : null} {props.title}
       </h2>
       {props.disabled ? <p className="muted locked-msg">{props.disabled}</p> : props.children}
     </section>
@@ -22,6 +22,16 @@ export function Field(props: { label: string; children: ReactNode; hint?: ReactN
       {props.children}
       {props.hint && <span className="hint">{props.hint}</span>}
     </label>
+  );
+}
+
+/** Long explanation folded under a one-line summary. */
+export function More(props: { summary: string; children: ReactNode }) {
+  return (
+    <details className="more">
+      <summary>{props.summary}</summary>
+      <div className="more-body">{props.children}</div>
+    </details>
   );
 }
 
@@ -182,5 +192,53 @@ export function EcdsaPicker(props: {
       )}
       {err && <Warn level="danger">{err}</Warn>}
     </div>
+  );
+}
+
+/**
+ * ECDSA key that pays gas (funder of new accounts, 8141 sponsor, relayer), entered once and kept in memory for the
+ * session (never written to storage).
+ */
+export const PayerContext = createContext<{ payer: EvmSigner | null; setPayer: (s: EvmSigner | null) => void }>({
+  payer: null,
+  setPayer: () => {},
+});
+export const usePayer = () => useContext(PayerContext);
+
+export function payerAddress(s: EvmSigner): Address {
+  return s.kind === "local" ? privateKeyToAccount(s.privateKey).address : s.address;
+}
+
+/** The session gas payer: shown when set, otherwise entered here. `localOnly`: an injected wallet does not fit. */
+export function PayerPicker(props: { role: string; localOnly?: boolean }) {
+  const { payer, setPayer } = usePayer();
+  const [editing, setEditing] = useState(false);
+  const usable = payer && (!props.localOnly || payer.kind === "local");
+  if (usable && !editing)
+    return (
+      <p className="payer">
+        {props.role}: <span className="mono">{payerAddress(payer)}</span>{" "}
+        <span className="muted">(session gas payer, in memory only)</span>{" "}
+        <button type="button" className="link" onClick={() => setEditing(true)}>
+          change
+        </button>
+      </p>
+    );
+  return (
+    <>
+      <p className="hint">
+        {props.role}: an ECDSA key that pays the gas. Entered once, it is kept in memory for this session (funder, sponsor and relayer).
+        {props.localOnly && payer?.kind === "injected" ? " This route signs a raw hash: it needs a private key, not an injected wallet." : ""}
+      </p>
+      <EcdsaPicker
+        id={`payer-${props.role}`}
+        value={payer}
+        onChange={(s) => {
+          setPayer(s);
+          if (s) setEditing(false);
+        }}
+        allowInjected={!props.localOnly}
+      />
+    </>
   );
 }

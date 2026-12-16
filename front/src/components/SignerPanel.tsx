@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { bytesToHex, hexToBytes, isHex } from "viem";
 import { describeSigner, type SignerInfo } from "../lib/flows";
 import { connectLedger, LEDGER_APPS, LEDGER_SHRINCS_DEPTH, shrincsSlotPath } from "../lib/ledger";
-import { createKey, defaultBackend, hssStore, shrincsStore, type KeyBackend, type StoredKey } from "../lib/keystore";
+import { createKey, defaultBackend, type KeyBackend, type StoredKey } from "../lib/keystore";
+import { HSS_MAX, keystoreSigner } from "../lib/softsigner";
 import { loadSecret, storeSecret } from "../lib/secrets";
 import { HAS_LEDGER, isShrincsFamily, SCHEMES, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES, STATEFUL } from "../lib/sizes";
 import type { Backend, PQSigner, Scheme, SignerKind } from "../lib/types";
-import { Field, Mono, Section, Warn } from "./common";
+import { Field, Mono, More, Section, Warn } from "./common";
 
 interface Props {
   backend: Backend;
@@ -18,7 +19,16 @@ interface Props {
   keyDataFactory?: string;
 }
 
-const HSS_MAX = 1024;
+
+/** One line per scheme: what it costs and which routes it has. */
+const SCHEME_TAGLINE: Record<Scheme, string> = {
+  mldsa65: "NIST ML-DSA (FIPS 204). Large key and signature: ≈ 2.7 M gas per transaction, sponsored 8141 or relayer.",
+  mldsa65p: "ML-DSA-65 with the key stored on chain once: ≈ 1.0 M gas per transaction after a ≈ 59 M gas deposit.",
+  falcon1024: "Falcon-1024 (FN-DSA). ≈ 0.85 M gas per transaction, sponsored 8141 or relayer.",
+  shrincs: "Hash-based, stateful (SHA-256). Cheapest PQ route: direct 8141 transaction, no sponsor, ≈ 0.3 M gas.",
+  ethshrincs: "SHRINCS with Keccak-256: same as SHRINCS, 2.5× cheaper verification (≈ 0.27 M gas direct 8141). Software only.",
+  hss: "Hash-based, stateful (LMS/HSS, Keycard-compatible). 1,024 signatures, ≈ 0.5 M gas, sponsored 8141 or relayer.",
+};
 
 export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactory }: Props) {
   const [scheme, setScheme] = useState<Scheme>(info?.scheme ?? "mldsa65");
@@ -47,6 +57,16 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
 
   const refreshKeys = () => ks.list().then(setKeys).catch((e: Error) => setErr(`browser keystore: ${e.message}`));
   useEffect(() => void refreshKeys(), [ks]); // eslint-disable-line react-hooks/exhaustive-deps
+  // signer chosen elsewhere (Quick start): show it here
+  useEffect(() => {
+    if (!info) return;
+    setScheme(info.scheme);
+    setKind(info.kind);
+    if (info.keyId) {
+      setKeyId(info.keyId);
+      void refreshKeys();
+    }
+  }, [info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function pick(s: Scheme, k: SignerKind) {
     setScheme(s);
@@ -71,35 +91,11 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         signer = backend.sdk.nobleSigner(scheme, hexToBytes(seed));
       } else if (kind === "software") {
         if (!selected) throw new Error("select or create a key in the browser keystore first");
-        const s = hexToBytes(`0x${selected.seed}`);
         if (isShrincsFamily(scheme)) {
-          const make = scheme === "ethshrincs" ? backend.sdk.ethshrincsSigner : backend.sdk.shrincsSigner;
-          if (!make) throw new Error(`this @pqh/sdk build has no ${scheme}Signer`);
           setNote(`Computing the ${SIZES[scheme].label} key (about a second)…`);
           await new Promise((r) => setTimeout(r, 30));
-          const store = shrincsStore(ks, selected.id);
-          const sh = make(s, { state: store });
-          signer = sh;
-          extras = {
-            nextSigLength: async () => {
-              const ctr = await store.load();
-              const pos = ctr === undefined ? undefined : backend.sdk.shrincsLeafSelect?.(sh.structure, ctr);
-              return pos ? shrincsSfSigBytes(255 - pos.height) : SHRINCS_SL_SIG_BYTES;
-            },
-            stateNote: async () => {
-              const ctr = await store.load();
-              const cap = sh.structure.shape === 0 ? sh.structure.depth + 1 : 2 ** sh.structure.depth;
-              return ctr === undefined
-                ? "counter unknown: stateless signatures only"
-                : `${Math.min(ctr, cap)} of ${cap} stateful signatures used${ctr >= cap ? " (stateless from now on)" : ""}`;
-            },
-          };
-        } else {
-          if (!backend.sdk.softHssSigner) throw new Error("this @pqh/sdk build has no softHssSigner");
-          const h = backend.sdk.softHssSigner(s, hssStore(ks, selected.id));
-          signer = h;
-          extras = { stateNote: async () => `${HSS_MAX - (await h.remaining())} of ${HSS_MAX} signatures used` };
         }
+        ({ signer, extras } = keystoreSigner(backend, ks, selected));
       } else {
         const l = await connectLedger(backend, scheme, {
           path: path || undefined,
@@ -133,7 +129,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         }
       }
       const described = await describeSigner(backend, signer, extras, { keyDataFactory: keyDataFactory as `0x${string}` | "" | undefined });
-      onChange(described);
+      onChange(kind === "software" && selected ? { ...described, keyId: selected.id } : described);
       setNote(extras.stateNote ? await extras.stateNote() : undefined);
     } catch (e) {
       onChange(null);
@@ -185,7 +181,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
   const canActivate = kind === "noble" ? seedOk : kind === "software" ? !!selected : true;
 
   return (
-    <Section n={2} title="Post-quantum signer">
+    <Section n={1} title="Post-quantum signer">
       <div className="radios">
         <strong>Scheme</strong>
         {SCHEMES.map((s) => (
@@ -200,12 +196,13 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
           </label>
         ))}
       </div>
+      <p className="hint">{SCHEME_TAGLINE[scheme]}</p>
       {scheme === "mldsa65p" && (
-        <Warn level="info">
+        <More summary="About ML-DSA-65p">
           ML-DSA-65p: same key and signers as ML-DSA-65, but the 38,112-byte expanded key is deposited on chain once (2 contracts,
           ≈ 59 M gas, paid at account creation) instead of riding in every transaction: ≈ 1.0 M gas per transaction instead of ≈ 2.7 M,
           worth it after ≈ 36 transactions. Relayed and sponsored 8141 routes only (no PROOF verifier).
-        </Warn>
+        </More>
       )}
       <div className="radios">
         <strong>Signer</strong>
@@ -219,12 +216,12 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         </label>
       </div>
       {scheme === "ethshrincs" && (
-        <Warn level="info">
+        <More summary="About ETHSHRINCS">
           ETHSHRINCS is SHRINCS with Keccak-256 instead of SHA-256: same sizes and the same stateful / stateless behaviour, but the
           EVM hashes with its KECCAK256 opcode instead of calling the SHA-256 precompile, so verification costs ≈ 27k gas instead
           of ≈ 67k (stateless ≈ 169k instead of ≈ 408k). An ETHSHRINCS key is not a SHRINCS key. Software signer only for now
           (noble fork); the Ledger app does not support it yet.
-        </Warn>
+        </More>
       )}
 
       {kind === "noble" && (
@@ -259,11 +256,14 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       {kind === "software" && (
         <>
           <Warn level="danger">
+            Stateful key: it lives in this browser with its counter. Do not clear this site&apos;s data. Devnet only.
+          </Warn>
+          <More summary="Why it matters">
             {SIZES[scheme].label} is stateful: each signature uses{" "}
             {scheme === "hss" ? "a one-time index (1,024 in total)" : "a counter (33 stateful signatures, then stateless ones)"}, and reusing
             one lets anyone forge. Seed and counter live together in this browser (IndexedDB, written to disk before each signature, one
             tab at a time). Do not clear this site&apos;s data and do not copy the seed elsewhere while the key is in use. Devnet only.
-          </Warn>
+          </More>
           {schemeKeys.length > 0 ? (
             <div className="keylist" role="radiogroup" aria-label="Browser keys">
               {schemeKeys.map((k) => (
@@ -324,7 +324,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       {kind === "ledger" && (
         <>
           <p>
-            Expected app: <strong>{LEDGER_APPS[scheme]}</strong> (install it from the &quot;Ledger apps&quot; section below). Chrome or Edge,
+            Expected app: <strong>{LEDGER_APPS[scheme]}</strong> (install it from the &quot;Ledger apps&quot; tab). Chrome or Edge,
             page served over https or on localhost.
           </p>
           {(scheme === "mldsa65" || scheme === "mldsa65p" || scheme === "falcon1024") && (

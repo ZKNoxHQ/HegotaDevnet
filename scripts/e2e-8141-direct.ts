@@ -71,7 +71,7 @@ import {
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { shrincsDevice, shrincsSoftware, fileShrincsState, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript, type ShrincsMaterial } from './lib/shrincs-e2e.ts';
-import { accountMode, delegatedImplementation, onboardDelegated } from './lib/delegated-8141.ts';
+import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated } from './lib/delegated-8141.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -164,10 +164,14 @@ async function main() {
       keys.account = privateKeyToAddress(keys.eoaKey);
     }
     save();
-    keys.account = await onboardDelegated({
-      rpcUrl, pub, wallet, chainId, name: 'A', eoaKey: keys.eoaKey, implementation: impl, scheme, pkHash: k.pkHash,
-      relayVerifier, proofVerifier, fund, tip, gas,
+    const r = await onboardDelegated({
+      rpcUrl, pub, wallet, chainId, name: 'A', eoaKey: keys.eoaKey, implementation: impl, accepted: delegatedImplementations(dep, scheme),
+      onNewKey: (eoaKey, account) => { keys.eoaKey = eoaKey; keys.account = account; save(); },
+      scheme, pkHash: k.pkHash, relayVerifier, proofVerifier, fund, tip, gas,
     });
+    keys.account = r.account;
+    keys.eoaKey = r.eoaKey;
+    save();
   } else {
     step(`1. Compte PQAccount A (scheme ${SCHEME_ID[scheme]} ${NAME}), destinataire B`);
     if (keys.account && ((await pub.getCode({ address: keys.account })) ?? '0x') !== '0x') {

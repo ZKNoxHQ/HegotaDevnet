@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
-import { pqAccountArtifactPath, pqAccountBytecode } from "virtual:pqaccount-artifact";
 import { formatEther, isAddress, parseEther, type Address } from "viem";
 import { explorerAddress, type AppConfig } from "../config";
 import { evmAddressSync, type AccountState, type Chain, type EvmSigner } from "../lib/chain";
-import { delegate7702, deployAccount8141, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
+import { delegate7702, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
 import type { Backend } from "../lib/types";
-import { EcdsaPicker, Field, Section, StepsView, useRunner, Warn } from "./common";
+import { EcdsaPicker, Field, More, PayerPicker, Section, StepsView, usePayer, useRunner, Warn } from "./common";
 
 interface Props {
   backend: Backend;
@@ -18,20 +17,25 @@ interface Props {
 }
 
 export function AccountPanel({ backend, chainId, config, chain, info, account, onAccount }: Props) {
-  const [route, setRoute] = useState<"8141" | "7702">("7702");
+  const [route, setRoute] = useState<"8141" | "7702">("8141");
   return (
-    <Section n={3} title="Account" disabled={!info ? "Pick a signer first (step 2)." : !chain ? "RPC unavailable." : undefined}>
+    <Section n={2} title="Account" disabled={!info ? "Pick a signer first (step 1)." : !chain ? "RPC unavailable." : undefined}>
       <div className="radios">
         <strong>Account type</strong>
         <label>
           <input type="radio" name="route" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          (a) 8141 account (new EOA delegated to PQAccount, ECDSA disabled)
+          New 8141 account (recommended)
         </label>
         <label>
           <input type="radio" name="route" checked={route === "7702"} onChange={() => setRoute("7702")} />
-          (b) Existing EOA delegated via 7702
+          Upgrade an existing EOA (7702)
         </label>
       </div>
+      <p className="hint">
+        {route === "8141"
+          ? "A fresh address, with its ECDSA key disabled from the start."
+          : "Keeps your current address; its ECDSA key can be disabled later (EIP-7851)."}
+      </p>
       {chain && info && (route === "8141" ? (
         <Onboard8141 backend={backend} chainId={chainId} config={config} chain={chain} info={info} onAccount={onAccount} />
       ) : (
@@ -53,57 +57,8 @@ export function AccountPanel({ backend, chainId, config, chain, info, account, o
 }
 
 function Onboard8141(props: { backend: Backend; chainId: number | null; config: AppConfig; chain: Chain; info: SignerInfo; onAccount: (a: AccountInfo) => void }) {
-  const [funder, setFunder] = useState<EvmSigner | null>(null);
+  const { payer } = usePayer();
   const [fund, setFund] = useState("0.05");
-  const r = useRunner();
-  let fundWei: bigint | null = null;
-  try {
-    fundWei = parseEther(fund || "0");
-  } catch {
-    fundWei = null;
-  }
-  return (
-    <>
-      <p>
-        A fresh EOA is generated in this browser, funded by a regular ECDSA key (funder), then turned into the PQ account by ONE 8141
-        frame transaction that it signs once: <code>VERIFY</code> (default code) · <code>SENDER</code> set-delegate, its code becomes{" "}
-        <code>0xef0101 ‖ PQAccount</code> (EIP-7851: its ECDSA key is disabled) · <code>SENDER</code> <code>initialize(scheme, pkHash, …)</code>.
-        About 0.5 M gas, paid by the new account, instead of about 12 M to deploy a PQAccount per user.
-      </p>
-      <EcdsaPicker id="funder" value={funder} onChange={setFunder} allowInjected />
-      <Field label="ETH sent to the new account (it pays its onboarding tx, at least 0.01)">
-        <input className={fundWei === null ? "invalid" : ""} value={fund} onChange={(e) => setFund(e.target.value)} />
-      </Field>
-      <div className="row">
-        <button
-          type="button"
-          disabled={!funder || fundWei === null || props.chainId === null || r.running}
-          onClick={() =>
-            void r.run(async (onStep) => {
-              const a = await onboardAccount8141({
-                backend: props.backend, chain: props.chain, cfg: props.config, chainId: props.chainId!, info: props.info, funder: funder!, fund: fundWei!, onStep,
-              });
-              props.onAccount(a);
-            })
-          }
-        >
-          Create & onboard
-        </button>
-      </div>
-      <StepsView {...r} />
-      <details>
-        <summary>Former method: deploy a PQAccount contract (about 12 M gas)</summary>
-        <Deploy8141 config={props.config} chain={props.chain} info={props.info} onAccount={props.onAccount} />
-      </details>
-    </>
-  );
-}
-
-function Deploy8141(props: { config: AppConfig; chain: Chain; info: SignerInfo; onAccount: (a: AccountInfo) => void }) {
-  const [funder, setFunder] = useState<EvmSigner | null>(null);
-  const [fund, setFund] = useState("0");
-  const mockBytecode = props.chain.mock && !pqAccountBytecode;
-  const bytecode = pqAccountBytecode ?? (props.chain.mock ? "0x6080604052" : null);
   const [existing, setExisting] = useState("");
   const r = useRunner();
   let fundWei: bigint | null = null;
@@ -114,45 +69,43 @@ function Deploy8141(props: { config: AppConfig; chain: Chain; info: SignerInfo; 
   }
   return (
     <>
-      <p>
-        Deploys a PQAccount bound to the key: <code>new PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier)</code>, the
-        constructor does the initialization. <code>frameOps</code> is read from the configured implementation. Deployment is paid by a
-        regular ECDSA key (funder), which can also fund the account.
-      </p>
-      {bytecode ? (
-        <p className="hint">Bytecode: Foundry artifact {mockBytecode ? "(mock)" : <code>{pqAccountArtifactPath}</code>}, {((bytecode.length - 2) / 2).toLocaleString("en-US")} bytes.</p>
-      ) : (
-        <Warn level="danger">
-          PQAccount bytecode missing from this build (<code>{pqAccountArtifactPath}</code>): run <code>forge build</code> in contracts/ then
-          rebuild the front, or use an already deployed account below.
-        </Warn>
-      )}
-      <EcdsaPicker id="funder" value={funder} onChange={setFunder} allowInjected />
-      <Field label="ETH sent to the account at deployment">
+      <p>A funder key sends some ETH to a fresh address, which becomes your PQ account in one transaction (≈ 0.5 M gas).</p>
+      <More summary="How it works">
+        A fresh EOA is generated in this browser, funded by a regular ECDSA key (funder), then turned into the PQ account by ONE 8141
+        frame transaction that it signs once: <code>VERIFY</code> (default code) · <code>SENDER</code> set-delegate, its code becomes{" "}
+        <code>0xef0101 ‖ PQAccount</code> (EIP-7851: its ECDSA key is disabled) · <code>SENDER</code> <code>initialize(scheme, pkHash, …)</code>.
+        About 0.5 M gas, paid by the new account, instead of about 12 M to deploy a PQAccount per user.
+      </More>
+      <PayerPicker role="Funder" />
+      <Field label="ETH sent to the new account (it pays its onboarding tx, at least 0.01)">
         <input className={fundWei === null ? "invalid" : ""} value={fund} onChange={(e) => setFund(e.target.value)} />
       </Field>
       <div className="row">
         <button
           type="button"
-          disabled={!funder || fundWei === null || !bytecode || r.running}
+          disabled={!payer || fundWei === null || props.chainId === null || r.running}
           onClick={() =>
             void r.run(async (onStep) => {
-              const a = await deployAccount8141({ chain: props.chain, cfg: props.config, info: props.info, funder: funder!, bytecode, fund: fundWei!, onStep });
+              const a = await onboardAccount8141({
+                backend: props.backend, chain: props.chain, cfg: props.config, chainId: props.chainId!, info: props.info, funder: payer!, fund: fundWei!, onStep,
+              });
               props.onAccount(a);
             })
           }
         >
-          Deploy & initialize
+          Create & onboard
         </button>
       </div>
       <StepsView {...r} />
-      <h3>Or use an existing 8141 account</h3>
-      <div className="row">
-        <input placeholder="0x…" spellCheck={false} value={existing} onChange={(e) => setExisting(e.target.value.trim())} />
-        <button type="button" className="secondary" disabled={!isAddress(existing)} onClick={() => props.onAccount({ address: existing as Address, route: "8141" })}>
-          Use
-        </button>
-      </div>
+      <details>
+        <summary>Use an existing 8141 account</summary>
+        <div className="row">
+          <input placeholder="0x…" spellCheck={false} value={existing} onChange={(e) => setExisting(e.target.value.trim())} />
+          <button type="button" className="secondary" disabled={!isAddress(existing)} onClick={() => props.onAccount({ address: existing as Address, route: "8141" })}>
+            Use
+          </button>
+        </div>
+      </details>
     </>
   );
 }
@@ -162,14 +115,12 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
   const r = useRunner();
   return (
     <>
-      <p>
+      <p>Your EOA delegates to PQAccount and registers the PQ key in one type 4 transaction.</p>
+      <More summary="How it works">
         The EOA sends a type 4 transaction to itself: 7702 authorization to PQAccount and an <code>initialize(…)</code> call in the same
-        transaction (<code>msg.sender == address(this)</code>).
-      </p>
-      <Warn level="info">
-        Injected wallets usually do not expose 7702 authorization signing: the "ECDSA private key" option is the most reliable.
-        The key stays in memory.
-      </Warn>
+        transaction (<code>msg.sender == address(this)</code>). Injected wallets usually do not expose 7702 authorization signing: the
+        "ECDSA private key" option is the most reliable. The key stays in memory.
+      </More>
       <EcdsaPicker id="eoa" value={eoa} onChange={setEoa} allowInjected />
       <div className="row">
         <button

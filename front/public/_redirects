@@ -1,0 +1,3 @@
+# Netlify drop of front/dist: same-origin proxy to the public RPC (no CORS there). Same rules as netlify.toml.
+/rpc    https://rpc.hegota-devnet-0.ethpandaops.io    200!
+/rpc/*  https://rpc.hegota-devnet-0.ethpandaops.io/:splat    200!

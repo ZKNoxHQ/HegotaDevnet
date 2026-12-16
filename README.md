@@ -23,6 +23,19 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v19 : front, Quick start
+
+Quick start (clé logicielle + compte 8141 en un clic), clé ECDSA payeuse saisie une fois pour la session, route d'envoi
+automatique, plus de déploiement PQAccount 12 M gas ni de scheme ids éditables dans le front (`front/README.md`).
+
+## v18 : front simplifié, réutilisation des comptes 8141
+
+- Front : onglets Wallet / Network & contracts / Ledger apps, mode Default (adresses du déploiement embarqué) ou
+  Custom ; détails dans `front/README.md`. Pour Netlify : `forge build` + déploiements à jour dans
+  `contracts/deployments/705632405.json`, puis `npm run build -w front` et glisser `front/dist`.
+- e2e 8141 délégués : un compte déjà délégué (0xef0101, gelé) à V5 ou V6 avec le même pkHash est réutilisé ; sinon une
+  nouvelle EOA est générée (et enregistrée avant financement) au lieu d'échouer.
+
 ## v17 : ETHSHRINCS (SHRINCS avec Keccak-256, scheme 6)
 
 **Renommage** : `shrincs` désigne maintenant SHRINCS avec SHA-256 (scheme 3, ce qui s'appelait `ethshrincs` jusqu'à
