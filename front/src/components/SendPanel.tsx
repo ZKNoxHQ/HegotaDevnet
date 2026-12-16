@@ -2,7 +2,7 @@ import { useState } from "react";
 import { parseEther } from "viem";
 import type { AppConfig } from "../config";
 import type { Chain, EvmSigner } from "../lib/chain";
-import { parseCall, sendFrameTx, sendRelayed, type AccountInfo, type SignerInfo } from "../lib/flows";
+import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
 import { MAX_VERIFY_GAS } from "../lib/sizes";
 import type { Backend } from "../lib/types";
 import { EcdsaPicker, Field, Section, StepsView, useRunner, Warn } from "./common";
@@ -18,11 +18,13 @@ interface Props {
 
 export function SendPanel({ backend, config, chain, chainId, info, account }: Props) {
   const [kind, setKind] = useState<"eth" | "call">("eth");
-  const [route, setRoute] = useState<"8141" | "relayer">("8141");
+  const sponsoredAvailable = typeof backend.frametx.buildSponsoredPqFrameTx === "function";
+  const [route, setRoute] = useState<"8141" | "8141s" | "relayer">(sponsoredAvailable ? "8141s" : "relayer");
   const [to, setTo] = useState("");
   const [value, setValue] = useState("0");
   const [data, setData] = useState("");
   const [relayer, setRelayer] = useState<EvmSigner | null>(null);
+  const [sponsor, setSponsor] = useState<EvmSigner | null>(null);
   const [nonce, setNonce] = useState("");
   const r = useRunner();
 
@@ -43,6 +45,10 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       const call = parseCall(to, v, kind === "eth" ? "0x" : data);
       const common = { backend, chain, cfg: config, chainId, info, account, calls: [call], onStep };
       if (route === "8141") return sendFrameTx(common);
+      if (route === "8141s") {
+        if (!sponsor) throw new Error("sponsor key missing");
+        return sendSponsoredFrameTx({ ...common, sponsor });
+      }
       if (!relayer) throw new Error("relayer key missing");
       return sendRelayed({ ...common, relayer, nonce: nonce === "" ? undefined : BigInt(nonce) });
     });
@@ -78,8 +84,12 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       <div className="radios">
         <strong>Route</strong>
         <label>
+          <input type="radio" name="sendroute" checked={route === "8141s"} disabled={!sponsoredAvailable} onChange={() => setRoute("8141s")} />
+          8141 sponsored
+        </label>
+        <label>
           <input type="radio" name="sendroute" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          8141 frame tx
+          8141 frame tx (PQ PROOF)
         </label>
         <label>
           <input type="radio" name="sendroute" checked={route === "relayer"} onChange={() => setRoute("relayer")} />
@@ -87,7 +97,22 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
         </label>
       </div>
 
-      {route === "8141" ? (
+      {route === "8141s" ? (
+        <>
+          <p>
+            Type 0x06 frame tx paid by a <strong>sponsor</strong> (an ECDSA key without code): PROOF secp256k1 of the sponsor ·
+            VERIFY <code>verifySponsored()</code> on the account (approves execution only, and only for <code>executeRelayed</code> on
+            itself) · VERIFY pay by the sponsor · SENDER <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code>. The PQ
+            signature is checked in the SENDER frame, outside the validation prefix (50,000 gas declared, under the{" "}
+            {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool).
+          </p>
+          <Warn>
+            Requires an account created with the V2 implementation (PQFrameOps V2, <code>pqAccountImplementationV2</code>). The sponsor
+            signs a raw hash, so it must be a local key (not an injected wallet); its balance must cover <code>max_fee</code>.
+          </Warn>
+          <EcdsaPicker id="sponsor" value={sponsor} onChange={setSponsor} keyHint="sponsor key (pays the gas, signs the sig hash)" />
+        </>
+      ) : route === "8141" ? (
         <Warn>
           {info ? (info.scheme === "mldsa65" ? "ML-DSA-65" : "Falcon-1024") : "PQ"} verification in the PROOF frame costs far more than the
           {MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules: the public RPC rejects it
@@ -107,7 +132,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       )}
 
       <div className="row">
-        <button type="button" disabled={r.running || "error" in parsed || !nonceOk || (route === "relayer" && !relayer)} onClick={submit}>
+        <button type="button" disabled={r.running || "error" in parsed || !nonceOk || (route === "relayer" && !relayer) || (route === "8141s" && !sponsor)} onClick={submit}>
           {info?.kind === "ledger" ? "Sign on Ledger & send" : "Sign & send"}
         </button>
       </div>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // PQFrameOps: the only code of this project that holds EIP-8141 / EIP-7851 instructions.
 //
-// Stock solc cannot emit APPROVE (0xaa), TXPARAM (0xb0), FRAMEPARAM (0xb3), HASCLAIM (0xb4) or
+// Stock solc cannot emit APPROVE (0xaa), TXPARAM (0xb0), FRAMEDATALOAD (0xb1), FRAMEPARAM (0xb3), HASCLAIM (0xb4) or
 // SETSELFDELEGATE (0xa7), so they are written here with Yul `verbatim`, compiled by stock solc 0.8.30:
 //     solc --strict-assembly --optimize yul/PQFrameOps.yul
 // The runtime is copied into src/frame/PQFrameOpsCode.sol (checked by test/FrameOps.t.sol).
@@ -22,6 +22,14 @@
 //       APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a) current frame index, 0x06 allowed scope))
 //   setSelfDelegate(address delegate)                 0xaa120081
 //       SETSELFDELEGATE(delegate)
+//   approveSponsoredExecution(bytes4 selector)        0xa1b730e4   (V2, sponsored 8141 route)
+//       requires FRAMEPARAM(TXPARAM(0x0a), 0x06) == APPROVE_EXECUTION (2), else SponsoredRejected(1, current index);
+//       for every frame i < TXPARAM(0x09) with FRAMEPARAM(i, 0x02) == SENDER (2):
+//           FRAMEPARAM(i, 0x00) (resolved target) == ADDRESS                    else SponsoredRejected(2, i)
+//           FRAMEDATALOAD(i, 0) >> 224 == selector                             else SponsoredRejected(3, i)
+//       at least one SENDER frame                                              else SponsoredRejected(4, frame count)
+//       then APPROVE(0, 0, APPROVE_EXECUTION). Reads no storage; no banned opcode (no GAS, no INVALID executed).
+//   FRAMEDATALOAD (0xb1): offset on top, frameIndex second; FRAMEPARAM (0xb3): frameIndex on top, param second.
 object "PQFrameOps" {
     code {
         datacopy(0, dataoffset("runtime"), datasize("runtime"))
@@ -29,6 +37,13 @@ object "PQFrameOps" {
     }
     object "runtime" {
         code {
+            // SponsoredRejected(uint256 reason, uint256 frameIndex)
+            function rejected(reason, index) {
+                mstore(0, shl(224, 0xa1ae547f))
+                mstore(4, reason)
+                mstore(36, index)
+                revert(0, 68)
+            }
             let sel := shr(224, calldataload(0))
             switch sel
             case 0x39780073 {
@@ -49,6 +64,27 @@ object "PQFrameOps" {
                 if lt(calldatasize(), 36) { revert(0, 0) }
                 verbatim_1i_0o(hex"a7", and(calldataload(4), 0xffffffffffffffffffffffffffffffffffffffff))
                 invalid() // not reached: SETSELFDELEGATE ends the frame
+            }
+            case 0xa1b730e4 {
+                // approveSponsoredExecution(bytes4 selector): APPROVE(EXECUTION) only, and only if every SENDER
+                // frame of the transaction targets this account (ADDRESS) and its data starts with `selector`
+                if lt(calldatasize(), 36) { revert(0, 0) }
+                let want := shr(224, calldataload(4))
+                let cur := verbatim_1i_1o(hex"b0", 0x0a)
+                if iszero(eq(verbatim_2i_1o(hex"b3", cur, 0x06), 2)) { rejected(1, cur) } // allowed scope must be EXECUTION
+                let me := address()
+                let n := verbatim_1i_1o(hex"b0", 0x09)
+                let found := 0
+                for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                    if eq(verbatim_2i_1o(hex"b3", i, 0x02), 2) { // SENDER frame
+                        if iszero(eq(verbatim_2i_1o(hex"b3", i, 0x00), me)) { rejected(2, i) } // resolved target
+                        if iszero(eq(shr(224, verbatim_2i_1o(hex"b1", 0, i)), want)) { rejected(3, i) } // selector
+                        found := 1
+                    }
+                }
+                if iszero(found) { rejected(4, n) }
+                verbatim_3i_0o(hex"aa", 0, 0, 2)
+                invalid() // not reached: APPROVE ends the frame
             }
             default { revert(0, 0) }
         }

@@ -1,5 +1,6 @@
 {
   "name": "pq-hegota",
+  "version": "11.0.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -9,7 +10,13 @@
   ],
   "scripts": {
     "e2e:mldsa": "tsx scripts/e2e-mldsa.ts",
-    "e2e:7702": "tsx scripts/e2e-7702.ts"
+    "e2e:7702": "tsx scripts/e2e-7702.ts",
+    "e2e:8141": "tsx scripts/e2e-8141.ts",
+    "e2e:8141:rejects": "tsx scripts/e2e-8141-rejects.ts",
+    "e2e:8141:direct": "tsx scripts/e2e-8141-direct.ts",
+    "gas:report": "tsx scripts/gas-report.ts",
+    "bench:all": "tsx scripts/bench-all.ts",
+    "test:bench": "vitest run --config scripts/vitest.config.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.16"

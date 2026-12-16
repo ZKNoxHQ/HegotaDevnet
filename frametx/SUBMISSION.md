@@ -1,6 +1,79 @@
 # Envoyer une transaction de frames PQ sur hegota-devnet-0
 
-Résumé : une frame tx `PROOF / VERIFY / SENDER` signée ML-DSA-65 ou Falcon-1024 avec un vérifieur contrat
+**Solution retenue (déc. 2026) : la « 8141 sponsorisée », §0 ci-dessous.** Le préfixe de validation ne contient
+plus de vérification PQ (50 000 gas déclarés) ; la signature PQ est vérifiée dans la frame SENDER par
+`executeRelayed`. Testée de bout en bout sur un nœud ethrex `hegota-devnet-0` local (mempool réel compris).
+
+## 0. La 8141 sponsorisée
+
+```
+frame 0  PROOF   flags 0  cible 0x81a1 (SECP256K1_VERIFIER)   limits [4 000, 0]
+         data = sponsor paddé à 32 o ‖ 0x00×32 (= sig hash) ‖ v(1) ‖ r(32) ‖ s(32)          (129 o)
+frame 1  VERIFY  flags 2 (only_verify)  cible ∅ = le compte  limits [40 000, 0]   data = verifySponsored() = 0x8bb4de11
+frame 2  VERIFY  flags 1 (pay)          cible = le sponsor    limits [6 000, 0]    data = vide (code par défaut)
+frame 3  SENDER  flags 0  cible ∅ = le compte  limits [1 500 000 ML-DSA / 1 100 000 Falcon + 50 000 par appel, 379 440]
+         data = executeRelayed(calls, relayNonce, deadline, verifierPk, verifierSig) = 0xefd821c8…
+```
+
+- **Forme reconnue** par le mempool : `proof, only_verify, pay` = « Canonical Paymaster / Basic Transaction »
+  précédé d'une frame PROOF (EIP-8141 §Public Mempool-recognized Validation Prefixes). Le `pay` vise une EOA sans
+  code : « a `pay` frame whose target has the empty code hash (a default-code sponsor) is not a paymaster and is
+  governed by the per-payer exposure rule alone » (pas de plafond `MAX_PENDING_TXS_USING_NON_CANONICAL_PAYMASTER`).
+- **Ordre imposé par APPROVE** : `APPROVE_PAYMENT` exige `sender_approved == true`, donc la frame du compte
+  (EXECUTION) vient avant celle du sponsor (PAYMENT).
+- **Préfixe = 4 000 + 40 000 + 6 000 = 50 000** gas déclarés (≤ `MAX_VERIFY_GAS` = 100 000), état 0. Coûts
+  (EIP-8038, Amsterdam : accès chaud 100, froid 3 000) : PROOF = 100 (accès chaud : les vérifieurs protocolaires
+  sont dans le jeu d'accès propre de la frame PROOF) + 3 000 (table des vérifieurs) = 3 100 minimum, facturée à
+  sa limite ; VERIFY du compte : mesuré **4 318** (compte déployé) et **7 318** (EOA 7702 avec ECDSA désactivé :
+  + accès froid au délégué) ; `pay` : mesuré **3 000** (accès froid au sponsor, le code par défaut ne consomme rien
+  d'autre).
+- **Signatures, dans cet ordre** : (1) la clé PQ signe le digest EIP-712 `RelayedExecution` (inchangé), qui ne
+  dépend pas de la frame tx ; (2) on construit la tx avec `executeRelayed(…)` dans la frame 3 (couverte par le sig
+  hash) et un placeholder de 65 o dans la frame 0 ; (3) le sponsor signe `compute_sig_hash(tx)` en secp256k1
+  **brut** (pas d'EIP-191), v = id de récupération 0/1, s bas (EIP-2) ; (4) la preuve `v ‖ r ‖ s` remplace le
+  placeholder (même longueur, sig hash inchangé). `buildSponsoredPqFrameTx`, `signSponsoredFrameTx(tx, clé | signeur)`,
+  `checkSecp256k1Claim` (miroir hors ligne de `secp256k1_verifier`) dans `src/sponsored.ts`.
+- **Contrôle croisé** : le vecteur `test/vectors/sponsored-secp256k1.json` (clé sponsor `0x…8141`, comme le test besu
+  `ProtocolVerifiersTest`) est rejoué dans go-ethereum `hegota-devnet-0` (`test/gen/geth_sponsored_test.go`, à
+  copier dans `core/vm`) : geth décode la tx, calcule le même sig hash et le même tx hash, et son
+  `secp256k1Verifier` (0x81a1) accepte la claim (et rejette une preuve altérée).
+  `test/gen/geth_sponsored_prefix_test.go` (à copier dans `core/txpool/framepool`) : `ClassifyPrefix` de geth reconnaît
+  la forme `[proof, only_verify, pay]`, payer = le sponsor, préfixe 50 000 / état 0.
+- **Ce que vérifie `verifySponsored()`** (PQAccount V2, via PQFrameOps V2 `approveSponsoredExecution(bytes4)`) :
+  la frame courante a exactement le scope EXECUTION (sinon `SponsoredRejected(1, i)`), et **toutes** les frames
+  SENDER ciblent le compte (`FRAMEPARAM(i, 0x00) == ADDRESS`, sinon raison 2) et commencent par le sélecteur
+  d'`executeRelayed` (`FRAMEDATALOAD(i, 0)`, sinon raison 3), au moins une (sinon raison 4) ; puis `APPROVE(2)`.
+  Aucune lecture de stockage, aucun opcode interdit. Sans ces restrictions, n'importe qui pourrait construire une
+  tx dont la frame SENDER appelle `execute()` (caller = le compte) et vider le compte.
+- **Mesuré sur ethrex local** (`scripts/e2e-8141.ts`, 1 appel, envoi de 0,5 ETH vers un compte existant) :
+
+| | ML-DSA-65 | Falcon-1024 |
+|---|---:|---:|
+| tx encodée | 42 135 o | 4 855 o |
+| frames 0 / 1 / 2 (exécution) | 4 000 / 4 318 / 3 000 | 4 000 / 4 318 / 3 000 |
+| frame 3 `executeRelayed` : exécution / state gas | 978 119 / 97 920 | 664 525 / 97 920 |
+| intrinsic / plancher EIP-7976 | 553 920 / 2 705 568 | 78 292 / 319 648 |
+| `gasUsed` de la tx (payé par le sponsor) | **2 803 488** (plancher + state) | **852 055** |
+
+- **Rejets réels** (même nœud, `scripts/e2e-8141-rejects.ts`) : frame SENDER `execute(calls)`, SENDER vers une autre
+  cible, autre sélecteur, deux SENDER dont une `execute`, scope EXECUTION|PAYMENT : tous refusés par la RPC
+  (`Frame transaction validation-prefix simulation failed: validation prefix frame reverted`).
+- **Risques résiduels** : (a) n'importe qui peut payer une tx de cette forme avec une signature PQ fausse ou rejouée :
+  elle est admise, incluse, la frame SENDER revert (`WrongKey` / `BadSignature` / `BadNonce`), le tiers paie, et
+  le **nonce protocolaire du compte avance** (`APPROVE(PAYMENT)` l'incrémente ; observé sur ethrex). Une frame tx
+  0x06 du propriétaire préparée avec l'ancien nonce devient alors invalide et doit être re-signée ; le nonce de
+  relais, lui, ne bouge pas. (b) Aucun risque sur les fonds : sans signature PQ valide sur le digest EIP-712 et le
+  nonce de relais courant, `executeRelayed` revert, ce qui est la sécurité de la route relayer existante (que
+  n'importe qui peut déjà appeler directement). (c) Front-running : une tx sponsorisée vue dans le mempool peut être
+  reprise par un autre sponsor (même effet, le compte n'y perd rien).
+- **nimbus-eth1** (la RPC publique) : son txpool ne simule pas le préfixe (`core/tx_pool/tx_desc.nim`) ; il ne
+  vérifie que `exceedsVerifyGas` (somme des limites jusqu'à la frame VERIFY de paiement), puis un contrôle de solde
+  du **sender** (`balance(sender) >= gasCost(tx)`, champs de `nim-eth` non lus ici, sous-module absent du clone) :
+  garder un peu d'ETH sur le compte PQ par prudence. Pas testé sur nimbus.
+
+## Rappel : la route 8141 « auto-vérifiée » (PROOF PQ dans le préfixe)
+
+Une frame tx `PROOF / VERIFY / SENDER` signée ML-DSA-65 ou Falcon-1024 avec un vérifieur contrat
 est **valide en consensus**, mais **les mempools publics la refusent** : la frame PROOF déclare à elle seule
 1,10 M (Falcon-1024) ou 1,23 M (ML-DSA-65) de gas, alors que la politique de mempool d'EIP-8141 plafonne le préfixe de validation à
 `MAX_VERIFY_GAS = 100 000`. Via `eth_sendRawTransaction` sur la RPC publique, il faut s'attendre à un rejet
@@ -75,11 +148,22 @@ savoir quel client se trouve derrière la RPC : `curl -s $RPC_URL -H 'content-ty
 - `the validation prefix's execution limits exceed 100000`
 - `frame transactions need the layered transaction pool`
 
+La route sponsorisée (§0) n'utilise que le vérifieur protocolaire 0x81a1 : le premier filtre de besu ne la vise pas.
+
 Nethermind a aussi une branche `hegota-devnet-0`, que je n'ai pas lue.
+
+### nimbus-eth1 (`execution_chain/core/tx_pool/tx_desc.nim`)
+`txErrorVerifyGasExceeded` (« Validation prefix exceeds MAX_VERIFY_GAS ») : **notre cas** pour la route PQ-PROOF ;
+nimbus n'applique que cette règle de gas (pas de simulation du préfixe ni de règle de forme, d'après le code). C'est
+le rejet rapporté sur la RPC publique (qui tourne sur nimbus-eth1).
+
+Vérifié en réel sur ethrex local (`--dev`, branche `hegota-devnet-0` @ `0972f6ab`) : la route PQ-PROOF est refusée
+avec `Frame transaction proof frames exceed MAX_VERIFY_GAS` ; la route sponsorisée passe.
 
 ## 3. Que faire
 
-1. **Démo sur le devnet : route 7702 + relayer** (`setup-7702`, puis `send-relayed`). C'est une tx type 2
+0. **Route 8141 sponsorisée** (§0) : `npm run e2e:8141`, ou « 8141 sponsored » dans le front.
+1. **Route 7702 + relayer** (`setup-7702`, puis `send-relayed`). C'est une tx type 2
    ordinaire, avec ≈ 41 Ko de calldata pour ML-DSA-65 (plancher EIP-7976 élevé, mais le `eth_estimateGas` du
    nœud en tient compte). Le relayer paie le gas. `disable-ecdsa` (EIP-7851) n'empêche pas cette route.
 2. **Route 8141 réelle** : il faut un producteur de blocs qui accepte la tx hors mempool public :
@@ -179,6 +263,14 @@ Le contrat appelle `HASCLAIM(proofVerifier, pkHash, TXPARAM(0x08))` : msg = 0 da
 canonique ».
 Le vérifieur PROOF reçoit en calldata `pkHash ‖ sigHash ‖ verifierPk ‖ verifierSig` (msg = 0 remplacé par le
 sig hash) et doit revert si la preuve est invalide.
+
+Règlement du gas (EIP-8141 §Transaction settlement, `settleFrameGas` / `reconcileFrame` dans `src/gas-report.ts`) :
+```
+gas_used_before_refund = intrinsic + Σ frame.gas_used.execution + Σ frame.gas_used.state   (PROOF : sa limite)
+gas_used = max(before − refund − Σ state, 12000 + 64 × Σ len(rlp(frame))) + Σ state
+```
+Le plancher ne porte que sur l'exécution (le state gas s'ajoute par-dessus), contrairement à une tx classique où
+EIP-8037 compare le plancher au total. Vérifié au gas près sur les reçus ethrex (README racine, « Mesure du gas »).
 
 Hashes : `sigHash = keccak(0x06 ‖ rlp(tx où chaque data PROOF devient [claim(64 o), len(proof)]))`,
 `txHash = keccak(0x06 ‖ rlp([sigHash, keccak(keccak(proof_0) ‖ …)]))`.

@@ -10,9 +10,47 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation`
    (`--skip-simulation` obligatoire : le gas limit vient alors du nœud, qui applique EIP-8037 ; voir `contracts/README.md`)
    (solc 0.8.30 ; les adresses sont écrites dans `contracts/deployments/<chainid>.json`).
+   **Chaîne qui a déjà la V1** (route sponsorisée) : déploiement incrémental, seulement PQFrameOps V2 et
+   l'implémentation PQAccount V2, le reste est réutilisé et les clés existantes sont gardées :
+   `forge script script/DeploySponsored.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation`
+   (ajoute `frameOpsV2`, `frameOpsV2Codehash`, `pqAccountImplementationV2` à `deployments/<chainid>.json`).
 3. Route 7702 + relayer (CLI) : `frametx/SUBMISSION.md` §6, commandes `setup-7702`, `send-relayed`,
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
+
+## Test post-déploiement : 8141 sponsorisée (`e2e:8141`)
+
+La route qui passe le mempool public : la tx 0x06 a un préfixe de validation de 50 000 gas déclarés (sous
+`MAX_VERIFY_GAS` = 100 000) et la signature PQ est vérifiée dans la frame SENDER par `executeRelayed`.
+
+```
+frame 0  PROOF   0x81a1 (secp256k1)       clé = sponsor paddé, msg = 0 (sig hash), preuve = v ‖ r ‖ s du sponsor
+frame 1  VERIFY  only_verify (flags 2)    le compte PQ : verifySponsored() -> APPROVE(EXECUTION) seulement si toutes
+                                          les frames SENDER sont executeRelayed sur le compte
+frame 2  VERIFY  pay (flags 1)            le sponsor (EOA sans code) : code par défaut -> APPROVE(PAYMENT)
+frame 3  SENDER                           le compte PQ : executeRelayed(calls, nonce, deadline, pk, sig PQ)
+```
+
+Prérequis : `.env` (`RPC_URL`, `PRIVATE_KEY` = le sponsor, EOA sans code, `ADDRESS`), `forge build`, puis
+`Deploy.s.sol` ou `DeploySponsored.s.sol` (clés `frameOpsV2` et `pqAccountImplementationV2`), ≈ 2,1 ETH sur le sponsor.
+
+```
+npm run e2e:8141                      # ML-DSA-65
+SCHEME=falcon1024 npm run e2e:8141    # Falcon-1024
+npm run e2e:8141:rejects              # facultatif : les formes interdites doivent être refusées par le mempool
+```
+
+Le script vérifie que le code existe aux adresses de déploiement, crée deux comptes PQAccount V2 A et B (clés noble,
+seeds dans `e2e-out/8141-<scheme>-keys.json`), envoie 1 ETH du sponsor à chacun, puis 0,5 ETH de A vers B en tx 0x06
+sponsorisée ; il affiche le reçu par frame, le payer et les soldes, et vérifie que B a reçu exactement 0,5 ETH, que le
+payer est le sponsor et que A n'a pas payé de gas.
+
+**Testé en réel** sur un nœud ethrex `hegota-devnet-0` local (`--dev`, Amsterdam + Hegota dès la genèse, mempool réel) :
+OK pour les deux schémas. Gas de la tx 0x06 : 2 803 488 (ML-DSA-65, plancher de calldata EIP-7976) et 852 055
+(Falcon-1024), payés par le sponsor ; frames 0/1/2 : 4 000 / 4 318 / 3 000. Aussi OK pour une EOA 7702 dont l'ECDSA
+est désactivé (7851). Détails, risques résiduels (un tiers qui paie peut faire avancer le nonce protocolaire du compte ;
+aucun risque sur les fonds) : `frametx/SUBMISSION.md` §0. Dans le front : route « 8141 sponsored » de l'étape Send.
+**Pas encore testé sur le devnet public** (RPC nimbus-eth1).
 
 ## Test post-déploiement : deux comptes ML-DSA-65
 
@@ -41,8 +79,88 @@ passe (≈ 1,54M gas), soldes finaux A 0,5 ETH et B 1,5 ETH.
 Les vérifieurs PROOF frame autonomes sont dans `contracts/src/proof/` et déployés par `Deploy.s.sol`.
 Une tx 8141 PQ dépasse le plafond de 100k gas du mempool public : voir `frametx/SUBMISSION.md`.
 
+## SHRINCS (scheme 3, `ethshrincs`) : 8141 directe PQ, sans sponsor
+
+SHRINCS (draft BIP-363, vérifieur `ZKNoxHQ/ethshrincs` f545882, vendu dans `contracts/src/vendor/ethshrincs/`) :
+clé publique 48 o, signature avec état 548 o (+16 o par niveau), vérifiée en ~67 000 gas (précompilé SHA-256, permis en
+contexte pur). Elle tient donc dans le préfixe de validation d'une tx 8141 sous `MAX_VERIFY_GAS` = 100 000 :
+**première tx 8141 entièrement PQ, auto-vérifiée et payée par le compte, acceptée par le mempool**. Repli sans état
+(5 777 o, ~408 000 gas) quand l'arbre est épuisé : route sponsorisée ou 7702.
+
+Déploiement (après `Deploy.s.sol`, chaîne qui a `frameOpsV2`) :
+```
+cd contracts && forge script script/DeployShrincs.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation
+```
+Ajoute `shrincs_7913` (vérifieur ERC-7913), `shrincsProof` (vérifieur de frame PROOF pur, 2,5 Ko) et
+`pqAccountImplementationV3` (PQAccount qui accepte les schemes 3 et 4) s'il manque. `FORCE=1` redéploie.
+
+Tests :
+```
+npm run e2e:8141:direct                        # tx 0x06 : PROOF SHRINCS + VERIFY + SENDER, payée par le compte PQ
+SCHEME=ethshrincs npm run e2e:8141             # route sponsorisée
+SCHEME=ethshrincs npm run e2e:7702             # 7702 + executeRelayed + disableEcdsa (7851)
+```
+Signer : `SIGNER=software` (défaut ; graine et compteur dans `e2e-out/`, écrits avant chaque signature),
+`SIGNER=speculos` (app `ledger-shrincs/` sous Speculos, `SPECULOS_APDU_PORT` 9999), `SIGNER=ledger`
+(`npm i -w sdk @ledgerhq/hw-transport-node-hid`, app SHRINCS installée, blind signing activé). `SHRINCS_SLOT` (0 à 3),
+`SHRINCS_DEPTH` (32 par défaut : 33 signatures avec état). Relancer réutilise le compte et son compteur.
+
+Validé sur ethrex `hegota-devnet-0` local (signer logiciel et app Ledger sous Speculos) :
+- 8141 directe : préfixe déclaré 84 400 à 96 800 gas selon la feuille, frames PROOF 70 400 / VERIFY 8 299 / SENDER
+  14 021, gasUsed ≈ 301 300, payer = le compte PQ ; une fois l'arbre épuisé, le script s'arrête avant de signer ;
+- 8141 sponsorisée : gasUsed 242 770 (`executeRelayed` 106 092) ;
+- 7702 : init 502 554, envoi relayed 417 305 puis 136 361, `disableEcdsa` 28 999, tx ECDSA refusée.
+
+Le précompilé leanSPHINCS du devnet n'est pas utilisé : c'est un autre schéma, a priori incompatible avec les signatures
+SHRINCS (paramètres et hachage différents ; pas vérifié en détail). La partie avec état n'en a pas besoin.
+
+## HSS (scheme 4, `hss`) : compatible avec la Keycard ZKNOX
+
+HSS (RFC 8554, RFC 9858, NIST SP 800-208) avec le jeu de paramètres de l'applet Keycard `keycard-hss` 0.1.0
+(copie inchangée dans `keycard-hss/`) : deux niveaux LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2, SHA-256/192,
+1024 signatures par clé, clé publique 52 o, signature 5212 o. Trois signers, mêmes formats, même vérifieur :
+
+| signer | où | clé et compteur |
+|---|---|---|
+| logiciel `softHssSigner` / `openHssKeystore` | `sdk/src/hss*.ts`, `sdk/src/node/hss-keystore.ts` | graine 32 o + compteur dans UN fichier (verrou, écriture atomique) |
+| Keycard `keycardHssSigner` | applet `keycard-hss/` (CLA 0x80) | sur la carte |
+| Ledger `ledgerHssSigner` | app `ledger-hss/` (mêmes INS que la carte, CLA 0xE0, revue à l'écran) | NVM de l'app |
+
+Les trois donnent **les mêmes octets** pour une même graine de test : la dérivation de test de la Keycard
+(`SHA-256(graine ‖ label ‖ index)`) est celle du signer logiciel ; vérifié sur les 1024 signatures du KAT de la carte
+(`sdk/vectors/hss/card_kat.txt`), contre la vraie applet sous jCardSim et contre l'app Ledger sous Speculos.
+HSS est **à état** : chaque signer avance son compteur de façon durable AVANT que la signature existe (règle ADR-006 de
+la Keycard) ; une panne peut brûler une feuille, jamais la réutiliser.
+
+Contrat : `contracts/src/hss/ZKNOX_hss_7913.sol`, vérifieur ERC-7913 générique (1 à 8 niveaux, tous les types SHA-256
+et SHA-256/192), précompilé SHA-256 ; ≈ 217 k gas par vérification, `executeRelayed` HSS ≈ 327 k gas (forge, 2 appels).
+Pas de vérifieur de frame PROOF (il appelle le précompilé) : HSS passe par 7702 + relayer et par la 8141 sponsorisée.
+
+Déploiement sur une chaîne qui a déjà la V2 (clé partagée `pqAccountImplementationV3` réutilisée si
+`DeployShrincs.s.sol` l'a déjà écrite, sinon déployée) :
+```
+forge script script/DeployHss.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation
+```
+(ajoute `hss_7913`, et `pqAccountImplementationV3` si absente ; `Deploy.s.sol` déploie aussi `hss_7913` sur une chaîne neuve).
+
+```
+SCHEME=hss npm run e2e:7702                            # signer logiciel (keystore e2e-out/hss/…)
+SCHEME=hss npm run e2e:8141                            # route sponsorisée (A signe, B garde un keystore logiciel)
+SCHEME=hss HSS_SIGNER=ledger npm run e2e:7702          # app ZKNOX-HSS : Speculos si SPECULOS_APDU_PORT, sinon USB
+SCHEME=hss HSS_SIGNER=keycard npm run e2e:7702         # Keycard via sdk/tools/keycard-jcardsim (port 9998)
+```
+Keycard : `sdk/tools/keycard-jcardsim/build.sh` puis `java -cp jcardsim-3.0.5.11.jar:build ApduServer 9998` (carte simulée)
+ou `… ApduServer 9998 pcsc` (vraie carte dans un lecteur PC/SC, applet installée : voir `keycard-hss/README.md`).
+Ledger : `ledger-hss/README.md` (build, Speculos, « Blind signing » à activer dans les réglages de l'app).
+
+Validé ici sur anvil (osaka) jusqu'aux étapes qu'anvil ne connaît pas (7851 et le type 0x06) : `e2e:7702` étapes 1 à 3
+avec les trois signers (envoi relayed ≈ 380 k à 392 k gas), `e2e:8141` jusqu'à l'envoi de la tx 0x06 (comptes, financement,
+signature HSS, construction et signature sponsor). **Lancé en entier sur ethrex `hegota-devnet-0` local** (16 déc.,
+signer logiciel) : `e2e:7702` (type 4 394 382, relayed 637 247 puis 379 800 = plancher, `disableEcdsa` 28 999) et
+`e2e:8141` (0x06 sponsorisée 489 248, plancher contraignant) passent. Pas encore lancé sur le devnet.
+
 ## Conventions communes
-- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024.
+- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (Keycard).
 - `callsHash = keccak256(abi.encode(calls))`, `calls : (address,uint256,bytes)[]`.
 - Opcodes 8141/7851 isolés dans le module `PQFrameOps` (113 octets, Yul `verbatim`), appelé en DELEGATECALL :
   pas de compilateur spécial nécessaire.
@@ -58,4 +176,145 @@ Chaque lancement : nouvelle EOA financée de 0,2 ETH par l'EOA de déploiement, 
 + `initialize`), envoi relayed n°1 signé PQ, `disableEcdsa()` (code attendu `0xef0101 || implémentation`),
 vérification qu'une tx ECDSA de l'EOA est refusée, envoi relayed n°2, soldes. Clés dans `e2e-out/7702-*.json`.
 Validé sur anvil jusqu'à l'envoi n°1 pour les deux schémas (≈ 1,57M gas en ML-DSA-65, 803k en Falcon-1024) ;
-anvil ne connaît pas `SETSELFDELEGATE` (7851), les étapes 4 à 6 n'ont tourné que sur le devnet.
+anvil ne connaît pas `SETSELFDELEGATE` (7851). **Testé en entier en réel** sur ethrex `hegota-devnet-0` local, les deux
+schémas : `disableEcdsa()` 28 955 gas, code `0xef0101 || implémentation`, tx ECDSA refusée (« Transaction sender is a
+contract account (EIP-3607) »), envoi relayed n°2 OK (ML-DSA-65 2 694 040 gas par envoi ; Falcon-1024 1 050 994 puis
+771 380). `e2e:mldsa` aussi : la tx 8141 PQ est refusée (`Frame transaction proof frames exceed MAX_VERIFY_GAS`), le
+repli relayed passe (2 694 040 gas).
+
+## Mesure du gas (tous les e2e)
+
+Chaque e2e (`e2e:mldsa`, `e2e:7702`, `e2e:8141`, `e2e:8141:direct`, `e2e:8141:rejects`, pour chaque `SCHEME` qu'il
+accepte) se termine par un tableau récapitulatif (une ligne par tx) et écrit
+`e2e-out/gas-<e2e>-<schéma>-<horodatage>.json` (ou dans `GAS_REPORT_DIR` si défini ; bigint en chaîne décimale, constantes, méthode de chaque mesure,
+chain id, `web3_clientVersion`, disponibilité du namespace debug). Calculs purs : `frametx/src/gas-report.ts`
+(testés, `frametx/test/gas-report.test.ts`) ; collecte RPC : `scripts/lib/gas-report.ts`. Pour des tx déjà incluses
+(déploiements forge, n'importe quel hash) : `npm run gas:report -- contracts/broadcast/Deploy.s.sol/<chainid>/run-latest.json`
+ou `npm run gas:report -- 0x<hash> …`. Variable `GAS_COMPARE=0` : pas de tx de comparaison (voir plus bas).
+
+**Composantes et méthode** (le JSON indique la méthode de chaque chiffre) :
+
+| composante | tx classique (type 2 / 4) | frame tx 0x06 |
+|---|---|---|
+| intrinsèque | formule : 12 000 + destinataire froid 3 000 (ou `CREATE_ACCESS` 12 000) + valeur 6 000 + calldata 4/16 par octet + mots d'initcode + access list (+ 64/o EIP-7981) + 7 816 par autorisation 7702 (EIP-2780) | formule EIP-8141 : 12 000 + 475 par frame + 6 000 par frame à valeur vers un tiers + data pondérée (4 × tokens) + preuves PROOF au tarif uniforme (16/o) |
+| plancher EIP-7976 | base EIP-2780 + 64 × octets (calldata + access list), comparé au **total** (state compris) | 12 000 + 64 × Σ len(rlp(frame)), comparé à la **seule exécution** ; le state gas s'ajoute par-dessus |
+| exécution | `eth_call` d'un compteur GAS (initcode qui mesure le même CALL vers le compte et vers une adresse vide, au bloc N−1) moins le state gas ; sinon déduite du reçu (le statut le dit) | `frameReceipts[i].executionGasUsed` : **facturé** ; **consommé** : identique hors PROOF ; PROOF secp256k1 = 100 + 3 000 (table), PROOF contrat = 3 000 (accès froid, supposé) + vérifieur mesuré |
+| state gas EIP-8037 | `debug_traceTransaction` `prestateTracer` diffMode : (64 × slots neufs + 120 × comptes neufs + octets de code déposé + 23 × délégations neuves) × CPSB 1 530 ; recoupé avec `stateGasUsed` du `callTracer` d'ethrex. Sans debug : non mesuré (création : partiel via `eth_getCode`) | `frameReceipts[i].stateGasUsed` |
+| refund EIP-3529 | `gasRefund` du `callTracer` d'ethrex, sinon supposé nul (dit) | supposé nul (un écart négatif est signalé comme refund possible) |
+| vérification de signature | `callTracer` : `gasUsed` du sous-appel au vérifieur dans la tx réelle, et `eth_call` du compteur avec les mêmes octets au bloc N−1 (l'overhead du CALL s'annule par calibration) | idem (ERC-7913 dans la frame SENDER) ; frame PROOF : compteur sur `key ‖ sigHash ‖ proof` |
+| réservé | `gas` de la tx | `max_gas` contre consommé |
+
+Réconciliation : `exacte` = composantes mesurées indépendamment, Σ = `gasUsed` du reçu ; `écart` = affiché avec sa
+valeur, jamais absorbé ; `déduite` = l'exécution est le reste du reçu (pas de mesure indépendante : dépôts, transferts,
+type 4, `disableEcdsa`) ; `plancher` = le reçu égale le plancher calculé.
+
+**Surcoût 8141 contre une tx classique équivalente** : `e2e:8141` envoie après la tx 0x06 la même opération en
+route relayed (type 2 `executeRelayed`), de B vers A : même vérifieur, même forme d'appel, nonce de relais de B dans le
+même état que celui de A (même state gas). `e2e:8141:direct` fait de même vers une adresse neuve. Le rapport donne
+l'écart par composante, l'écart « à vérification PQ égale », et l'écart en wei au prix effectif de la 8141.
+
+**Validé en réel** sur ethrex `hegota-devnet-0` local (`--dev`, debug activé puis désactivé), 16 déc. 2026 :
+**toutes les tx des e2e réconciliées sans écart**, pour les 4 schémas (comptes, financements, type 4, `disableEcdsa`,
+relayed, 0x06 sponsorisées, directe et rejouée), plus les 10 déploiements de `Deploy.s.sol` (avec traces) et les 2 de
+`DeployShrincs.s.sol` (bloc trop ancien pour les traces : state gas partiel via `eth_getCode`).
+Pour chaque tx relayed et 0x06 la réconciliation est `exacte` (mesures indépendantes) ; trace et `eth_call` donnent
+le même coût de vérification au gas près. Sans namespace debug (cas de la RPC publique), les relayed restent `exacte`
+(le compteur inclut le state gas), seule la séparation exécution / state des tx classiques manque.
+
+8141 sponsorisée contre relayed (1 appel, 0,5 ETH vers un PQAccount existant, 1er envoi : slot de nonce neuf des deux
+côtés) :
+
+| schéma | 0x06 : intrinsèque / plancher / exécution (préfixe + SENDER) / state | gasUsed 0x06 | relayed : intrinsèque / exécution / state | gasUsed relayed | vérif. PQ (A / B) | écart |
+|---|---|---:|---|---:|---|---:|
+| ML-DSA-65 | 554 268 / **2 705 568** / 989 333 / 97 920 | 2 803 488 | 553 516 / 977 591 / 97 920 (plancher 2 694 040) | 2 694 040 | 881 383 / 881 103 | +109 448 |
+| Falcon-1024 | 78 244 / 319 648 / 699 797 / 97 920 | 875 961 | 77 264 / 664 339 / 97 920 | 839 523 | 647 554 / 623 558 | +36 438 (+12 442 à vérif. égale) |
+| SHRINCS | 27 384 / 94 368 / 117 454 / 97 920 | 242 758 | 26 908 / 105 992 / 97 920 | 230 820 | 67 517 / 67 517 | +11 938 |
+| HSS | 101 372 / **391 328** / 263 444 / 97 920 | 489 248 | 100 728 / 249 147 / 97 920 | 447 795 | 211 514 / 208 679 | +41 453 (+38 618) |
+
+(en gras : plancher contraignant.) Lecture :
+- hors plancher, la route sponsorisée coûte **≈ 12 000 à 12 500 gas de plus** à vérification égale : préfixe de
+  validation 11 362 (PROOF secp256k1 facturée 4 000 pour 3 100 consommés, VERIFY du compte 4 362, `pay` 3 000) plus
+  500 à 1 000 d'intrinsèque (4 × 475 par frame, claim et preuve de la frame PROOF, moins les 3 000 du destinataire
+  d'une tx classique ; le reste dépend des octets nuls de la signature) ;
+- quand le plancher contraint, le plancher 0x06 est plus haut (≈ 227 o d'encodage des frames : +11 528) et surtout
+  **le state gas s'ajoute au plancher** (EIP-8141), alors qu'une tx classique l'absorbe (EIP-8037 compare le plancher au
+  total) : ML-DSA-65 paie 97 920 de plus au premier envoi ; au 2e envoi (nonce déjà écrit, state 0) l'écart retombe à
+  11 528 (ML-DSA-65 et HSS) ;
+- 8141 directe SHRINCS (PROOF 70 400 facturés, 70 343 consommés, marge 57 gas ; VERIFY 8 299 ; SENDER 14 021 ;
+  state 183 600 = destinataire neuf) : **301 305** contre **414 881** en relayed vers une adresse neuve, soit
+  −113 576 (pas de slot de nonce de relais : −97 920 ; exécution −13 565 ; intrinsèque −2 091) ;
+- déploiement d'un PQAccount : 11 068 440 = intrinsèque 131 198 + exécution 57 412 (dont hachage du code 1 266) +
+  state 10 879 830 (code 6 735 o + compte + 4 slots = 7 111 o × 1 530) ; `Deploy.s.sol` : ≈ 98 % de state gas
+  (dépôt de code à 1 530 gas/o).
+
+Reçu reth du devnet fourni (8141 sponsorisée Falcon-1024 : frames 4 000 / 4 318 / 3 000 / 690 937, state 0) : rejoué
+dans les tests, `max_gas` annoncé 1 657 672 = intrinsèque 78 232 + limites ; `gasUsed` attendu **780 487** (plancher
+319 648 non contraignant). State 0 dans la frame SENDER : le nonce de relais de ce compte était déjà non nul (log
+`nonce = 1`), donc pas de slot neuf, comme notre 3e envoi sur ethrex. **À vérifier sur le devnet** : le `gasUsed` de ce
+reçu (non fourni), et le reste des e2e contre reth / nimbus (sans namespace debug probablement : state gas classique
+non séparé, le rapport le signale).
+
+## Bench complet (`bench:all`) : tous les algos, une archive à renvoyer
+
+Un seul script lance tous les e2e, pour les 4 schémas (signers logiciels uniquement, un `.env` réglé pour un Ledger ou
+une Keycard est ignoré), garde journaux et mesures de gas, et produit une archive sans clé privée.
+
+```
+npm run bench:all -- --dry-run                 # plan + coût estimé + solde du sponsor, aucune tx
+npm run bench:all                              # idem, confirmation, puis les 10 cas
+npm run bench:all -- --yes --with-rejects      # + e2e:8141:rejects (un par schéma), sans confirmation
+```
+
+Matrice : `e2e:mldsa`, `e2e:7702` × 4, `e2e:8141` × 4, `e2e:8141:direct` (SHRINCS), et `e2e:8141:rejects` × 4 avec
+`--with-rejects`. Prérequis : ceux des e2e (`.env` à la racine, `forge build`, `Deploy.s.sol` puis `DeployShrincs.s.sol`).
+
+| option | effet |
+|---|---|
+| `--dry-run` | plan, coût estimé par cas et total, ETH immobilisés, contrôle du solde du sponsor ; rien n'est envoyé |
+| `--yes` | pas de confirmation |
+| `--schemes a,b` / `--routes x,y` | restreint la matrice (`mldsa65,falcon1024,ethshrincs,hss` ; `mldsa,7702,8141,8141-direct,rejects`) |
+| `--with-rejects` | ajoute `e2e:8141:rejects` |
+| `--timeout <min>` | timeout par cas (défaut 20 ; le cas est tué, les suivants continuent) |
+| `--gas-price <gwei>` | prix de l'estimation (défaut : `eth_gasPrice` / base fee du nœud ; tx 0x06 : base fee + 1 gwei de tip) |
+| `--ref-gwei <gwei>` | prix de la colonne « ETH à N gwei » du `summary.md` (défaut 2) |
+| `--margin <x>` | marge sur le gas estimé (défaut 0.25) |
+| `--fresh` | nouveaux comptes PQ (clés dans `e2e-out/bench-keys-<date>/`) au lieu de réutiliser ceux de `e2e-out/` |
+| `--fund <eth>` / `--send <eth>` | `FUND_WEI` / `SEND_WEI` des e2e (avec `--fund` seul, `--send` = un dixième) |
+| `--env [cas:]CLE=valeur` | variable pour tous les cas ou pour un cas (`7702-hss:DEPLOYMENTS=…`) |
+| `--verbose` | recopie la sortie des e2e |
+
+Estimation : gas mesurés en v10 (table `GAS_V10` de `scripts/lib/bench.ts` : déploiement d'un PQAccount 11,07 M ;
+0x06 sponsorisée ML-DSA-65 2,80 M, Falcon-1024 0,88 M, SHRINCS 0,24 M, HSS 0,49 M ; relayed ML-DSA-65 2,69 M, …),
++25 %, au prix courant ; les comptes déjà déployés sur la chaîne (fichiers de clés de `e2e-out/`) ne sont pas recomptés.
+Matrice complète avec comptes neufs, à 2 gwei : ≈ 0,36 ETH de frais (dont ≈ 85 % pour les 11 déploiements de
+PQAccount) et 11,8 ETH envoyés aux comptes de test (1 ETH par compte A / B, 0,2 ETH par EOA 7702) ; avec `--fund 0.1`,
+≈ 1,2 ETH. Relance avec comptes réutilisés : ≈ 0,06 ETH de frais. Le script refuse de partir si le solde ne suffit pas.
+
+Chaque cas tourne dans un sous-processus (même `.env`), journal dans `logs/<cas>.log`, GasReport dans
+`gas/<cas>/` (variable `GAS_REPORT_DIR`, reconnue par `scripts/lib/gas-report.ts`) ; un échec n'arrête pas les
+suivants. Résultat dans `e2e-out/bench-<date>/` : `summary.json` (chain id, `web3_clientVersion`, blocs de début et
+de fin, sponsor, version et empreinte des sources, durées, solde avant / après, ETH dépensés ; par cas : statut,
+durée, erreur, chiffres clés de chaque tx), `summary.md` (tableau consolidé schéma × route : gasUsed, intrinsèque,
+plancher, exécution, state, vérification PQ, surcoût 8141 contre relayed, coût en ETH ; liste des échecs),
+`plan.json`, `deployments.json`. Puis l'archive **`e2e-out/bench-<date>.tar.gz`** : les fichiers de clés
+(`*keys*.json`, `7702-*.json`, `*-state.json`, keystores HSS, `.env`) n'y sont jamais, `PRIVATE_KEY` et toutes les
+graines connues sont expurgées des journaux, et l'archive est relue (grep) avant d'être gardée. Code de sortie 1 s'il
+y a au moins un échec (une fois l'archive écrite), 2 si rien n'a été lancé.
+
+**À renvoyer** : le fichier `e2e-out/bench-<date>.tar.gz` affiché à la fin (à joindre dans le chat), et la sortie
+console si le script s'est arrêté avant l'archive.
+
+Validé sur ethrex `hegota-devnet-0` local (16 déc.) : 10/10 cas OK en 4,3 min (53 tx réconciliées sans écart),
+`--dry-run`, un cas en échec simulé (déploiement HSS absent) qui n'arrête pas les autres, un timeout, `--fresh`,
+`--with-rejects`. Tests : `npm run test:bench`.
+
+## Nœud local pour tester (ethrex)
+
+```
+cd ethrex && git checkout hegota-devnet-0 && cargo build --profile release-fast --bin ethrex   # ≈ 16 min, 4 cœurs
+# genèse : fixtures/genesis/l1-hegota.json avec un compte financé (et gasLimit relevé, ex. 300 M)
+target/release-fast/ethrex --dev --network genesis.json --http.addr 127.0.0.1 --http.port 8545 --datadir /tmp/ethrex-data \
+  --http.api eth,net,web3,debug   # debug : traces pour la mesure du gas (state gas, vérification)
+```
+Puis `Deploy.s.sol` (`--skip-simulation`, ≈ 223 M gas au total sous EIP-8037) et les scripts `e2e:*` avec
+`RPC_URL=http://127.0.0.1:8545`.

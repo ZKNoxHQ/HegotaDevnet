@@ -10,7 +10,9 @@ import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 contract FrameOpsTest is Test {
     function test_codehash_and_deploy() public {
         assertEq(keccak256(PQFrameOpsCode.RUNTIME), PQFrameOpsCode.CODEHASH);
-        assertEq(PQFrameOpsCode.RUNTIME.length, 113);
+        assertEq(PQFrameOpsCode.RUNTIME.length, 350);
+        // init code: PUSH2 len, DUP1, PUSH1 0x0a, PUSH0, CODECOPY, PUSH0, RETURN
+        assertEq(PQFrameOpsCode.initCode(), abi.encodePacked(hex"61015e80600a5f395ff3", PQFrameOpsCode.RUNTIME));
         address ops = PQFrameOpsCode.deploy();
         assertEq(ops.code, PQFrameOpsCode.RUNTIME);
     }
@@ -52,10 +54,13 @@ contract FrameOpsTest is Test {
     function test_instructions() public pure {
         bytes memory c = PQFrameOpsCode.RUNTIME;
         (bytes memory o,) = _ops(c);
-        // each instruction once, TXPARAM twice; nothing that writes state, no calls
-        assertEq(_count(o, 0xaa), 1, "APPROVE");
-        assertEq(_count(o, 0xb0), 2, "TXPARAM");
-        assertEq(_count(o, 0xb3), 1, "FRAMEPARAM");
+        // APPROVE twice (verifyAndApprove, approveSponsoredExecution), TXPARAM 4x (0x08, 0x0a; 0x0a, 0x09),
+        // FRAMEPARAM 4x (0x06; 0x06, 0x02, 0x00), FRAMEDATALOAD once; nothing that writes state, no calls
+        assertEq(_count(o, 0xaa), 2, "APPROVE");
+        assertEq(_count(o, 0xb0), 4, "TXPARAM");
+        assertEq(_count(o, 0xb3), 4, "FRAMEPARAM");
+        assertEq(_count(o, 0xb1), 1, "FRAMEDATALOAD");
+        assertEq(_count(o, 0xb2), 0, "FRAMEDATACOPY");
         assertEq(_count(o, 0xb4), 1, "HASCLAIM");
         assertEq(_count(o, 0xa7), 1, "SETSELFDELEGATE");
         for (uint256 i = 0; i < o.length; i++) {
@@ -71,6 +76,26 @@ contract FrameOpsTest is Test {
         assertTrue(_find(c, hex"6004356001600160a01b0316a7"), "SETSELFDELEGATE operand");
         // NotSignedByOwner(h)
         assertTrue(_find(c, hex"63a811c35560e01b5f5260045260245ffd"), "revert NotSignedByOwner(h)");
+        // approveSponsoredExecution: want = calldata[4:8]; cur = TXPARAM(0x0a); FRAMEPARAM(cur, 0x06) == 2
+        assertTrue(_find(c, hex"60043560e01c600ab06002600682b303"), "allowed scope == EXECUTION");
+        // frame count TXPARAM(0x09)
+        assertTrue(_find(c, hex"6009b0"), "TXPARAM(0x09)");
+        // FRAMEPARAM(i, 0x02) == SENDER (2)
+        assertTrue(_find(c, hex"60028082b314"), "mode == SENDER");
+        // ADDRESS == FRAMEPARAM(i, 0x00) (resolved target)
+        assertTrue(_find(c, hex"305f83b303"), "resolved target == ADDRESS");
+        // FRAMEDATALOAD(i, offset 0) >> 224 == want
+        assertTrue(_find(c, hex"80825fb160e01c03"), "selector of the SENDER frame");
+        // APPROVE(0, 0, 2)
+        assertTrue(_find(c, hex"60025f80aa"), "APPROVE(EXECUTION)");
+        // SponsoredRejected(reason, index), reasons 1..4
+        assertTrue(_find(c, hex"63a1ae547f60e01b5f52600160045260245260445ffd"), "reason 1");
+        assertTrue(_find(c, hex"63a1ae547f60e01b5f52600260045260245260445ffd"), "reason 2");
+        assertTrue(_find(c, hex"63a1ae547f60e01b5f52600360045260245260445ffd"), "reason 3");
+        assertTrue(_find(c, hex"63a1ae547f60e01b5f526004805260245260445ffd"), "reason 4");
+        assertEq(bytes4(keccak256("approveSponsoredExecution(bytes4)")), bytes4(0xa1b730e4));
+        assertEq(bytes4(keccak256("SponsoredRejected(uint256,uint256)")), bytes4(0xa1ae547f));
+        assertTrue(_find(c, hex"63a1b730e4"), "approveSponsoredExecution(bytes4)");
         // selectors
         assertTrue(_find(c, hex"6339780073"), "verifyAndApprove(address,bytes32)");
         assertTrue(_find(c, hex"63aa120081"), "setSelfDelegate(address)");

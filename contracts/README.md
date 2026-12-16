@@ -14,9 +14,10 @@ selon `docs/SPEC.md` §1-2. Les écarts et précisions par rapport à la spec so
 | `src/proof/ZKNOX_falcon1024_proof.sol`, `src/proof/ZKNOX_dilithium65_proof.sol` | Vérifieurs de frame PROOF EIP-8141 (contexte pur), sans helper : voir « Vérifieurs PROOF » |
 | `src/proof/KeccakF1600.sol` | Keccak-f[1600] en Yul inline (généré par `test/gen/gen_keccakf.py`) |
 | `src/proof/ethfalcon/`, `src/proof/ethdilithium/` | Copies **dérivées** (en-tête « DERIVED FILE ») de 3 fichiers vendored : seul l'appel au helper change |
-| `src/frame/PQFrameOpsCode.sol` | Runtime (113 octets) du module qui contient les instructions 8141/7851, avec son codehash |
+| `src/frame/PQFrameOpsCode.sol` | Runtime (V2 : 350 octets) du module qui contient les instructions 8141/7851, avec son codehash |
 | `yul/PQFrameOps.yul` | Source de ce module (Yul `verbatim`, solc officiel) ; `yul/PQFrameOps.native.yul` : la même chose avec les builtins du fork solc ; `yul/check.sh` |
-| `script/Deploy.s.sol` | Déploie les 2 helpers Keccak-f, les 2 vérifieurs ERC-7913, l'enveloppe, PQFrameOps, l'implémentation PQAccount et les 2 vérifieurs PROOF |
+| `script/Deploy.s.sol` | Déploie les 2 helpers Keccak-f, les 2 vérifieurs ERC-7913, l'enveloppe, PQFrameOps, l'implémentation PQAccount et les 2 vérifieurs PROOF (déploiement complet, V2) |
+| `script/DeploySponsored.s.sol` | Déploiement **incrémental** : seulement PQFrameOps V2 et l'implémentation PQAccount V2 ; réutilise le reste de `deployments/<chainid>.json` |
 | `script/DeployAccount.s.sol` | Optionnel : un PQAccount déployé comme contrat (sender 8141), initialisé par son constructeur |
 | `test/vectors/` | Helpers (`f1600_zknox.hex` 0x00f4…, `f1600_170.hex` 0xc81c…), vecteurs KAT Falcon-1024 d'ETHFALCON, vecteurs Ledger ECML d'ETHDILITHIUM, vecteurs générés (voir `test/gen/`) |
 | `test/gen/` | Générateurs des vecteurs noble (Falcon-1024 sur des hash de 32 o, digest EIP-712 du relais signé en ML-DSA-65 et Falcon-1024), et de `src/proof/KeccakF1600.sol` |
@@ -33,9 +34,10 @@ forge test  --use ~/solc/solc-0.8.30 --offline -vv  # -vv affiche le gas
 SOLC=~/solc/solc-0.8.30 FORK_SOLC=<fork>/solc yul/check.sh  # recompile PQFrameOps et compare
 ```
 
-55 tests : `Falcon1024.t.sol` (100 KAT NIST du vérifieur importé, enveloppe ERC-7913 sur 6 signatures noble de
+67 tests : `Falcon1024.t.sol` (100 KAT NIST du vérifieur importé, enveloppe ERC-7913 sur 6 signatures noble de
 hash de 32 o, altérations, longueurs, liaison du helper), `Dilithium65.t.sol` (`ecml_signer_compat.t.sol`
-d'ETHDILITHIUM : 3 signatures réelles d'un Ledger ECML-Signer sous speculos, altérations), `PQAccount.t.sol`,
+d'ETHDILITHIUM : 3 signatures réelles d'un Ledger ECML-Signer sous speculos, altérations), `PQAccount.t.sol` (dont la
+route sponsorisée, voir « Route 8141 sponsorisée »),
 `FrameOps.t.sol`, `KeccakF1600.t.sol` (permutation inline contre les 2 helpers, fuzz, Keccak-256(""), gas) et
 `ProofVerifiers.t.sol` (vérifieurs PROOF, voir plus bas). `ProofVerifiers.t.sol` lit aussi
 `../sdk/vectors/cross_vectors.json` (`fs_permissions` de `foundry.toml`).
@@ -65,6 +67,25 @@ fait 22 758 o (`ZKNOX_falcon1024_proof`). Sur anvil, `eth_call` des deux vérifi
 `sdk/vectors/cross_vectors.json` : succès, et revert sur un `msg` modifié. Pas exécuté sur le devnet : sous EIP-8037 le
 dépôt de code y est facturé en state gas (`CPSB` par octet), non mesuré ici.
 
+## Déploiement incrémental (route sponsorisée, sur une chaîne qui a déjà la V1)
+
+```sh
+forge script script/DeploySponsored.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
+  --skip-simulation --use ~/solc/solc-0.8.30 --offline
+```
+
+Déploie PQFrameOps V2 et l'implémentation PQAccount V2, vérifie que `mldsa65`, `falcon1024_7913`, `mldsa65Proof`,
+`falcon1024Proof` de `deployments/<chainid>.json` ont du code, et **ajoute** `frameOpsV2`, `frameOpsV2Codehash`,
+`pqAccountImplementationV2` sans toucher aux clés existantes (`frameOps` / `pqAccountImplementation` restent la V1).
+Refuse de tourner si les clés V2 existent déjà (`FORCE=1` pour redéployer). 2 transactions ; mesuré sur ethrex
+local (EIP-8037) : 748 828 gas (PQFrameOps V2) + 10 411 292 gas (PQAccount V2). Un `Deploy.s.sol` complet écrit aussi
+les clés V2 (mêmes adresses que `frameOps` / `pqAccountImplementation`).
+
+Déploiement complet mesuré sur ethrex `hegota-devnet-0` local (`--dev`, EIP-8037 actif, `--skip-simulation`) :
+9 transactions, **222 764 893 gas** au total (helpers 36,99 M / 36,16 M, vérifieurs ERC-7913 32,37 M / 33,46 M,
+vérifieurs PROOF 35,34 M / 34,60 M, PQAccount 10,41 M, enveloppe 2,69 M, PQFrameOps 0,75 M). Un compte PQAccount
+déployé (constructeur) : 10,85 M. Prévoir un gas limit de bloc ≥ 40 M.
+
 ## Interface de PQAccount
 
 - Stockage ERC-7201, espace `pqh.storage.PQAccount`, slot `0x8262e130f365101acfd968434b06f1fdc59fd099f549196b1ed085efeeec8000` :
@@ -75,6 +96,8 @@ dépôt de code y est facturé en state gas (`CPSB` par octet), non mesuré ici.
   elle-même, dans la tx de type 4 ou après). Au moins un des deux vérifieurs doit être non nul.
 - `verify()` (frame VERIFY) : `HASCLAIM(proofVerifier, pkHash, TXPARAM(0x08))` sinon revert `NotSignedByOwner(sigHash)`,
   puis `APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a), 0x06))` (le scope que les flags du frame autorisent : 3 pour le sender, 1 pour un sponsor).
+- `verifySponsored()` (V2, frame VERIFY `only_verify` de la route sponsorisée) : voir « Route 8141 sponsorisée ».
+  Revert `SponsoredRejected(uint256 reason, uint256 frameIndex)`.
 - `execute((address,uint256,bytes)[])` : `msg.sender == address(this)` (frame SENDER, ou tx de l'EOA elle-même). Tout ou rien.
 - `executeRelayed(calls, nonce, deadline, pk, sig)` : `block.timestamp <= deadline`, `nonce == relayNonce`,
   `keccak256(pk) == pkHash`, `relayVerifier.verify(pk, digest, sig) == 0x024ad318` ; incrémente le nonce, exécute (tout ou rien).
@@ -91,14 +114,16 @@ dépôt de code y est facturé en state gas (`CPSB` par octet), non mesuré ici.
 
 ## Instructions EIP-8141 / EIP-7851 : solution retenue
 
-solc officiel n'émet ni `APPROVE 0xaa`, ni `TXPARAM 0xb0`, ni `FRAMEPARAM 0xb3`, ni `HASCLAIM 0xb4`, ni
-`SETSELFDELEGATE 0xa7`. Elles sont isolées dans **PQFrameOps**, un module de 113 octets écrit en Yul avec `verbatim`
+solc officiel n'émet ni `APPROVE 0xaa`, ni `TXPARAM 0xb0`, ni `FRAMEDATALOAD 0xb1`, ni `FRAMEPARAM 0xb3`, ni
+`HASCLAIM 0xb4`, ni `SETSELFDELEGATE 0xa7`. Elles sont isolées dans **PQFrameOps**, un module (V2 : 350 octets ; V1 :
+113 octets, sans `approveSponsoredExecution`) écrit en Yul avec `verbatim`
 et compilé par solc 0.8.30 officiel, que le compte appelle **uniquement par DELEGATECALL** :
 
 | Fonction du module | Instructions |
 |---|---|
 | `verifyAndApprove(address verifier, bytes32 key)` `0x39780073` | `h = TXPARAM(0x08)` ; `HASCLAIM(verifier, key, h)` sinon `revert NotSignedByOwner(h)` ; `APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a), 0x06))` |
 | `setSelfDelegate(address)` `0xaa120081` | `SETSELFDELEGATE(delegate)` |
+| `approveSponsoredExecution(bytes4 selector)` `0xa1b730e4` (V2) | `FRAMEPARAM(TXPARAM(0x0a), 0x06) == 2` sinon `SponsoredRejected(1, i)` ; pour chaque frame `i < TXPARAM(0x09)` de mode SENDER (`FRAMEPARAM(i, 0x02) == 2`) : `FRAMEPARAM(i, 0x00) == ADDRESS` sinon `(2, i)`, `FRAMEDATALOAD(i, 0) >> 224 == selector` sinon `(3, i)` ; au moins une sinon `(4, n)` ; puis `APPROVE(0, 0, 2)` |
 
 - Pourquoi c'est valide : EIP-8141, APPROVE : « If `ADDRESS != resolved_target`, revert » et Rationale « Because
   `DELEGATECALL` preserves `ADDRESS`, code executed via `DELEGATECALL` from the resolved target may also execute
@@ -116,9 +141,48 @@ et compilé par solc 0.8.30 officiel, que le compte appelle **uniquement par DEL
   compilé ici (≈ 8 min, 4 cœurs, Boost installé par apt). `yul/PQFrameOps.native.yul` (builtins `txparam`, `hasclaim`,
   `frameparam`, `approve`, `setselfdelegate`) donne exactement la même suite d'instructions et d'opérandes ; la seule
   différence est l'`INVALID` (code mort) que la version `verbatim` laisse après APPROVE et SETSELFDELEGATE.
+  V2 : `yul/check.sh` fait la comparaison automatiquement (flux d'opcodes, cibles de saut masquées) ; seules
+  différences : le code mort après les deux `APPROVE` et après `SETSELFDELEGATE` (le fork y met `PUSH0 DUP1 REVERT`).
+  Ordre des opérandes : `FRAMEDATALOAD` offset au sommet, `frameIndex` ensuite ; `FRAMEPARAM` `frameIndex` au sommet.
 - Liaison : `PQAccount` reçoit l'adresse du module au constructeur (immutable) et vérifie son codehash
-  (`0xe1b651ca3469edab5529f41c3ba15f763b4354df3a98c19d50bea670edc749a8`). Le module n'écrit rien, n'appelle rien.
+  (V2 : `0x1a774c4f1a5c16fbfafc6fdfc4b9fb606004f8e62dd5a1aec5a80f4d70aabe3d` ; V1 :
+  `0xe1b651ca3469edab5529f41c3ba15f763b4354df3a98c19d50bea670edc749a8`). Le module n'écrit rien, n'appelle rien.
 - Le reste du compte est du Solidity 0.8.30 normal : aucun compilateur spécial n'est nécessaire pour déployer.
+
+## Route 8141 sponsorisée (`verifySponsored`)
+
+Le mempool public plafonne le préfixe de validation, frames PROOF comprises, à `MAX_VERIFY_GAS` = 100 000 gas
+déclarés ; une vérification PQ coûte 0,65 à 1,1 M. Route retenue : PROOF secp256k1 du sponsor (0x81a1) · VERIFY
+`only_verify` du compte (`verifySponsored()`) · VERIFY `pay` du sponsor (EOA sans code, code par défaut) · SENDER
+`executeRelayed(…)`, qui vérifie la signature PQ hors préfixe. Détails, limites et gas réels :
+`frametx/SUBMISSION.md` §0.
+
+- **Conception** : une fonction séparée de `verify()`, plutôt qu'un repli dans `verify()` quand la claim PQ manque.
+  Raisons : `verify()` garde exactement son comportement (pas de claim = `NotSignedByOwner`, jamais de bascule
+  silencieuse vers un mode plus faible) ; la route sponsorisée ne lit **aucun** stockage (pas de dépendance mempool) ;
+  c'est le constructeur de la tx qui choisit la data de la frame VERIFY, donc chaque fonction doit être sûre seule,
+  et deux chemins courts s'auditent mieux qu'un chemin à branches.
+- **Règles** (dans PQFrameOps V2, `approveSponsoredExecution(executeRelayed.selector)`) : scope de la frame =
+  EXECUTION exactement (pas de paiement par le compte) ; toutes les frames SENDER visent le compte et appellent
+  `executeRelayed` ; au moins une. Les frames DEFAULT (caller = ENTRY_POINT) ne sont pas concernées : `execute` y
+  est refusé par `onlySelf`. La valeur d'une frame SENDER vers le compte lui-même ne déplace rien.
+- **Pourquoi** : une fois EXECUTION approuvée, chaque frame SENDER s'exécute avec caller = le compte : `execute()`
+  passerait sans aucune signature (`test_sponsored_why_restrictions_sender_frame_needs_no_signature`).
+- **Tests forge** (sous `MockFrameOps`, enrichi : liste de frames, `FRAMEPARAM`, `FRAMEDATALOAD`, contrôle
+  `ADDRESS == resolved_target` d'APPROVE) : approbation EXECUTION seule puis `executeRelayed` réel (vecteur ML-DSA-65),
+  aucune lecture de stockage du compte (`vm.accesses`), rejeu refusé (nonce de relais), signature PQ altérée →
+  rien ne bouge ; rejets : SENDER vers une autre cible (raison 2), autre sélecteur (`initialize`, `disableEcdsa`,
+  3 octets, data vide : raison 3), `execute` (raison 3), plusieurs SENDER dont une mauvaise (raisons 3 et 2 à
+  l'index fautif ; une DEFAULT `execute` est tolérée), scope 3 / 1 / 0 au lieu de 2 (raison 1), aucune SENDER
+  (raison 4) ; `verify()` exige toujours la claim ; le vrai module s'arrête sous revm ; scan du runtime de PQAccount
+  (`GAS` seulement devant un `*CALL`, pas d'opcode banni hors `TIMESTAMP` d'`executeRelayed`).
+- **Test réel** (ethrex `hegota-devnet-0` local) : `npm run e2e:8141` (ML-DSA-65 et Falcon-1024) passe, mempool
+  réel compris ; `verifySponsored` consomme 4 318 gas (compte déployé) / 7 318 (EOA 7702 à ECDSA désactivé) ; les
+  rejets ci-dessus sont refusés par la simulation du préfixe du nœud (`scripts/e2e-8141-rejects.ts`).
+- **Risques résiduels** : un tiers qui paie peut faire avancer le **nonce protocolaire** du compte avec une frame
+  SENDER qui revert (signature fausse ou rejouée) ; aucun risque sur les fonds (`executeRelayed` exige la
+  signature PQ sur le digest EIP-712 et le nonce de relais courant, comme la route relayer que tout le monde peut
+  déjà appeler).
 
 ## Ce que les tests couvrent, et ce qu'ils ne couvrent pas
 
@@ -127,8 +191,12 @@ PQAccount (y compris le DELEGATECALL et la remontée des erreurs) contre `MockFr
 PQFrameOps, chaque instruction remplacée par un appel à `MockFrameEnv` qui note ce que l'instruction ferait pour
 `ADDRESS`) ; seule la vérification du codehash du module est surchargée (`PQAccountMockFrames._frameOpsCodehash`). Le
 vrai module est vérifié octet par octet (`FrameOps.t.sol`, `yul/check.sh`) et le test
-`test_real_frame_ops_halt_in_revm` montre qu'il s'arrête sous revm. Le chemin VERIFY réel (HASCLAIM/APPROVE) et
-SETSELFDELEGATE réel ne sont exécutés que sur un client Hegotá : **non testés ici**.
+`test_real_frame_ops_halt_in_revm` montre qu'il s'arrête sous revm. Sous forge, le chemin VERIFY réel
+(HASCLAIM/APPROVE/FRAMEPARAM/FRAMEDATALOAD) et SETSELFDELEGATE réel ne sont pas exécutés ; ils l'ont été sur un nœud
+ethrex `hegota-devnet-0` local : `verifySponsored` (route sponsorisée, `e2e:8141`) et `disableEcdsa` /
+SETSELFDELEGATE (`e2e:7702`, code `0xef0101 || implémentation`, puis tx ECDSA refusée « Transaction sender is a
+contract account (EIP-3607) »). Le chemin `verify()` avec une claim PQ réelle (PROOF contrat) n'a pas été exécuté :
+le mempool le refuse (`proof frames exceed MAX_VERIFY_GAS`).
 
 Testé de bout en bout sur anvil (osaka, sans les opcodes 8141) : `Deploy.s.sol`, délégation 7702 réelle
 (`cast send --auth`) + `initialize` en tx de type 4, `executeRelayed` réel en ML-DSA-65 et en Falcon-1024.
@@ -142,6 +210,20 @@ Testé de bout en bout sur anvil (osaka, sans les opcodes 8141) : `Deploy.s.sol`
 | `PQAccount.isValidSignature`, ML-DSA-65 (Ledger) / Falcon-1024 | ≈ 926 000 – 932 000 / ≈ 632 000 (exécution) |
 | `executeRelayed`, 2 appels, ML-DSA-65 : exécution / tx réelle anvil (42 084 o de calldata) | 1 059 228 / **1 573 517** |
 | `executeRelayed`, 2 appels, Falcon-1024 : exécution / tx réelle anvil (4 804 o de calldata) | 741 233 / **783 209** |
+
+Réel, ethrex `hegota-devnet-0` local (Amsterdam + Hegota, EIP-8037/7976/8038 actifs), 1 appel : `executeRelayed`
+en tx type 2 : **2 694 040** (ML-DSA-65, le plancher de calldata domine) ; Falcon-1024 **1 050 994** (1er envoi :
+slot de nonce neuf et destinataire neuf, state gas) puis **771 380**. Tx 0x06 sponsorisée : **2 803 488** (ML-DSA-65)
+/ **852 055** (Falcon-1024), payés par le sponsor (détail : `frametx/SUBMISSION.md` §0). `disableEcdsa()` : 28 955 ;
+délégation 7702 + `initialize` (type 4) : ≈ 502 500.
+
+Mesure détaillée et réconciliée avec les reçus (tous les e2e, et les déploiements via
+`npm run gas:report -- contracts/broadcast/<script>/<chainid>/run-latest.json`) : README racine, « Mesure du gas ».
+Déploiements mesurés sur ethrex local (`Deploy.s.sol`, chaque tx = intrinsèque + exécution + state gas, réconciliée) :
+le state gas EIP-8037 domine, 1 530 gas par octet de code déposé plus 183 600 par compte créé, par exemple
+`ZKNOX_dilithium65_proof` 34 597 176 (state 34 275 060, intrinsèque 312 736, exécution 9 380), `ZKNOX_falcon1024_7913`
+2 686 114 (state 2 633 130), `PQAccount` 10 624 746 (state 10 488 150) ; un compte `PQAccount` créé par un e2e
+(constructeur avec 4 slots) 11 068 440 (state 10 879 830, exécution 57 412 dont hachage du code 1 266).
 
 Chemin 8141 : voir « Vérifieurs PROOF » (≈ 0,99 M Falcon-1024, ≈ 1,11 M ML-DSA-65). Le docstring de
 `ZKNOX_dilithium65` (« about 1.55M ») est antérieur aux noyaux `dot` : on mesure ≈ 0,89 M.
@@ -229,3 +311,24 @@ interroge par `HASCLAIM(proofVerifier, pkHash, sigHash)`.
   (pas d'enveloppe ERC-7739). Conforme à la spec, à garder en tête.
 - `verify()` lit le stockage du compte : conforme aux règles mempool pour un sender ; pour un compte qui sponsorise
   un autre sender (scope 1), la lecture du stockage d'un non-sender sort des règles mempool publiques.
+
+## SHRINCS (scheme 3)
+
+- `src/vendor/ethshrincs/` : `ZKNOX_shrincs.sol` de `ZKNoxHQ/ethshrincs` (commit f545882, inchangé) ; compilé avec le
+  pipeline legacy (`compilation_restrictions` dans `foundry.toml`).
+- `src/proof/ZKNOX_shrincs_proof.sol` : vérifieur de frame PROOF pur (2,5 Ko). Données : `key(32) = keccak256(pk)`,
+  `msg(32)`, `pk(48) ‖ sig`. Gas : 67 343 (feuille de profondeur 1) à 78 503 (profondeur 32), sans état 408 446.
+- `PQAccount` : `SCHEME_ETHSHRINCS = 3`, `SCHEME_HSS = 4` acceptés par `initialize` (implémentation V3).
+- `script/DeployShrincs.s.sol` : `shrincs_7913`, `shrincsProof`, `pqAccountImplementationV3` si absent (`FORCE=1`).
+- `test/Shrincs.t.sol` : 7 tests (vecteurs `test/vectors/shrincs_vectors.json`, régénérables par `test/gen/shrincs_vectors.ts`).
+
+## HSS (scheme 4)
+
+`src/hss/ZKNOX_hss_7913.sol` : vérifieur ERC-7913 HSS / LMS (RFC 8554, RFC 9858), 1 à 8 niveaux, tous les types SHA-256
+et SHA-256/192, précompilé SHA-256 (0x02), ne revert jamais sur une entrée mal formée (fuzz). Clé et signature RFC brutes
+(52 o / 5212 o pour le jeu de la Keycard). `test/Hss.t.sol` : RFC 8554 cas 1 et 2, RFC 9858 cas 1, NIST ACVP LMS
+(SHA-256/192), KAT de la Keycard, signatures de hash 32 o, entrées tronquées et types inconnus, fuzz, et
+`PQAccount.executeRelayed` avec le scheme 4 (327 389 gas d'exécution, 2 appels). Vérification seule : ≈ 217 k gas.
+Pas de vérifieur PROOF (appel au précompilé : pas de contexte pur). Déploiement incrémental : `script/DeployHss.s.sol`
+(clé `hss_7913`, et `pqAccountImplementationV3` si absente).
+

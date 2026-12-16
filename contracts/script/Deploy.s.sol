@@ -5,6 +5,7 @@ import {Script, console} from "forge-std/Script.sol";
 import {ZKNOX_falcon1024} from "../src/vendor/ethfalcon/ZKNOX_falcon1024.sol";
 import {ZKNOX_dilithium65} from "../src/vendor/ethdilithium/ZKNOX_dilithium65.sol";
 import {ZKNOX_falcon1024_7913} from "../src/ZKNOX_falcon1024_7913.sol";
+import {ZKNOX_hss_7913} from "../src/hss/ZKNOX_hss_7913.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 import {ZKNOX_falcon1024_proof} from "../src/proof/ZKNOX_falcon1024_proof.sol";
@@ -16,13 +17,17 @@ import {ZKNOX_dilithium65_proof} from "../src/proof/ZKNOX_dilithium65_proof.sol"
 ///   3. ZKNOX_falcon1024_7913(2)               ERC-7913 verifier, Falcon-1024
 ///   4. Keccak-f[1600] helper of ETHDILITHIUM (test/vectors/f1600_170.hex, codehash 0xc81c3252…)
 ///   5. ZKNOX_dilithium65(helper 4)           ERC-7913 verifier, ML-DSA-65
-///   6. PQFrameOps                            EIP-8141 / EIP-7851 instructions (113 bytes, codehash 0xe1b651ca…)
-///   7. PQAccount(6, 0, 0, 0, 0)              implementation: the EIP-7702 delegate
+///   6. PQFrameOps (V2)                       EIP-8141 / EIP-7851 instructions (350 bytes, codehash 0x1a774c4f…)
+///   7. PQAccount(6, 0, 0, 0, 0)              implementation (V2, with verifySponsored): the EIP-7702 delegate
 ///   8. ZKNOX_falcon1024_proof                EIP-8141 PROOF-frame verifier, Falcon-1024 (no helper, pure context)
 ///   9. ZKNOX_dilithium65_proof               EIP-8141 PROOF-frame verifier, ML-DSA-65 (no helper, pure context)
-/// and writes the addresses (and the codehashes of 8 and 9) to deployments/<chainid>.json.
+///  10. ZKNOX_hss_7913                        ERC-7913 verifier, HSS (scheme 4, SHA-256 precompile, no PROOF verifier)
+/// and writes the addresses (and the codehashes of 8 and 9) to deployments/<chainid>.json. A full deployment is
+/// V2: `frameOpsV2` / `pqAccountImplementationV2` are written too (same addresses as `frameOps` /
+/// `pqAccountImplementation`; `pqAccountImplementationV3` too: the implementation accepts schemes 1 to 4), so that scripts that need V2 find it whichever way it was deployed. On a chain that
+/// already has V1, use script/DeploySponsored.s.sol instead (deploys only 6 and 7).
 ///
-///   forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow
+///   forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation
 contract Deploy is Script {
     bytes32 constant F1600_ZKNOX_CODEHASH = 0x00f497d8e04ceac8ae4430fb0b09a92b890b5bd49526c3d11510987d9c7beeab;
     bytes32 constant F1600_170_CODEHASH = 0xc81c32521076a8d972e911488f29316721043e88b33e02914caae8432b89c20b;
@@ -83,10 +88,28 @@ contract Deploy is Script {
         vm.serializeAddress(o, "mldsa65", address(mldsa65));
         vm.serializeAddress(o, "frameOps", frameOps);
         vm.serializeAddress(o, "pqAccountImplementation", address(implementation));
+        vm.serializeAddress(o, "frameOpsV2", frameOps);
+        vm.serializeBytes32(o, "frameOpsV2Codehash", PQFrameOpsCode.CODEHASH);
+        vm.serializeAddress(o, "pqAccountImplementationV2", address(implementation));
         vm.serializeAddress(o, "falcon1024Proof", address(falconProof));
         vm.serializeBytes32(o, "falcon1024ProofCodehash", address(falconProof).codehash);
         vm.serializeAddress(o, "mldsa65Proof", address(mldsaProof));
         string memory json = vm.serializeBytes32(o, "mldsa65ProofCodehash", address(mldsaProof).codehash);
         vm.writeJson(json, string.concat("deployments/", vm.toString(block.chainid), ".json"));
+        _deployHss(string.concat("deployments/", vm.toString(block.chainid), ".json"));
+    }
+
+    /// 10. ZKNOX_hss_7913, in its own frame (stack depth of run()); `pqAccountImplementationV3` = the implementation,
+    /// which accepts schemes 1 to 4.
+    function _deployHss(string memory path) internal {
+        vm.startBroadcast();
+        ZKNOX_hss_7913 hss7913 = new ZKNOX_hss_7913();
+        vm.stopBroadcast();
+        console.log("ZKNOX_hss_7913             ", address(hss7913));
+        string memory json = vm.readFile(path);
+        string memory o = "deployHss";
+        vm.serializeJson(o, json);
+        vm.serializeAddress(o, "pqAccountImplementationV3", vm.parseJsonAddress(json, ".pqAccountImplementation"));
+        vm.writeJson(vm.serializeAddress(o, "hss_7913", address(hss7913)), path);
     }
 }

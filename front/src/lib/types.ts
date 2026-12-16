@@ -53,6 +53,23 @@ export interface BuildPqFrameTxParams {
   calls: Call[];
 }
 
+/**
+ * Sponsored 8141 route: PROOF secp256k1 (sponsor) | VERIFY only_verify (account, verifySponsored()) |
+ * VERIFY pay (sponsor, default code) | SENDER executeRelayed(calls, relayNonce, deadline, verifierPk, verifierSig).
+ */
+export interface BuildSponsoredPqFrameTxParams {
+  chainId: bigint;
+  sender: Address;
+  nonce: bigint;
+  sponsor: Address;
+  fees: Fees;
+  calls: Call[];
+  relayNonce: bigint;
+  deadline: bigint;
+  verifierPk: Uint8Array;
+  verifierSig: Uint8Array;
+}
+
 /** Objet transaction opaque pour le front. */
 export type FrameTx = unknown;
 
@@ -65,6 +82,10 @@ export interface FrameTxApi {
   serialize(tx: FrameTx): Hex | Uint8Array;
   /** Optionnel : gas du préfixe de validation, à comparer à MAX_VERIFY_GAS. */
   validationPrefixGas?(tx: FrameTx): { execution: bigint; state: bigint };
+  /** Sponsored route (optional: absent in older frametx builds). */
+  buildSponsoredPqFrameTx?(p: BuildSponsoredPqFrameTxParams): FrameTx;
+  /** Signs compute_sig_hash(tx) with the sponsor's secp256k1 key and attaches v ‖ r ‖ s to the PROOF frame. */
+  signSponsoredFrameTx?(tx: FrameTx, sponsorPrivateKey: Hex): Promise<{ tx: FrameTx; sigHash: Hex }>;
 }
 
 export interface Backend {

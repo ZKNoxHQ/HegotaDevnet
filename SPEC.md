@@ -26,6 +26,12 @@ La RPC du devnet est inaccessible depuis ce conteneur : Renaud lance lui-même l
 
 Toutes les tailles sont fixes (exigence 8141 : la longueur des preuves est signée).
 
+**HSS** (`scheme` 4, ajout 2026-12-16) : jeu de la Keycard ZKNOX (`keycard-hss` 0.1.0) : HSS L = 2,
+LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2 aux deux niveaux. Clé brute = `verifierPk` = clé publique HSS RFC 8554
+(`u32(2) ‖ u32(0x0A) ‖ u32(0x06) ‖ I ‖ racine`, 52 o) ; message signé = le hash de 32 o, tel quel ; signature brute =
+`verifierSig` = signature HSS RFC 8554 (5212 o). Vérifieur `ZKNOX_hss_7913` (ERC-7913, générique : tout HSS SHA-256 et
+SHA-256/192). Schéma à état : 1024 signatures par clé, compteur tenu par le signer.
+
 ## 2. Contrats (Foundry, `contracts/`)
 
 - `IERC7913Verifier.verify(bytes pk, bytes32 hash, bytes sig) returns (bytes4)` ; succès = selector `0x024ad318`

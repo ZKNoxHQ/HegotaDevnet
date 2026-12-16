@@ -26,6 +26,13 @@ const file = (chainId: number) => ({
 });
 
 describe("deployments/<chainid>.json", () => {
+  it("prefers pqAccountImplementationV2 (DeploySponsored.s.sol) and keeps V1 otherwise", () => {
+    const v2 = { ...file(7), frameOpsV2: "0x00000000000000000000000000000000000000b0", pqAccountImplementationV2: "0x00000000000000000000000000000000000000b1" };
+    expect(deploymentFor({ "7": v2 }, 7)!.pqAccountImpl).toBe("0x00000000000000000000000000000000000000b1");
+    expect(deploymentFor({ "7": v2 }, 7)!.frameOpsV2).toBe("0x00000000000000000000000000000000000000b0");
+    expect(deploymentFor({ "7": file(7) }, 7)!.pqAccountImpl).toBe("0x00000000000000000000000000000000000000a1");
+  });
+
   it("lit l'entrée du chain id : vérifieurs PROOF, ERC-7913, implémentation", () => {
     const d = deploymentFor({ "7": file(7) }, 7)!;
     expect(d.proofVerifier).toEqual({

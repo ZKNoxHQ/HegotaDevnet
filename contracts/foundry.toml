@@ -22,5 +22,14 @@ remappings = [
   "InterfaceVerifier/=lib/InterfaceVerifier/src/",
 ]
 
+# ethshrincs (SHRINCS) is a single assembly block tuned for the legacy pipeline: via-IR costs 3-5% more gas
+# (ethshrincs ADR-008) and the PROOF-frame route needs every gas unit under MAX_VERIFY_GAS. Files that import it
+# are compiled with the "legacy" profile.
+additional_compiler_profiles = [{ name = "legacy", via_ir = false, optimizer_runs = 10000 }]
+compilation_restrictions = [
+  { paths = "src/vendor/ethshrincs/**", via_ir = false, max_optimizer_runs = 10000, min_optimizer_runs = 10000 },
+  { paths = "src/proof/ZKNOX_shrincs_proof.sol", via_ir = false, max_optimizer_runs = 10000, min_optimizer_runs = 10000 },
+]
+
 [lint]
 lint_on_build = false

@@ -1,0 +1,66 @@
+# LMS public keys to rebuild from I and SEED (pseudorandom key generation of RFC 8554 Appendix A).
+# NIST ACVP-Server gen-val/json-files/LMS-keyGen-1.0 (internalProjection.json), SHA-256 groups;
+# lms and ots are the typecodes of RFC 8554 and RFC 9858.
+
+name = NIST ACVP LMS keyGen group 1 test 1 (LMS_SHA256_M24_H5, LMOTS_SHA256_N24_W2)
+lms = 10
+ots = 6
+i = 512f0559510c9d074d3a4dcf49647c2a
+seed = d27ea04fd5108000a4e5938f0f3652a9764a9d387b225d1d
+public_key = 0000000a00000006512f0559510c9d074d3a4dcf49647c2a0a644b0b4453d3872b4f43ea1e7835295907522e38a4a69e
+
+name = NIST ACVP LMS keyGen group 1 test 2 (LMS_SHA256_M24_H5, LMOTS_SHA256_N24_W2)
+lms = 10
+ots = 6
+i = 20916392d30cbf51fa4b9487f108e817
+seed = 5ca60138bb5150df7d738c321a52012a2f0809411a0e7bc8
+public_key = 0000000a0000000620916392d30cbf51fa4b9487f108e817d8143330000562a8d3d2149831ddb9db406d2e3f2f57b83e
+
+name = NIST ACVP LMS keyGen group 1 test 3 (LMS_SHA256_M24_H5, LMOTS_SHA256_N24_W2)
+lms = 10
+ots = 6
+i = 04d067dd5081d4b83323f017d442edfb
+seed = 8a5d9d55a87d7cd541d48b0a8357c2ade48db814896bb12e
+public_key = 0000000a0000000604d067dd5081d4b83323f017d442edfbaaf16f2e5a34b655b9eb6508ef7b43e75112d669bb723244
+
+name = NIST ACVP LMS keyGen group 1 test 4 (LMS_SHA256_M24_H5, LMOTS_SHA256_N24_W2)
+lms = 10
+ots = 6
+i = 67ba8f45921e0fcedeb11f0bd985904e
+seed = 3353fe59b4b26479a58016d37e5b79c2bedf660951467fcb
+public_key = 0000000a0000000667ba8f45921e0fcedeb11f0bd985904e0da4aaa24cb1ce99aafc99131d294ec8c93bcd1cec33cdcd
+
+name = NIST ACVP LMS keyGen group 1 test 5 (LMS_SHA256_M24_H5, LMOTS_SHA256_N24_W2)
+lms = 10
+ots = 6
+i = f762d8e2024730bf7ceba07f72c958b6
+seed = 95a816015803b1d4c71873b409718e297b1b20face1e3574
+public_key = 0000000a00000006f762d8e2024730bf7ceba07f72c958b6c9c65b15141db3f5899076f060982d98bba6e26c16282a55
+
+name = NIST ACVP LMS keyGen group 2 test 6 (LMS_SHA256_M24_H10, LMOTS_SHA256_N24_W1)
+lms = 11
+ots = 5
+i = 0cca03401af08acf9c4f82e2afb0f6ce
+seed = c3e08b12ea1b99e2f139fb63542c9eb635ae0aaa80275930
+public_key = 0000000b000000050cca03401af08acf9c4f82e2afb0f6ceb3842e6e984e0a3898a41ef9cf0a55167525eb6eb4d9b3d6
+
+name = NIST ACVP LMS keyGen group 2 test 7 (LMS_SHA256_M24_H10, LMOTS_SHA256_N24_W1)
+lms = 11
+ots = 5
+i = 7b5ba8f3fd0cd601c68d22af55532190
+seed = 89c09d788630dcd0ac8ea9d9fcfcf0fac665236124c6781a
+public_key = 0000000b000000057b5ba8f3fd0cd601c68d22af55532190c6ddd6f32eab9372a2cc9d4a9b60d37ada68fa4e8524b315
+
+name = NIST ACVP LMS keyGen group 2 test 8 (LMS_SHA256_M24_H10, LMOTS_SHA256_N24_W1)
+lms = 11
+ots = 5
+i = 7472af4e738a0b4efce4162c8349f5a2
+seed = 89fba856a217898c5e1f385fe0fe45a6dd464222f8c78dcd
+public_key = 0000000b000000057472af4e738a0b4efce4162c8349f5a2d3b0e0cb7d47bc57625fc7bf2b064085477d3c34e2b44300
+
+name = NIST ACVP LMS keyGen group 2 test 9 (LMS_SHA256_M24_H10, LMOTS_SHA256_N24_W1)
+lms = 11
+ots = 5
+i = b7e08d04b84278ac6d63840935cb239f
+seed = bdccb976268de15491daf2ceff8ff30dcad243aacf999d66
+public_key = 0000000b00000005b7e08d04b84278ac6d63840935cb239f4ab7822d414749e6a26bded4b61a059d3eefa853011466af

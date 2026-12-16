@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type AppConfig } from "../config";
-import { delegate7702, deployAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed } from "../lib/flows";
+import { delegate7702, deployAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
 import { createMockChain, MOCK_CHAIN_ID } from "../lib/mock/chain";
 import { mockFrametx } from "../lib/mock/frametx";
 import { mockSdk } from "../lib/mock/sdk";
@@ -73,5 +73,24 @@ describe("parcours en mode mock", () => {
     const st = await chain.readAccountState(a.address);
     expect(st.pkHash).toBe(info.pkHash);
     expect(st.scheme).toBe(1);
+  });
+
+  it("8141 sponsored: PQ signature in executeRelayed, sponsor pays, prefix under MAX_VERIFY_GAS", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65", new Uint8Array(32)));
+    const account = await deployAccount8141({ chain, cfg, info, funder: { kind: "local", privateKey: RELAYER_KEY }, bytecode: "0x6080", onStep: () => {} });
+    const steps: Step[] = [];
+    const sponsor = { kind: "local" as const, privateKey: EOA_KEY };
+    const r = await sendSponsoredFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 5n, data: "0x" }], sponsor, onStep: (s) => steps.push(s) });
+    expect(r.frameReceipts).toHaveLength(4);
+    const labels = steps.map((s) => s.label);
+    for (const l of ["Hash to sign", "Validation prefix gas", "Sponsor signature", "Frame 3 (SENDER executeRelayed)", "Payer check"]) expect(labels).toContain(l);
+    expect(steps.find((s) => s.label === "Validation prefix gas")!.kind).toBe("ok");
+    expect(steps.find((s) => s.label === "Payer check")!.kind).toBe("ok");
+    expect(await chain.readRelayNonce(account.address)).toBe(1n);
+    // the sponsor must be a local key, and not the account
+    await expect(
+      sendSponsoredFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [], sponsor: { kind: "injected", address: to, provider: {} as never }, onStep: () => {} }),
+    ).rejects.toThrow(/local ECDSA key/);
   });
 });

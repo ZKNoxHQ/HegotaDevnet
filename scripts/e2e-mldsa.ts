@@ -59,7 +59,9 @@ import {
   SCHEME_ID,
   SCHEME_SIZES,
   MAX_VERIFY_GAS,
+  encodeExecuteRelayed,
 } from '../frametx/src/index.ts';
+import { GasReport, erc7913Input } from './lib/gas-report.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -72,6 +74,7 @@ function need(k: string): string {
 }
 const eth = (wei: bigint) => `${formatEther(wei)} ETH`;
 const step = (s: string) => console.log(`\n=== ${s}`);
+let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const rpcUrl = need('RPC_URL');
@@ -93,6 +96,7 @@ async function main() {
   const transport = http(rpcUrl, { timeout: 120_000 });
   const pub = createPublicClient({ chain, transport });
   const wallet = createWalletClient({ chain, transport, account: deployer });
+  gas = await GasReport.open({ rpcUrl, root, e2e: 'mldsa', scheme: 'mldsa65', meterFrom: deployer.address });
 
   const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
   if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance d'abord contracts/script/Deploy.s.sol`);
@@ -160,6 +164,7 @@ async function main() {
     slot.account = r.contractAddress;
     save();
     console.log(`${name} = ${slot.account} (pkHash ${k.pkHash}, tx ${hash}, gas ${r.gasUsed})`);
+    await gas.classic(`déploiement PQAccount ${name}`, hash, { role: 'déploiement' });
   }
   const A = keys.A.account!;
   const B = keys.B.account!;
@@ -177,6 +182,7 @@ async function main() {
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (r.status !== 'success') throw new Error(`financement de ${name} échoué (${hash})`);
     console.log(`${name} financé : tx ${hash}`);
+    await gas.classic(`financement ${name}`, hash, { role: 'financement' });
   }
   const before = await balances('soldes après financement :');
 
@@ -209,6 +215,12 @@ async function main() {
       console.log(`acceptée par la RPC : ${got}, attente du reçu…`);
       const r = await waitForFrameReceipt(rpcUrl, got);
       console.log(describeFrameReceipt(r, ['PROOF', 'VERIFY', 'SENDER']));
+      await gas.frame('8141 auto-vérifiée A → B', got, {
+        role: '8141 PROOF PQ',
+        tx,
+        labels: ['PROOF ML-DSA-65', 'VERIFY verify() (A)', 'SENDER execute (A)'],
+        verification: [{ label: 'signature ML-DSA-65 (frame PROOF)', verifier: proofVerifier, input: GasReport.proofInput(tx, 0), kind: 'PROOF' }],
+      });
       done = true;
     } catch (e) {
       if (route === 'frame') throw e;
@@ -228,6 +240,11 @@ async function main() {
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (r.status !== 'success') throw new Error(`executeRelayed a échoué (${hash})`);
     console.log(`tx ${hash} : gas ${r.gasUsed} (payé par l'EOA)`);
+    await gas.classic('relayed A → B (type 2)', hash, {
+      role: 'relayed',
+      call: { to: A, data: encodeExecuteRelayed(calls, nonce, deadline, kA.verifierPk, verifierSig) },
+      verification: [{ label: 'signature ML-DSA-65 de A', verifier: relayVerifier, input: erc7913Input(kA.verifierPk, digest, verifierSig), kind: 'ERC-7913' }],
+    });
   }
 
   // ---- 4. soldes
@@ -235,10 +252,15 @@ async function main() {
   const after = await balances('soldes finaux :');
   console.log(`variation A ${eth(after.a - before.a)}, variation B ${eth(after.b - before.b)}`);
   if (after.b - before.b !== amount) throw new Error('B n\'a pas reçu exactement le montant attendu');
+  gas.finish();
   console.log('\nOK');
 }
 
 main().catch((e) => {
+  if (gas && gas.entries.length) {
+    console.error('\n(mesure de gas partielle, jusqu’à l’échec)');
+    gas.finish();
+  }
   console.error(`\nÉCHEC : ${(e as Error).message}`);
   process.exit(1);
 });

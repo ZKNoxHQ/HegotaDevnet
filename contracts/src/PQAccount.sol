@@ -13,11 +13,15 @@ import {PQFrameOpsCode} from "./frame/PQFrameOpsCode.sol";
 ///           the calls.
 ///         - relayed: anyone submits `executeRelayed()` with the key and a signature over an EIP-712 digest, checked
 ///           by the ERC-7913 `relayVerifier`.
-/// @dev The EIP-8141 / EIP-7851 instructions (APPROVE, TXPARAM, FRAMEPARAM, HASCLAIM, SETSELFDELEGATE) live in a
-///      separate 113-byte module, PQFrameOps (yul/PQFrameOps.yul), reached by DELEGATECALL so that ADDRESS
+///         - sponsored frame transactions (relayed inside 8141): `verifySponsored()` approves EXECUTION only when
+///           every SENDER frame is `executeRelayed` on this account; a sponsor's VERIFY frame approves payment; the
+///           PQ signature is checked by executeRelayed in the SENDER frame, outside the validation prefix.
+/// @dev The EIP-8141 / EIP-7851 instructions (APPROVE, TXPARAM, FRAMEDATALOAD, FRAMEPARAM, HASCLAIM,
+///      SETSELFDELEGATE) live in a
+///      separate module, PQFrameOps (yul/PQFrameOps.yul, 350 bytes in V2), reached by DELEGATECALL so that ADDRESS
 ///      stays this account, which is what APPROVE and SETSELFDELEGATE act on. Its address is an immutable of this
-///      code, checked by codehash at construction. `_frameVerifyAndApprove` and `_setSelfDelegate` are the only two
-///      places that use it; tests override them (revm does not know these instructions).
+///      code, checked by codehash at construction. `_frameVerifyAndApprove`, `_frameApproveSponsored` and
+///      `_setSelfDelegate` are the only places that use it; tests override them (revm does not know these instructions).
 contract PQAccount {
     struct Call {
         address to;
@@ -27,7 +31,7 @@ contract PQAccount {
 
     /// @custom:storage-location erc7201:pqh.storage.PQAccount
     struct AccountStorage {
-        uint8 scheme; // 1 = ML-DSA-65, 2 = Falcon-1024 (informative: the verifiers fix the scheme)
+        uint8 scheme; // 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (informative: the verifiers fix the scheme)
         bytes32 pkHash; // keccak256(verifierPk); zero = not initialized
         address relayVerifier; // ERC-7913 verifier for executeRelayed / isValidSignature
         address proofVerifier; // EIP-8141 PROOF frame verifier, the `verifier` operand of HASCLAIM
@@ -39,6 +43,8 @@ contract PQAccount {
 
     uint8 public constant SCHEME_MLDSA65 = 1;
     uint8 public constant SCHEME_FALCON1024 = 2;
+    uint8 public constant SCHEME_ETHSHRINCS = 3;
+    uint8 public constant SCHEME_HSS = 4;
 
     bytes4 internal constant ERC7913_SUCCESS = 0x024ad318; // IERC7913SignatureVerifier.verify.selector
     bytes4 internal constant ERC1271_MAGIC = 0x1626ba7e;
@@ -74,6 +80,10 @@ contract PQAccount {
     error CallFailed(uint256 index, bytes reason);
     error BadFrameOps();
     error FrameOpFailed(bytes reason);
+    /// @notice also the revert of PQFrameOps.approveSponsoredExecution. reason 1: the VERIFY frame's allowed scope
+    ///         is not APPROVE_EXECUTION; 2: a SENDER frame targets another account; 3: a SENDER frame's data does
+    ///         not start with executeRelayed's selector; 4: no SENDER frame (frameIndex = frame count).
+    error SponsoredRejected(uint256 reason, uint256 frameIndex);
 
     /// @param frameOps_ the PQFrameOps module (codehash PQFrameOpsCode.CODEHASH)
     /// @param scheme_, pkHash_, relayVerifier_, proofVerifier_ pkHash_ = 0 for the shared implementation (7702
@@ -112,7 +122,7 @@ contract PQAccount {
     function _initialize(uint8 scheme_, bytes32 pkHash_, address relayVerifier_, address proofVerifier_) internal {
         AccountStorage storage s = _s();
         if (s.pkHash != bytes32(0)) revert AlreadyInitialized();
-        if (pkHash_ == bytes32(0) || (scheme_ != SCHEME_MLDSA65 && scheme_ != SCHEME_FALCON1024)) revert BadInit();
+        if (pkHash_ == bytes32(0) || scheme_ == 0 || scheme_ > SCHEME_HSS) revert BadInit();
         if (relayVerifier_ == address(0) && proofVerifier_ == address(0)) revert BadInit();
         s.scheme = scheme_;
         s.pkHash = pkHash_;
@@ -132,6 +142,27 @@ contract PQAccount {
         address pv = s.proofVerifier;
         if (pv == address(0)) revert NoProofVerifier();
         _frameVerifyAndApprove(pv, s.pkHash);
+    }
+
+    /// @notice VERIFY frame of the sponsored route (EIP-8141 "canonical paymaster" prefix shape
+    ///         `only_verify | pay`, with a secp256k1 sponsor approving payment in the next frame):
+    ///         APPROVEs EXECUTION only, without any PROOF claim, and only if
+    ///           - this frame's allowed scope (its flags) is exactly APPROVE_EXECUTION, and
+    ///           - every SENDER frame of the transaction targets this account (null target or sender) and its data
+    ///             starts with the `executeRelayed` selector, and there is at least one.
+    ///         Otherwise reverts SponsoredRejected(reason, frameIndex) (reasons: see PQFrameOps). The PQ signature
+    ///         is then checked in the SENDER frame by executeRelayed (ERC-7913 verifier, relay nonce, deadline),
+    ///         outside the validation prefix, so the public mempool's MAX_VERIFY_GAS does not apply to it.
+    /// @dev Why a separate function rather than a fallback inside verify(): verify() keeps its exact behavior
+    ///      (no claim = NotSignedByOwner, never a silent downgrade to the sponsored mode), and this path reads no
+    ///      storage at all (no mempool dependency beyond the transaction itself). Whoever builds the transaction
+    ///      chooses the VERIFY data, so each function must be safe on its own: this one only lets the SENDER
+    ///      frames call executeRelayed on this account, which anyone can already call directly.
+    ///      Residual effect: a third party who pays the gas can consume this account's protocol nonce (APPROVE of
+    ///      the payment increments it) with a SENDER frame that reverts; no funds can move without a valid PQ
+    ///      signature over the EIP-712 digest and the current relay nonce.
+    function verifySponsored() external {
+        _frameApproveSponsored(this.executeRelayed.selector);
     }
 
     /// @notice SENDER frame (caller = tx.sender = this account), or the EOA's own transaction under EIP-7702.
@@ -263,13 +294,19 @@ contract PQAccount {
         _delegateFrameOps(abi.encodeWithSelector(0x39780073, verifier, key)); // verifyAndApprove(address,bytes32)
     }
 
+    /// @dev FRAMEPARAM / FRAMEDATALOAD checks + APPROVE(EXECUTION), in PQFrameOps (approveSponsoredExecution).
+    function _frameApproveSponsored(bytes4 selector) internal virtual {
+        _delegateFrameOps(abi.encodeWithSelector(0xa1b730e4, selector)); // approveSponsoredExecution(bytes4)
+    }
+
     /// @dev SETSELFDELEGATE, in PQFrameOps (DELEGATECALL keeps ADDRESS = the EOA, the EIP-7851 authority).
     function _setSelfDelegate(address delegate) internal virtual {
         _delegateFrameOps(abi.encodeWithSelector(0xaa120081, delegate)); // setSelfDelegate(address)
     }
 
     /// @dev DELEGATECALL with GAS immediately before it (EIP-8141 mempool rule: GAS only when followed by *CALL).
-    ///      A NotSignedByOwner revert is bubbled as is, any other failure is wrapped in FrameOpFailed.
+    ///      NotSignedByOwner and SponsoredRejected reverts are bubbled as is, any other failure is wrapped in
+    ///      FrameOpFailed.
     function _delegateFrameOps(bytes memory data) private {
         address ops = frameOps;
         bool ok;
@@ -285,9 +322,12 @@ contract PQAccount {
                 returndatacopy(add(ret, 32), 0, n)
                 mstore(0x40, add(add(ret, 32), and(add(n, 31), not(31))))
             }
-            if (ret.length == 36 && bytes4(ret) == NotSignedByOwner.selector) {
+            if (
+                (ret.length == 36 && bytes4(ret) == NotSignedByOwner.selector)
+                    || (ret.length == 68 && bytes4(ret) == SponsoredRejected.selector)
+            ) {
                 assembly ("memory-safe") {
-                    revert(add(ret, 32), 36)
+                    revert(add(ret, 32), mload(ret))
                 }
             }
             revert FrameOpFailed(ret);

@@ -105,7 +105,7 @@ contract PQAccountTest is Test {
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(0), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.initialize(3, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
+        a.initialize(5, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(uint256(1)), address(0), address(0));
         a.initialize(1, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
@@ -409,5 +409,210 @@ contract PQAccountTest is Test {
         vm.prank(eoa);
         vm.expectRevert(abi.encodeWithSelector(PQAccount.FrameOpFailed.selector, ""));
         a.disableEcdsa();
+    }
+
+    // ---- sponsored 8141 route: verifySponsored() (mocked instructions, frame list in MockFrameEnv) ------------
+
+    address constant SPONSOR = 0x00000000000000000000000000000000005b0B50;
+    address constant SECP256K1_VERIFIER = address(0x81a1);
+
+    function _frame(uint8 mode, uint8 flags, address target, bytes memory data)
+        internal
+        pure
+        returns (MockFrameEnv.Frame memory f)
+    {
+        f = MockFrameEnv.Frame(mode, flags, target, data);
+    }
+
+    /// the sponsored layout: PROOF secp256k1 (sponsor) | VERIFY only_verify (account, flags 2) |
+    /// VERIFY pay (sponsor, flags 1) | SENDER executeRelayed (account)
+    function _sponsoredFrames(bytes memory senderData) internal view returns (MockFrameEnv.Frame[] memory fs) {
+        fs = new MockFrameEnv.Frame[](4);
+        fs[0] = _frame(3, 0, SECP256K1_VERIFIER, abi.encodePacked(bytes32(uint256(uint160(SPONSOR))), bytes32(0), new bytes(65)));
+        fs[1] = _frame(1, 2, eoa, abi.encodeCall(PQAccount.verifySponsored, ()));
+        fs[2] = _frame(1, 1, SPONSOR, "");
+        fs[3] = _frame(2, 0, eoa, senderData);
+    }
+
+    function _relayedData() internal view returns (bytes memory) {
+        (bytes memory pk, bytes memory sig) = _key("mldsa65");
+        return abi.encodeCall(
+            PQAccount.executeRelayed, (_calls(), 0, vm.parseJsonUint(relay, ".deadline"), pk, sig)
+        );
+    }
+
+    function _sponsoredAccount() internal returns (PQAccount a, MockFrameEnv env) {
+        (bytes memory pk,) = _key("mldsa65");
+        (a, env,) = _mockAccount(keccak256(pk)); // initialized with mldsa as relayVerifier
+        vm.deal(eoa, 1 ether);
+    }
+
+    function _expectRejected(PQAccount a, uint256 reason, uint256 index) internal {
+        vm.prank(address(0xaa)); // ENTRY_POINT
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.SponsoredRejected.selector, reason, index));
+        a.verifySponsored();
+    }
+
+    /// Why the restrictions are needed: once a VERIFY frame has approved EXECUTION, every SENDER frame runs with
+    /// caller = the account, so execute() (onlySelf) moves funds with no signature at all.
+    function test_sponsored_why_restrictions_sender_frame_needs_no_signature() public {
+        (PQAccount a,) = _sponsoredAccount();
+        PQAccount.Call[] memory steal = new PQAccount.Call[](1);
+        steal[0] = PQAccount.Call(address(0xBAD), 1 ether, "");
+        vm.prank(eoa); // what a SENDER frame is: caller = tx.sender = the account
+        a.execute(steal);
+        assertEq(address(0xBAD).balance, 1 ether);
+    }
+
+    function test_sponsored_approves_execution_only_then_executeRelayed_runs() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        bytes memory data = _relayedData();
+        env.setFrames(_sponsoredFrames(data), 1);
+        vm.record();
+        vm.prank(address(0xaa));
+        a.verifySponsored();
+        (bytes32[] memory reads,) = vm.accesses(eoa);
+        assertEq(reads.length, 0, "verifySponsored reads no storage of the account");
+        assertEq(env.approvedScope(eoa), 2, "APPROVE(EXECUTION) for ADDRESS = the account");
+        // frame 3 (SENDER): caller = the account, data = executeRelayed(...): the PQ signature is checked here
+        vm.prank(eoa);
+        (bool ok,) = eoa.call(data);
+        assertTrue(ok);
+        assertEq(BEEF.balance, 1e15);
+        assertEq(Target(TARGET).last(), 42);
+        assertEq(a.relayNonce(), 1);
+        // the same SENDER frame again (another sponsored tx replaying it): relay nonce consumed
+        vm.prank(eoa);
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.BadNonce.selector, 0, 1));
+        (ok,) = eoa.call(data);
+        ok;
+    }
+
+    /// approval does not bypass executeRelayed's checks: a bad signature in the SENDER frame reverts, no funds move
+    function test_sponsored_bad_signature_in_sender_frame_moves_nothing() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        (bytes memory pk, bytes memory sig) = _key("mldsa65");
+        sig[100] ^= 0x01;
+        bytes memory data =
+            abi.encodeCall(PQAccount.executeRelayed, (_calls(), 0, vm.parseJsonUint(relay, ".deadline"), pk, sig));
+        env.setFrames(_sponsoredFrames(data), 1);
+        vm.prank(address(0xaa));
+        a.verifySponsored(); // the prefix passes (selector and target are right)...
+        vm.prank(eoa);
+        vm.expectRevert(PQAccount.BadSignature.selector); // ...the SENDER frame does not
+        a.executeRelayed(_calls(), 0, vm.parseJsonUint(relay, ".deadline"), pk, sig);
+        assertEq(BEEF.balance, 0);
+        assertEq(a.relayNonce(), 0);
+    }
+
+    function test_sponsored_rejects_sender_frame_to_other_target() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        MockFrameEnv.Frame[] memory fs = _sponsoredFrames(_relayedData());
+        fs[3].target = TARGET;
+        env.setFrames(fs, 1);
+        _expectRejected(a, 2, 3);
+    }
+
+    function test_sponsored_rejects_other_selector() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        env.setFrames(_sponsoredFrames(abi.encodeCall(PQAccount.initialize, (1, bytes32(uint256(1)), BEEF, BEEF))), 1);
+        _expectRejected(a, 3, 3);
+        env.setFrames(_sponsoredFrames(abi.encodeCall(PQAccount.disableEcdsa, ())), 1);
+        _expectRejected(a, 3, 3);
+        env.setFrames(_sponsoredFrames(hex"efd821"), 1); // 3 bytes of the right selector
+        _expectRejected(a, 3, 3);
+        env.setFrames(_sponsoredFrames(""), 1); // empty data (receive)
+        _expectRejected(a, 3, 3);
+    }
+
+    function test_sponsored_rejects_execute() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        env.setFrames(_sponsoredFrames(abi.encodeCall(PQAccount.execute, (_calls()))), 1);
+        _expectRejected(a, 3, 3);
+        assertEq(env.approvedScope(eoa), 0);
+    }
+
+    function test_sponsored_rejects_one_bad_sender_frame_among_several() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        MockFrameEnv.Frame[] memory base = _sponsoredFrames(_relayedData());
+        MockFrameEnv.Frame[] memory fs = new MockFrameEnv.Frame[](6);
+        for (uint256 i = 0; i < 4; i++) {
+            fs[i] = base[i];
+        }
+        fs[4] = base[3]; // a second good executeRelayed
+        fs[5] = _frame(2, 0, eoa, abi.encodeCall(PQAccount.execute, (_calls()))); // then execute
+        env.setFrames(fs, 1);
+        _expectRejected(a, 3, 5);
+        fs[5] = _frame(2, 0, TARGET, _relayedData()); // or a SENDER frame to another account
+        env.setFrames(fs, 1);
+        _expectRejected(a, 2, 5);
+        // a DEFAULT frame anywhere is not a SENDER frame (caller = ENTRY_POINT, onlySelf and executeRelayed hold)
+        fs[5] = _frame(0, 0, eoa, abi.encodeCall(PQAccount.execute, (_calls())));
+        env.setFrames(fs, 1);
+        vm.prank(address(0xaa));
+        a.verifySponsored();
+        assertEq(env.approvedScope(eoa), 2);
+    }
+
+    function test_sponsored_rejects_scope_other_than_execution() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        MockFrameEnv.Frame[] memory fs = _sponsoredFrames(_relayedData());
+        fs[1].flags = 3; // self_verify: would make the account pay
+        env.setFrames(fs, 1);
+        _expectRejected(a, 1, 1);
+        fs[1].flags = 1; // pay
+        env.setFrames(fs, 1);
+        _expectRejected(a, 1, 1);
+        fs[1].flags = 0;
+        env.setFrames(fs, 1);
+        _expectRejected(a, 1, 1);
+        assertEq(env.approvedScope(eoa), 0);
+    }
+
+    function test_sponsored_rejects_no_sender_frame() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        MockFrameEnv.Frame[] memory base = _sponsoredFrames(_relayedData());
+        MockFrameEnv.Frame[] memory fs = new MockFrameEnv.Frame[](3);
+        for (uint256 i = 0; i < 3; i++) {
+            fs[i] = base[i];
+        }
+        env.setFrames(fs, 1);
+        _expectRejected(a, 4, 3);
+    }
+
+    /// verify() keeps its behavior: no PQ claim, no approval, even with a perfectly sponsored layout
+    function test_verify_still_requires_claim_in_sponsored_layout() public {
+        (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
+        env.setFrames(_sponsoredFrames(_relayedData()), 1);
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, bytes32(0)));
+        a.verify();
+    }
+
+    /// the real module under revm: TXPARAM is unknown, the DELEGATECALL halts -> FrameOpFailed("")
+    function test_real_frame_ops_sponsored_halts_in_revm() public {
+        (bytes memory pk,) = _key("mldsa65");
+        PQAccount a = _initEoa(1, pk, address(mldsa));
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.FrameOpFailed.selector, ""));
+        a.verifySponsored();
+    }
+
+    /// EIP-8141 mempool trace rules for verify() / verifySponsored(): GAS only immediately before a *CALL, and no
+    /// BALANCE/SELFBALANCE/NUMBER/... anywhere in the account's runtime (PUSH data and CBOR metadata
+    /// skipped). INVALID (0xfe) appears only as dead code / metadata separator, never on these paths.
+    function test_runtime_mempool_opcodes() public view {
+        bytes memory c = address(impl).code;
+        uint256 end = c.length - (uint256(uint8(c[c.length - 2])) << 8 | uint8(c[c.length - 1])) - 2;
+        for (uint256 i = 0; i < end; i++) {
+            uint8 op = uint8(c[i]);
+            if (op == 0x5a) {
+                uint8 nx = uint8(c[i + 1]);
+                assertTrue(nx == 0xf1 || nx == 0xf4 || nx == 0xfa, "GAS not followed by CALL/DELEGATECALL/STATICCALL");
+            }
+            assertTrue(op != 0x31 && op != 0x47 && op != 0x3a && op != 0xff && op != 0xf2, "banned opcode");
+            // TIMESTAMP (0x42) is executeRelayed's deadline check: SENDER frame, outside the validation prefix
+            assertTrue(op < 0x40 || op > 0x45 || op == 0x42, "BLOCKHASH..GASLIMIT");
+            assertTrue(op != 0x48 && op != 0x4a && op != 0x4b, "BASEFEE / BLOBBASEFEE / SLOTNUM");
+            if (op >= 0x60 && op <= 0x7f) i += op - 0x5f;
+        }
     }
 }

@@ -3,7 +3,26 @@
  * faire tourner l'UI (tailles réalistes, hash stables, preuve élidée dans le sig hash).
  */
 import { bytesToHex, concat, encodeAbiParameters, keccak256, toBytes, type Hex } from "viem";
-import type { BuildPqFrameTxParams, FrameTxApi } from "../types";
+import type { BuildPqFrameTxParams, BuildSponsoredPqFrameTxParams, FrameTxApi } from "../types";
+
+/** Mock marker of a sponsored tx: 0x06 ‖ 5b0b50 ‖ sponsor (20 B) ‖ account (20 B) ‖ … (read by mock/chain.ts). */
+export const MOCK_SPONSORED_MARKER = "5b0b50";
+
+interface MockSponsoredTx {
+  sponsored: BuildSponsoredPqFrameTxParams;
+  proof: Uint8Array; // 65-byte secp256k1 proof
+}
+
+function sponsoredBody(tx: MockSponsoredTx, elide: boolean): Hex {
+  const p = tx.sponsored;
+  const head = encodeAbiParameters(
+    [{ type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "bytes32" }, { type: "bytes32" }],
+    [p.chainId, p.nonce, p.relayNonce, p.deadline, keccak256(p.verifierPk), keccak256(p.verifierSig)],
+  );
+  const core = concat([`0x${MOCK_SPONSORED_MARKER}`, p.sponsor, p.sender, head]);
+  return elide ? core : concat([core, bytesToHex(tx.proof)]);
+}
+const isSponsored = (tx: unknown): tx is MockSponsoredTx => !!(tx as MockSponsoredTx).sponsored;
 
 interface MockFrameTx {
   params: BuildPqFrameTxParams;
@@ -35,10 +54,25 @@ export const mockFrametx: FrameTxApi = {
     return { ...t, proof };
   },
   computeSigHash(tx) {
+    if (isSponsored(tx)) return keccak256(concat([toBytes("mock-sighash"), sponsoredBody(tx, true)]));
     return keccak256(concat([toBytes("mock-sighash"), body(tx as MockFrameTx, true)]));
   },
   serialize(tx) {
+    if (isSponsored(tx)) return concat(["0x06", sponsoredBody(tx, false)]);
     return concat(["0x06", body(tx as MockFrameTx, false)]);
+  },
+  validationPrefixGas(tx) {
+    return isSponsored(tx) ? { execution: 50_000n, state: 0n } : { execution: 1_290_517n, state: 0n };
+  },
+  buildSponsoredPqFrameTx(sponsored) {
+    const tx: MockSponsoredTx = { sponsored, proof: new Uint8Array(65) };
+    return tx;
+  },
+  async signSponsoredFrameTx(tx, key) {
+    const t = tx as MockSponsoredTx;
+    const sigHash = mockFrametx.computeSigHash(t) as Hex;
+    const proof = keccak256(concat([key, sigHash]), "bytes"); // NOT a signature: mock only
+    return { tx: { ...t, proof: new Uint8Array([0, ...proof, ...proof]) }, sigHash };
   },
   computeTxHash(tx) {
     return keccak256(this.serialize(tx));

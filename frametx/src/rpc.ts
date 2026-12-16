@@ -88,17 +88,66 @@ export async function waitForFrameReceipt(
 
 const FRAME_STATUS = ['failed', 'success', 'skipped'];
 
-/** Human summary of a frame receipt. */
-export function describeFrameReceipt(r: FrameTxReceiptJson, labels: string[] = []): string {
-  const lines = [
-    `tx ${r.transactionHash} block ${BigInt(r.blockNumber)} gasUsed ${BigInt(r.gasUsed)} payer ${r.payer}` +
-      (r.effectiveGasPrice ? ` effectiveGasPrice ${BigInt(r.effectiveGasPrice)}` : ''),
-  ];
-  (r.frameReceipts ?? []).forEach((f, i) =>
-    lines.push(
-      `  frame ${i}${labels[i] ? ` ${labels[i]}` : ''}: ${FRAME_STATUS[Number(BigInt(f.status))] ?? f.status}` +
-        `, execution ${BigInt(f.executionGasUsed)}, state ${BigInt(f.stateGasUsed)}, ${f.logs.length} logs`,
-    ),
+/** Tolerant hex/number -> bigint (receipts differ between clients: reth, nimbus, ethrex…). */
+export function toBigOpt(x: unknown): bigint | undefined {
+  if (x === undefined || x === null || x === '') return undefined;
+  if (typeof x === 'bigint') return x;
+  if (typeof x === 'number') return BigInt(x);
+  if (typeof x === 'boolean') return x ? 1n : 0n;
+  if (typeof x === 'string') {
+    try {
+      return BigInt(x);
+    } catch {
+      return undefined;
+    }
+  }
+  if (Array.isArray(x)) return x.reduce<bigint>((a, v) => a + (toBigOpt(v) ?? 0n), 0n); // [execution, state]
+  if (typeof x === 'object') {
+    const o = x as Record<string, unknown>;
+    if ('execution' in o || 'state' in o) return (toBigOpt(o.execution) ?? 0n) + (toBigOpt(o.state) ?? 0n);
+  }
+  return undefined;
+}
+
+/** Per-frame gas and status, whatever the client's field layout. */
+export function frameGas(f: Partial<FrameReceiptJson> & Record<string, unknown>) {
+  const g = f.gasUsed as unknown;
+  const nested = g && typeof g === 'object' && !Array.isArray(g) ? (g as Record<string, unknown>) : undefined;
+  const arr = Array.isArray(g) ? (g as unknown[]) : undefined;
+  const execution = toBigOpt(f.executionGasUsed) ?? toBigOpt(nested?.execution) ?? toBigOpt(arr?.[0]) ?? toBigOpt(g);
+  const state = toBigOpt(f.stateGasUsed) ?? toBigOpt(nested?.state) ?? toBigOpt(arr?.[1]) ?? 0n;
+  const status = toBigOpt(f.status);
+  return { status: status === undefined ? undefined : Number(status), execution, state };
+}
+
+/** Total gas of a frame tx receipt: top-level gasUsed, else the sum of the frames. */
+export function receiptGasUsed(r: Partial<FrameTxReceiptJson>): bigint | undefined {
+  return (
+    toBigOpt(r.gasUsed) ??
+    (r.frameReceipts?.length
+      ? r.frameReceipts.reduce((a, f) => {
+          const g = frameGas(f as never);
+          return a + (g.execution ?? 0n) + (g.state ?? 0n);
+        }, 0n)
+      : undefined)
   );
+}
+
+const show = (x: bigint | undefined) => (x === undefined ? '?' : x.toString());
+
+/** Human summary of a frame receipt (tolerant to missing or differently shaped fields). */
+export function describeFrameReceipt(r: FrameTxReceiptJson, labels: string[] = []): string {
+  const price = toBigOpt(r.effectiveGasPrice);
+  const lines = [
+    `tx ${r.transactionHash} block ${show(toBigOpt(r.blockNumber))} gasUsed ${show(receiptGasUsed(r))} payer ${r.payer ?? '?'}` +
+      (price !== undefined ? ` effectiveGasPrice ${price}` : ''),
+  ];
+  (r.frameReceipts ?? []).forEach((f, i) => {
+    const g = frameGas(f as never);
+    lines.push(
+      `  frame ${i}${labels[i] ? ` ${labels[i]}` : ''}: ${g.status === undefined ? '?' : (FRAME_STATUS[g.status] ?? g.status)}` +
+        `, execution ${show(g.execution)}, state ${show(g.state)}, ${Array.isArray(f.logs) ? f.logs.length : 0} logs`,
+    );
+  });
   return lines.join('\n');
 }

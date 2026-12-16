@@ -38,6 +38,20 @@ export function loadReal(): { sdk: SdkApi; frametx: FrameTxApi; problems: string
     computeSigHash: (tx) => f.computeSigHash(tx) as `0x${string}`,
     computeTxHash: (tx) => f.computeTxHash(tx) as `0x${string}`,
     serialize: (tx) => f.serialize(tx) as `0x${string}`,
+    buildSponsoredPqFrameTx:
+      typeof f.buildSponsoredPqFrameTx === "function"
+        ? (p) =>
+            f.buildSponsoredPqFrameTx({
+              ...p,
+              verifierPk: hex(p.verifierPk),
+              verifierSig: hex(p.verifierSig),
+              fees: { maxPriorityFeePerGas: p.fees.maxPriorityFeePerGas, baseFeePerGas: p.fees.baseFeePerGas },
+            })
+        : undefined,
+    signSponsoredFrameTx:
+      typeof f.signSponsoredFrameTx === "function"
+        ? (tx, key) => f.signSponsoredFrameTx(tx, key) as Promise<{ tx: unknown; sigHash: `0x${string}` }>
+        : undefined,
     validationPrefixGas:
       typeof f.validationPrefixGas === "function"
         ? (tx) => f.validationPrefixGas(tx) as { execution: bigint; state: bigint }

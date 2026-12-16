@@ -1,13 +1,18 @@
-export type Scheme = "mldsa65" | "falcon1024";
+export type Scheme = "mldsa65" | "falcon1024" | "ethshrincs" | "hss";
 
 export interface PQSigner {
   scheme: Scheme;
-  kind: "noble" | "ledger";
-  /** Raw public key (SPEC §1): ML-DSA-65 1952 B; Falcon-1024 1793 B (noble) or 2048 B uint16 LE (Ledger). */
+  kind: "noble" | "ledger" | "software" | "keycard";
+  /**
+   * Raw public key (SPEC §1): ML-DSA-65 1952 B; Falcon-1024 1793 B (noble) or 2048 B uint16 LE (Ledger);
+   * SHRINCS 48 B (pk_seed || sl_root || sf_root).
+   */
   getPublicKey(): Promise<Uint8Array>;
   /**
    * Raw signature of a 32-byte hash. ML-DSA-65: 3309 B FIPS 204 (pure, empty context).
    * Falcon-1024: Round 3 detached compressed signature 0x3A || salt(40) || comp(s2), both signers.
+   * SHRINCS: 548 + 16 (p - 1) B stateful (leaf depth p) or 5777 B stateless; STATEFUL signers consume a
+   * counter at every call.
    */
   signHash(hash: Uint8Array): Promise<Uint8Array>;
 }

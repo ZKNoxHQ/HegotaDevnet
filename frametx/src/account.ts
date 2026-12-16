@@ -4,27 +4,43 @@
  */
 import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, type Address, type Hex } from 'viem';
 
-export type Scheme = 'mldsa65' | 'falcon1024';
+export type Scheme = 'mldsa65' | 'falcon1024' | 'ethshrincs' | 'hss';
 
 /** Structural copy of SPEC §3 `PQSigner` (implemented by @pqh/sdk). */
 export interface PQSigner {
   scheme: Scheme;
-  kind: 'noble' | 'ledger';
+  kind: 'noble' | 'ledger' | 'software' | 'keycard';
   getPublicKey(): Promise<Uint8Array>;
   signHash(hash: Uint8Array): Promise<Uint8Array>;
 }
 
-/** SPEC §1 fixed sizes of the on-chain encodings. */
+/**
+ * SPEC §1 sizes of the on-chain encodings. verifierSig 0 = variable length: SHRINCS signatures are 548 + 16 (p - 1)
+ * bytes (stateful, leaf depth p) or 5,777 bytes (stateless).
+ */
 export const SCHEME_SIZES: Record<Scheme, { verifierPk: number; verifierSig: number }> = {
   mldsa65: { verifierPk: 38_112, verifierSig: 3_309 },
   falcon1024: { verifierPk: 2_048, verifierSig: 2_088 },
+  ethshrincs: { verifierPk: 48, verifierSig: 0 },
+  /** HSS, Keycard set (L = 2, LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2): raw RFC 8554 key and signature */
+  hss: { verifierPk: 52, verifierSig: 5_212 },
 };
+
+/** Whether `n` bytes is a valid verifierSig length for `scheme`. */
+export function sigLengthOk(scheme: Scheme, n: number): boolean {
+  const want = SCHEME_SIZES[scheme].verifierSig;
+  if (want !== 0) return n === want;
+  // SHRINCS: stateless, or stateful with a leaf depth of 1 .. 255
+  if (n === 5_777) return true;
+  for (let p = 1; p <= 255; p++) if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === n) return true;
+  return false;
+}
 
 /**
  * `uint8 scheme` passed to PQAccount.initialize. NOT fixed by SPEC v0: these values are this package's
  * proposal (0 left for "uninitialised"); align with contracts/ before deploying.
  */
-export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2 };
+export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4 };
 
 export function schemeOfVerifierPk(verifierPk: Hex): Scheme | undefined {
   const n = (verifierPk.length - 2) / 2;

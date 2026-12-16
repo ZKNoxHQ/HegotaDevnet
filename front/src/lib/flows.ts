@@ -1,7 +1,7 @@
 /**
  * Parcours métier, indépendants de React. Chaque étape est rapportée par `onStep` pour l'affichage.
  */
-import { bytesToHex, concat, formatGwei, hexToBytes, isAddress, isHex, type Address, type Hex } from "viem";
+import { bytesToHex, concat, formatEther, formatGwei, hexToBytes, isAddress, isHex, keccak256, type Address, type Hex } from "viem";
 import type { AppConfig } from "../config";
 import { explorerTx } from "../config";
 import {
@@ -88,7 +88,7 @@ export function initParams(cfg: AppConfig, info: SignerInfo) {
   };
 }
 
-function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn) {
+function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn, names = ["PROOF", "VERIFY", "SENDER"]) {
   const ok = r.status === undefined ? undefined : BigInt(r.status) === 1n;
   onStep({
     label: "Receipt",
@@ -100,7 +100,6 @@ function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn) {
     onStep({ label: "Gas used", value: `${BigInt(r.gasUsed).toLocaleString("en-US")}${price}`, kind: "info" });
   }
   if (r.payer) onStep({ label: "Payer", value: r.payer, kind: "info" });
-  const names = ["PROOF", "VERIFY", "SENDER"];
   r.frameReceipts?.forEach((f, i) => {
     const st = BigInt(f.status);
     const status = st === 1n ? "success" : st === 2n ? "skipped (atomic batch)" : "failed";
@@ -230,6 +229,90 @@ export async function sendFrameTx(p: {
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
   const r = await chain.waitForReceipt(sent);
   receiptSteps(p.cfg, r, onStep);
+  return r;
+}
+
+/** Codehash of PQFrameOps V2 (contracts/src/frame/PQFrameOpsCode.sol): the module with approveSponsoredExecution. */
+export const FRAME_OPS_V2_CODEHASH: Hex = "0x1a774c4f1a5c16fbfafc6fdfc4b9fb606004f8e62dd5a1aec5a80f4d70aabe3d";
+export const SPONSORED_FRAME_NAMES = ["PROOF secp256k1 (sponsor)", "VERIFY only_verify (account)", "VERIFY pay (sponsor)", "SENDER executeRelayed"];
+
+/**
+ * Sponsored 8141 route: a type 0x06 tx whose validation prefix holds no PQ verification (PROOF secp256k1 of the
+ * sponsor, the account's verifySponsored(), the sponsor's default-code pay frame: 50,000 gas declared, under
+ * MAX_VERIFY_GAS), and whose SENDER frame runs executeRelayed: the PQ signature over the EIP-712 digest is checked
+ * there. The sponsor (a local ECDSA key with no code) signs the sig hash and pays the gas.
+ */
+export async function sendSponsoredFrameTx(p: {
+  backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; account: AccountInfo; calls: Call[];
+  sponsor: EvmSigner; deadlineSec?: number; onStep: StepFn;
+}) {
+  const { backend, chain, info, onStep } = p;
+  const build = backend.frametx.buildSponsoredPqFrameTx;
+  const signSponsor = backend.frametx.signSponsoredFrameTx;
+  if (!build || !signSponsor) throw new Error("this @pqh/frametx build has no sponsored route (buildSponsoredPqFrameTx)");
+  if (p.sponsor.kind !== "local") throw new Error("the sponsor must be a local ECDSA key: it signs a raw hash (an injected wallet cannot)");
+  const sponsorAddr = evmAddressSync(p.sponsor);
+  if (sponsorAddr.toLowerCase() === p.account.address.toLowerCase()) throw new Error("the sponsor must not be the account itself");
+  if (!chain.mock) {
+    const sponsorCode = await chain.getCode(sponsorAddr);
+    if (sponsorCode !== "0x") throw new Error(`the sponsor ${sponsorAddr} has code: the pay frame needs an EOA without code (default code)`);
+    const ops = await chain.readFrameOps(p.account.address).catch(() => null);
+    const opsCode = ops ? await chain.getCode(ops) : "0x";
+    if (!ops || keccak256(opsCode) !== FRAME_OPS_V2_CODEHASH) {
+      throw new Error(
+        `account ${p.account.address} does not use PQFrameOps V2 (verifySponsored): create it with the V2 implementation (pqAccountImplementationV2)`,
+      );
+    }
+    onStep({ label: "PQFrameOps V2", value: `${ops} (codehash verified)`, kind: "ok" });
+  }
+  const relayNonce = await chain.readRelayNonce(p.account.address);
+  if (relayNonce === null) throw new Error("relayNonce() unreadable on the account");
+  const [nonce, fees] = await Promise.all([chain.getNonce(p.account.address), chain.getFees()]);
+  const deadline = BigInt(Math.floor(Date.now() / 1000) + (p.deadlineSec ?? 3600));
+  onStep({
+    label: "Nonces / fees",
+    value: `account nonce ${nonce}, relay nonce ${relayNonce}, base fee ${formatGwei(fees.baseFeePerGas)} gwei, tip ${formatGwei(fees.maxPriorityFeePerGas)} gwei`,
+    kind: "info",
+  });
+  // 1. PQ signature over the EIP-712 relayed digest (it goes into the SENDER frame, which the sig hash covers)
+  const digest = relayedDigest({ chainId: p.chainId, account: p.account.address, calls: p.calls, nonce: relayNonce, deadline });
+  const verifierSig = await signForVerifier(backend, info, digest, onStep);
+  // 2. the frame tx, then the sponsor's secp256k1 signature over its sig hash
+  const built = build({
+    chainId: BigInt(p.chainId), sender: p.account.address, nonce, sponsor: sponsorAddr, fees, calls: p.calls,
+    relayNonce, deadline, verifierPk: info.verifierPk, verifierSig,
+  });
+  onStep({
+    label: "Frames",
+    value: `PROOF(0x81a1, sponsor ${sponsorAddr}) · VERIFY(${p.account.address}, verifySponsored(), flags 2) · VERIFY(${sponsorAddr}, pay, flags 1) · SENDER(executeRelayed, ${p.calls.length} call(s))`,
+    kind: "info",
+  });
+  const prefix = backend.frametx.validationPrefixGas?.(built);
+  if (prefix) {
+    onStep({
+      label: "Validation prefix gas",
+      value: `${prefix.execution.toLocaleString("en-US")} (frames 0-2 limits) vs MAX_VERIFY_GAS = ${MAX_VERIFY_GAS.toLocaleString("en-US")}`,
+      kind: prefix.execution > MAX_VERIFY_GAS ? "warn" : "ok",
+    });
+  }
+  const { tx, sigHash } = await signSponsor(built, p.sponsor.privateKey);
+  onStep({ label: "Sponsor signature", value: `secp256k1 over sig hash ${sigHash} (v ‖ r ‖ s, 65 bytes)`, kind: "info" });
+  const raw = toHexAny(backend.frametx.serialize(tx));
+  onStep({ label: "Encoded tx (type 0x06)", value: `${fmtBytes((raw.length - 2) / 2)} : ${short(raw, 40)}`, kind: "info" });
+  const txHash = toHexAny(backend.frametx.computeTxHash(tx));
+  onStep({ label: "Computed hash", value: txHash, kind: "hash" });
+  const sent = await chain.sendRawTransaction(raw);
+  onStep({ label: "Hash returned by the RPC", value: sent, kind: sent.toLowerCase() === txHash.toLowerCase() ? "hash" : "warn" });
+  onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
+  const r = await chain.waitForReceipt(sent);
+  receiptSteps(p.cfg, r, onStep, SPONSORED_FRAME_NAMES);
+  if (r.payer) {
+    const isSponsor = r.payer.toLowerCase() === sponsorAddr.toLowerCase();
+    onStep({ label: "Payer check", value: isSponsor ? `the sponsor paid (${sponsorAddr})` : `payer ${r.payer} is not the sponsor`, kind: isSponsor ? "ok" : "warn" });
+  }
+  if (r.gasUsed && r.effectiveGasPrice) {
+    onStep({ label: "Fee paid by the sponsor", value: `${formatEther(BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice))} ETH`, kind: "info" });
+  }
   return r;
 }
 

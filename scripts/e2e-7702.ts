@@ -12,10 +12,14 @@
  * Lancement depuis la racine, après Deploy.s.sol :
  *   npm run e2e:7702                    # ML-DSA-65
  *   SCHEME=falcon1024 npm run e2e:7702  # Falcon-1024
+ *   SCHEME=hss npm run e2e:7702         # HSS (Keycard set) : HSS_SIGNER=soft | ledger | keycard (scripts/lib/hss-signer.ts)
  *
  * Variables (`.env` à la racine ou environnement) : RPC_URL, PRIVATE_KEY (EOA de déploiement : finance et relaie),
- * ADDRESS (facultatif, contrôle), SCHEME (mldsa65 | falcon1024, défaut mldsa65), FUND_WEI (défaut 0,2 ETH),
- * SEND_WEI (défaut 0,01 ETH par envoi), TO (destinataire, défaut : une adresse neuve), DEPLOYMENTS.
+ * ADDRESS (facultatif, contrôle), SCHEME (mldsa65 | falcon1024 | hss, défaut mldsa65), FUND_WEI (défaut 0,2 ETH),
+ * SEND_WEI (défaut 0,01 ETH par envoi), TO (destinataire, défaut : une adresse neuve), DEPLOYMENTS,
+ * WAIT_BLOCKS (défaut 5 : blocs attendus pour vérifier la non-inclusion de la tx ECDSA si le mempool l'admet).
+ * SCHEME=ethshrincs : SHRINCS (DeployShrincs.s.sol, implémentation V3 ; SIGNER=software|speculos|ledger, voir
+ * scripts/lib/shrincs-e2e.ts).
  * Chaque lancement crée une nouvelle EOA ; ses clés sont écrites dans e2e-out/7702-<scheme>-<adresse>.json
  * (devnet seulement : l'EOA n'est plus pilotable que par la clé PQ après l'étape 4).
  */
@@ -36,7 +40,8 @@ import {
   type Hex,
 } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type Scheme } from '../sdk/src/index.ts';
+import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type PQSigner, type Scheme } from '../sdk/src/index.ts';
+import { hssSigner } from './lib/hss-signer.ts';
 import {
   delegateAndInitialize,
   disableEcdsa,
@@ -46,7 +51,10 @@ import {
   rpc,
   sendRelayed,
   SCHEME_ID,
+  encodeExecuteRelayed,
 } from '../frametx/src/index.ts';
+import { GasReport, erc7913Input } from './lib/gas-report.ts';
+import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -59,10 +67,11 @@ const need = (k: string) => {
 const eth = (wei: bigint) => `${formatEther(wei)} ETH`;
 const step = (s: string) => console.log(`\n=== ${s}`);
 const ok = (s: string) => console.log(`  ✔ ${s}`);
+let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
-  if (scheme !== 'mldsa65' && scheme !== 'falcon1024') throw new Error(`SCHEME inconnu : ${scheme}`);
+  if (scheme !== 'mldsa65' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
   const rpcUrl = need('RPC_URL');
   const deployer = privateKeyToAccount(need('PRIVATE_KEY') as Hex);
   if (env.ADDRESS && env.ADDRESS.toLowerCase() !== deployer.address.toLowerCase())
@@ -80,15 +89,23 @@ async function main() {
   const transport = http(rpcUrl, { timeout: 120_000 });
   const pub = createPublicClient({ chain, transport });
   const relayer = createWalletClient({ chain, transport, account: deployer });
+  gas = await GasReport.open({ rpcUrl, root, e2e: '7702', scheme, meterFrom: deployer.address });
 
   const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
   if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance d'abord contracts/script/Deploy.s.sol`);
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
-  const implementation = dep.pqAccountImplementation as Address;
-  const relayVerifier = (scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
-  const proofVerifier = (scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
-  for (const [k, v] of Object.entries({ pqAccountImplementation: implementation, relayVerifier, proofVerifier })) {
-    if (!v) throw new Error(`${k} absent de ${depFile}`);
+  // SHRINCS : implémentation V3 (accepte le scheme 3), vérifieurs de DeployShrincs.s.sol
+  const shr = scheme === 'ethshrincs';
+  // HSS (scheme 4) : implémentation V3 (accepte les schémas 1 à 4) et vérifieur ERC-7913 seul (pas de vérifieur PROOF)
+  const isHss = scheme === 'hss';
+  const implementation = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.implementation] : isHss ? dep.pqAccountImplementationV3 : dep.pqAccountImplementation) as Address;
+  const relayVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.relayVerifier] : isHss ? dep.hss_7913 : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
+  const proofVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.proofVerifier] : isHss ? '0x0000000000000000000000000000000000000000' : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
+  const needed: Record<string, string> = isHss
+    ? { pqAccountImplementationV3: implementation, hss_7913: relayVerifier }
+    : { pqAccountImplementation: implementation, relayVerifier, proofVerifier };
+  for (const [k, v] of Object.entries(needed)) {
+    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : ''}`);
     if (((await pub.getCode({ address: v as Address })) ?? '0x') === '0x')
       throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : relance Deploy.s.sol avec --skip-simulation`);
   }
@@ -101,8 +118,19 @@ async function main() {
   const eoaKey = generatePrivateKey();
   const eoaAccount = privateKeyToAccount(eoaKey);
   const eoa = createWalletClient({ chain, transport, account: eoaAccount });
-  const pqSeed = bytesToHex(randomBytes(scheme === 'falcon1024' ? 48 : 32)); // noble : 48 o pour Falcon, 32 o pour ML-DSA
-  const signer = nobleSigner(scheme, hexToBytes(pqSeed));
+  const pqSeed = bytesToHex(randomBytes(scheme === 'mldsa65' ? 32 : 48)); // noble : 48 o pour Falcon, 32 o pour ML-DSA ; SHRINCS 48 o
+  const device = shr ? await shrincsDevice() : undefined; // SIGNER=speculos|ledger
+  const shrincs = shr
+    ? (device ?? (await shrincsSoftware(pqSeed, resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}-state.json`))))
+    : undefined;
+  if (shrincs) console.log(`SHRINCS : ${shrincs.label}`);
+  let signer: PQSigner;
+  if (isHss) {
+    // HSS est à état : la graine et le compteur vivent ensemble (keystore) ou dans l'appareil, jamais dans ce fichier
+    const h = await hssSigner(root, `7702-${eoaAccount.address}`);
+    console.log(`signer HSS : ${h.where}`);
+    signer = h.signer;
+  } else signer = shrincs ? shrincs.signer : nobleSigner(scheme, hexToBytes(pqSeed));
   const verifierPkBytes = toVerifierPk(scheme, await signer.getPublicKey());
   const verifierPk = bytesToHex(verifierPkBytes);
   const pkh = pkHash(verifierPkBytes) as Hex;
@@ -117,6 +145,7 @@ async function main() {
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (r.status !== 'success') throw new Error(`financement échoué (${hash})`);
     ok(`EOA financée de ${eth(fund)} (tx ${hash})`);
+    await gas.classic('financement EOA', hash, { role: 'financement' });
   }
 
   // ---- 2. délégation 7702 + initialize
@@ -138,6 +167,7 @@ async function main() {
     ]);
     if (s !== SCHEME_ID[scheme] || h.toLowerCase() !== pkh.toLowerCase()) throw new Error(`initialize : scheme ${s}, pkHash ${h}`);
     ok(`tx ${hash}, gas ${r.gasUsed} ; code 0xef0100 || ${implementation} ; scheme ${s}, pkHash enregistré`);
+    await gas.classic('type 4 : délégation 7702 + initialize', hash, { role: 'délégation 7702' });
   }
 
   const relayedSend = async (label: string) => {
@@ -153,6 +183,11 @@ async function main() {
     const after = await pub.getBalance({ address: to });
     if (after - before !== amount) throw new Error(`${label} : le destinataire a reçu ${eth(after - before)}`);
     ok(`${label} : ${eth(amount)} envoyés, relay nonce ${nonce}, tx ${hash}, gas ${r.gasUsed} (payé par le relayer)`);
+    await gas.classic(`relayed ${label} (type 2)`, hash, {
+      role: 'relayed',
+      call: { to: eoaAccount.address, data: encodeExecuteRelayed(calls, nonce, deadline, verifierPk, verifierSig) },
+      verification: [{ label: `signature ${scheme}`, verifier: relayVerifier, input: erc7913Input(verifierPk, digest, verifierSig), kind: 'ERC-7913' }],
+    });
   };
 
   // ---- 3. envoi relayed n°1
@@ -169,6 +204,7 @@ async function main() {
     const expected = `0xef0101${implementation.slice(2).toLowerCase()}`;
     if (code !== expected) throw new Error(`code après disableEcdsa : ${code}, attendu ${expected}`);
     ok(`tx ${hash}, gas ${r.gasUsed} ; code = ${code}`);
+    await gas.classic('disableEcdsa (7851)', hash, { role: '7851' });
   }
 
   // ---- 5. une tx ECDSA de l'EOA doit être refusée
@@ -193,8 +229,22 @@ async function main() {
       ok(`refusée par le nœud : ${((e as Error).message.split('\n')[0] ?? '').slice(0, 200)}`);
     }
     if (accepted) {
-      const r = await pub.waitForTransactionReceipt({ hash: accepted, timeout: 60_000 }).catch(() => undefined);
-      throw new Error(`la tx ECDSA ${accepted} a été acceptée${r ? ` et incluse (statut ${r.status})` : ' par le mempool'} : 7851 non appliqué`);
+      // Certains txpools (nimbus-eth1, la RPC publique) admettent la tx : 7851 est alors appliqué à l'inclusion.
+      // On vérifie qu'elle n'est jamais incluse et que le nonce de l'EOA ne bouge pas.
+      const nonceBefore = await pub.getTransactionCount({ address: eoaAccount.address, blockTag: 'latest' });
+      const start = await pub.getBlockNumber();
+      const waitBlocks = BigInt(env.WAIT_BLOCKS ?? '5');
+      console.log(`  acceptée par le mempool (${accepted}) : attente de ${waitBlocks} blocs pour vérifier qu'elle n'est pas incluse…`);
+      const deadlineMs = Date.now() + 15 * 60_000;
+      while ((await pub.getBlockNumber()) < start + waitBlocks) {
+        if (Date.now() > deadlineMs) throw new Error('le réseau ne produit plus de blocs');
+        await new Promise((r) => setTimeout(r, 4_000));
+      }
+      const r = await pub.getTransactionReceipt({ hash: accepted }).catch(() => undefined);
+      if (r) throw new Error(`la tx ECDSA ${accepted} a été incluse au bloc ${r.blockNumber} (statut ${r.status}) : 7851 non appliqué`);
+      const nonceAfter = await pub.getTransactionCount({ address: eoaAccount.address, blockTag: 'latest' });
+      if (nonceAfter !== nonceBefore) throw new Error(`nonce de l'EOA passé de ${nonceBefore} à ${nonceAfter}`);
+      ok(`jamais incluse après ${waitBlocks} blocs, nonce inchangé (${nonceAfter}) : 7851 appliqué à l'inclusion`);
     }
   }
 
@@ -207,10 +257,16 @@ async function main() {
   const [b1, b2] = await Promise.all([pub.getBalance({ address: eoaAccount.address }), pub.getBalance({ address: to })]);
   console.log(`  EOA (compte PQ) ${eoaAccount.address} : ${eth(b1)}`);
   console.log(`  destinataire    ${to} : ${eth(b2)}`);
+  gas.finish();
+  await device?.close();
   console.log('\nOK');
 }
 
 main().catch((e) => {
+  if (gas && gas.entries.length) {
+    console.error('\n(mesure de gas partielle, jusqu’à l’échec)');
+    gas.finish();
+  }
   console.error(`\nÉCHEC : ${(e as Error).message}`);
   process.exit(1);
 });

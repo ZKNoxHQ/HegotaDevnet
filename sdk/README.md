@@ -129,3 +129,29 @@ dans `ZKNOX_dilithium65` et `ZKNOX_falcon1024` d'origine (et rejeter un hash mod
 `vectors/cross_vectors.json` : par schéma, 2 clés noble (seeds déterministes, signatures déterministes) et 1 clé
 Ledger (trace Speculos / simulation hôte), chacune avec `rawPk`, `verifierPk`, `pkHash` et des signatures
 `{ hash, rawSig, verifierSig }`. À rejouer en Solidity.
+
+## HSS (scheme `hss`, compatible Keycard)
+
+`src/hss.ts` : `hssVerify` / `lmsVerify` (RFC 8554 / 9858, tous types SHA-256 et SHA-256/192), `HssKey(seed32)` = la clé
+de l'applet `keycard-hss` en mode test (mêmes octets que la carte), `hssSignatureIndex`, `HSS` (constantes).
+`src/hss-signer.ts` : `softHssSigner(seed, store)` (le compteur est écrit AVANT de signer ; `memoryHssStore` pour les
+tests), `keycardHssSigner(transport)` (CLA 0x80, applet sélectionnée par l'appelant) et `ledgerHssSigner(transport)`
+(app `ledger-hss/`, CLA 0xE0) : même driver, `status()`, `keygen({ replace?, testSeed? })`, `finishJob()` (arbre suivant
+tous les 32 signatures), `remaining()` ; chaque signature d'un appareil est vérifiée contre sa clé publique.
+`src/node/hss-keystore.ts` (Node seulement, hors de l'index) : `openHssKeystore(path, { create })`, graine et compteur
+dans un seul fichier, verrou `<fichier>.lock`, écriture atomique + fsync, refus d'un compteur qui recule.
+
+Tests : `test/hss.test.ts` (vecteurs RFC/NIST, KAT complet de la Keycard, compteur, keystore),
+`test/hss-keycard.test.ts` (vraie applet sous jCardSim : `tools/keycard-jcardsim/build.sh` d'abord),
+`test/hss-ledger-speculos.test.ts` (`SPECULOS_HSS_APDU_PORT=9999 SPECULOS_HSS_API=http://127.0.0.1:5055`, build de test).
+Vecteurs du contrat : `npx tsx scripts/gen-hss-vectors.ts` → `contracts/test/vectors/hss_vectors.json`.
+
+## SHRINCS (ethshrincs)
+
+`src/shrincs.ts` : SHRINCS (draft BIP-363, même version que `ethshrincs`) en TypeScript, `shrincsSigner(seed48, store)`
+(signature avec état tant que l'arbre le permet, puis sans état ; le compteur est écrit dans le `ShrincsStateStore`
+AVANT de signer), `verify`. `src/ledger/shrincs.ts` : `ledgerShrincsSigner(transport, slot)` pour l'app
+`ledger-shrincs/` (keygen et compteur sur l'appareil), `shrincsLedgerSeed` (même graine depuis la mnémonique, pour les
+tests). Clé 48 o et signature passées telles quelles aux vérifieurs (`toVerifierPk/Sig` = identité).
+Tests : `test/shrincs.test.ts` (vecteurs de la référence python dans `vectors/shrincs_vectors.json`),
+`test/speculos-shrincs.test.ts` (`SPECULOS_SHRINCS_APDU_PORT=9999 SPECULOS_API=http://127.0.0.1:5000`).

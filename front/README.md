@@ -22,6 +22,11 @@ App web Vite + React + TypeScript + viem (spec : `docs/SPEC.md` §5). Quatre éc
    signature (tailles), preuve, tx encodée, hash calculé et hash renvoyé, reçu par frame, gas, lien vers l'explorateur.
    La route 8141 rappelle que la vérification PQ dépasse le plafond `MAX_VERIFY_GAS` = 100 000 du mempool public : la RPC peut
    refuser la transaction.
+   Route **« 8141 sponsored »** (par défaut) : tx 0x06 payée par un sponsor (clé ECDSA locale, EOA sans code) :
+   PROOF secp256k1 du sponsor · VERIFY `verifySponsored()` du compte · VERIFY pay du sponsor · SENDER `executeRelayed`.
+   La signature PQ (digest EIP-712) est vérifiée dans la frame SENDER ; le préfixe de validation déclare 50 000 gas, sous
+   `MAX_VERIFY_GAS`. Le compte doit utiliser PQFrameOps V2 (implémentation `pqAccountImplementationV2`, vérifié par codehash
+   avant l'envoi). Voir `frametx/SUBMISSION.md` §0.
 
 ## Lancement
 
@@ -95,7 +100,7 @@ Valeurs par défaut dans `src/config.ts` ; l'écran 1 les modifie et les enregis
 |---|---|
 | RPC | `https://rpc.hegota-devnet-0.ethpandaops.io` |
 | Explorateur | `https://dora.hegota-devnet-0.ethpandaops.io` |
-| Implémentation PQAccount | `contracts/deployments/<chainid>.json` si présent au build, sinon à saisir |
+| Implémentation PQAccount | `contracts/deployments/<chainid>.json` si présent au build (`pqAccountImplementationV2` en priorité, sinon `pqAccountImplementation`), sinon à saisir |
 | Vérifieurs ERC-7913 (relayer) et PROOF (8141), par schéma | idem : clés `mldsa65` / `falcon1024_7913` (ERC-7913) et `mldsa65Proof` / `falcon1024Proof` (PROOF) |
 | `scheme` passé à `initialize` | ML-DSA-65 = 1, Falcon-1024 = 2 (comme `PQAccount.sol` et `@pqh/frametx`) |
 
@@ -126,7 +131,7 @@ src/lib/real.ts          adaptateur vers @pqh/sdk et @pqh/frametx
 src/lib/mock/            sdk, frametx et chaîne factices
 src/lib/chain.ts         accès RPC (viem), tx ECDSA et type 4
 src/lib/account.ts       ABI PQAccount, digest relayer, déploiement
-src/lib/flows.ts         parcours : déploiement, 7702, 7851, frame tx, relayer
+src/lib/flows.ts         parcours : déploiement, 7702, 7851, frame tx, 8141 sponsorisée, relayer
 src/lib/deployments.ts   adresses de contracts/deployments/<chainid>.json (valeurs par défaut)
 src/components/          écrans
 src/test/                vitest + testing-library

@@ -11,13 +11,19 @@ import type { Scheme } from "./types";
 export interface Deployment {
   chainId: number;
   pqAccountImpl?: Address;
+  /** PQFrameOps V2 (approveSponsoredExecution), if deployed. */
+  frameOpsV2?: Address;
   relayVerifier: Partial<Record<Scheme, Address>>;
   /** Vérifieurs de frame PROOF 8141 (ZKNOX_dilithium65_proof, ZKNOX_falcon1024_proof). */
   proofVerifier: Partial<Record<Scheme, Address>>;
 }
 
-/** Clés de deployments/<chainid>.json (Deploy.s.sol). */
+/**
+ * Clés de deployments/<chainid>.json (Deploy.s.sol). The V2 implementation (verifySponsored, written by
+ * DeploySponsored.s.sol or a full Deploy.s.sol) is preferred: new accounts then support the sponsored 8141 route.
+ */
 const KEYS = {
+  pqAccountImplV2: "pqAccountImplementationV2",
   pqAccountImpl: "pqAccountImplementation",
   relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913" },
   proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof" },
@@ -40,7 +46,8 @@ export function deploymentFor(all: Record<string, unknown>, chainId: number | nu
   if (o.chainId !== undefined && Number(o.chainId) !== chainId) return null;
   return {
     chainId,
-    pqAccountImpl: addr(o, KEYS.pqAccountImpl),
+    pqAccountImpl: addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
+    frameOpsV2: addr(o, "frameOpsV2"),
     relayVerifier: { mldsa65: addr(o, KEYS.relayVerifier.mldsa65), falcon1024: addr(o, KEYS.relayVerifier.falcon1024) },
     proofVerifier: { mldsa65: addr(o, KEYS.proofVerifier.mldsa65), falcon1024: addr(o, KEYS.proofVerifier.falcon1024) },
   };

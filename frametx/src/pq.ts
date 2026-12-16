@@ -11,6 +11,7 @@
 import { bytesToHex, concat, hexToBytes, keccak256, type Address, type Hex } from 'viem';
 import {
   SCHEME_SIZES,
+  sigLengthOk,
   encodeExecute,
   encodeVerify,
   schemeOfVerifierPk,
@@ -44,7 +45,28 @@ import { CPSB, checkTxGasCap, gasBreakdown, suggestMaxFee } from './gas.ts';
  * Falcon-1024: 13 signatures (6 noble, 1 relay, 6 SDK cross vectors), 982,398-990,372 (hash-to-point rejection
  * sampling makes it vary by a few thousand).
  */
-export const PROOF_VERIFIER_GAS_MEASURED = { mldsa65: 1_109_561n, falcon1024: 990_372n } as Record<Scheme, bigint>;
+export const PROOF_VERIFIER_GAS_MEASURED = { mldsa65: 1_109_561n, falcon1024: 990_372n, ethshrincs: 78_503n } as Record<Scheme, bigint>;
+
+/**
+ * SHRINCS (ZKNOX_shrincs_proof, SHA-256 precompile): 67,343 + 360 (p - 1) execution gas for a stateful signature
+ * whose leaf is at depth p (forge, contracts/test/Shrincs.t.sol: 67,343 at p = 1 ... 78,503 at p = 32), ~410k-450k
+ * stateless. PROOF limit = 70,000 + 400 p (stateful: margin >= 3,000 for the cold access to the verifier at the
+ * frame's entry), 470,000 stateless.
+ */
+export function shrincsProofGas(sigLength: number): bigint {
+  if (sigLength === 5_777) return 470_000n;
+  for (let p = 1; p <= 255; p++)
+    if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === sigLength) return 70_000n + 400n * BigInt(p);
+  throw new Error(`not a SHRINCS signature length: ${sigLength}`);
+}
+
+/**
+ * VERIFY limit of a SHRINCS frame tx: verify() = 2 cold SLOADs (pkHash, proofVerifier) + DELEGATECALL to PQFrameOps
+ * (cold) + HASCLAIM + APPROVE: measured 8,299 on ethrex hegota-devnet-0 for a deployed account (+3,000 for the cold
+ * access to the delegate of a 7702 account). 14,000 keeps PROOF + VERIFY = 84,000 + 400 p <= MAX_VERIFY_GAS (100,000)
+ * up to leaf depth 40: every stateful signature of the default tree (unbalanced, depth 32).
+ */
+export const SHRINCS_VERIFY_GAS = 14_000n;
 
 export const DEFAULT_GAS = {
   /**
@@ -54,6 +76,8 @@ export const DEFAULT_GAS = {
   proof: {
     mldsa65: (PROOF_VERIFIER_GAS_MEASURED.mldsa65 * 110n) / 100n + 10_000n,
     falcon1024: (PROOF_VERIFIER_GAS_MEASURED.falcon1024 * 110n) / 100n + 10_000n,
+    /** first stateful signature (leaf depth 1); buildPqFrameTx uses shrincsProofGas(sigLength) */
+    ethshrincs: 70_400n,
   } as Record<Scheme, bigint>,
   /** verify(): delegation resolution + 3-4 cold SLOADs + HASCLAIM + APPROVE ~ 15k; x4 margin. */
   verify: 60_000n,
@@ -89,9 +113,11 @@ export type BuildPqFrameTxParams = {
 
 export function buildPqFrameTx(p: BuildPqFrameTxParams): FrameTx {
   const scheme = schemeOfVerifierPk(p.verifierPk);
-  if (scheme && SCHEME_SIZES[scheme].verifierSig !== p.sigLength)
+  if (scheme && !sigLengthOk(scheme, p.sigLength))
     throw new Error(`${scheme}: sigLength ${p.sigLength} != ${SCHEME_SIZES[scheme].verifierSig}`);
-  const proofGas = p.gas?.proof ?? (scheme ? DEFAULT_GAS.proof[scheme] : undefined);
+  const proofGas =
+    p.gas?.proof ??
+    (scheme === 'ethshrincs' ? shrincsProofGas(p.sigLength) : scheme ? DEFAULT_GAS.proof[scheme] : undefined);
   if (proofGas === undefined) throw new Error('unknown verifierPk length: pass gas.proof explicitly');
 
   const key = keccak256(p.verifierPk); // pkHash
@@ -116,7 +142,7 @@ export function buildPqFrameTx(p: BuildPqFrameTxParams): FrameTx {
         mode: Mode.VERIFY,
         flags: Scope.EXECUTION_AND_PAYMENT,
         target,
-        gasLimit: p.gas?.verify ?? DEFAULT_GAS.verify,
+        gasLimit: p.gas?.verify ?? (scheme === 'ethshrincs' ? SHRINCS_VERIFY_GAS : DEFAULT_GAS.verify),
         stateGasLimit: p.gas?.verifyState ?? 0n,
         value: 0n,
         data: encodeVerify(),

@@ -157,7 +157,7 @@ describe.each(['mldsa65', 'falcon1024'] as Scheme[])('buildPqFrameTx %s', (s) =>
     const tx = build(s);
     expect(tx.frames[0].gasLimit).toBe(DEFAULT_GAS.proof[s]);
     expect(DEFAULT_GAS.proof[s]).toBe(proofGasFromMeasured(PROOF_VERIFIER_GAS_MEASURED[s]));
-    expect(DEFAULT_GAS.proof).toEqual({ mldsa65: 1_230_517n, falcon1024: 1_099_409n });
+    expect(DEFAULT_GAS.proof).toMatchObject({ mldsa65: 1_230_517n, falcon1024: 1_099_409n });
     // the limit covers the measured execution, the cold access to the verifier (2,600) and a margin
     expect(DEFAULT_GAS.proof[s] - PROOF_VERIFIER_GAS_MEASURED[s] > 2_600n + 90_000n).toBe(true);
   });

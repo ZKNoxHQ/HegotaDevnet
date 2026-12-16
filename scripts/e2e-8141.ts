@@ -1,0 +1,338 @@
+/**
+ * E2E « 8141 sponsorisée » : deux comptes PQ (implémentation V2) et un envoi A -> B en transaction de frames
+ * (type 0x06) payée par un sponsor secp256k1, la signature PQ étant vérifiée hors du préfixe de validation.
+ *
+ *   frame 0  PROOF   0x81a1 (SECP256K1_VERIFIER)  clé = sponsor paddé, msg = 0 (sig hash), preuve = v ‖ r ‖ s
+ *   frame 1  VERIFY  flags 2 (only_verify)  cible = A          verifySponsored() -> APPROVE(EXECUTION)
+ *   frame 2  VERIFY  flags 1 (pay)          cible = sponsor    code par défaut -> APPROVE(PAYMENT), payer = sponsor
+ *   frame 3  SENDER                         cible = A          executeRelayed(calls, nonce, deadline, pk, sig)
+ *
+ * Étapes :
+ *   0. vérifie que le code existe aux adresses de déploiement (frameOpsV2, pqAccountImplementationV2, vérifieurs) ;
+ *   1. crée deux comptes PQAccount V2, A et B (contrats initialisés au constructeur, module PQFrameOps V2) ;
+ *   2. envoie 1 ETH du sponsor vers A et vers B ;
+ *   3. envoie 0,5 ETH de A vers B en tx 0x06 sponsorisée (signée PQ par A, puis secp256k1 par le sponsor) ;
+ *   4. affiche le reçu par frame, le payer et les soldes ; vérifie que B a reçu exactement 0,5 ETH, que le payer
+ *      est le sponsor et que le solde de A n'a baissé que des 0,5 ETH (A ne paie pas de gas).
+ *
+ * Lancement depuis la racine, après Deploy.s.sol (ou DeploySponsored.s.sol sur une chaîne qui a déjà la V1) :
+ *   npm run e2e:8141                      # ML-DSA-65
+ *   SCHEME=falcon1024 npm run e2e:8141    # Falcon-1024
+ *   SCHEME=hss npm run e2e:8141           # HSS (Keycard set) : HSS_SIGNER=soft | ledger | keycard (scripts/lib/hss-signer.ts)
+ *   SCHEME=ethshrincs npm run e2e:8141    # SHRINCS (DeployShrincs.s.sol ; SIGNER=software|speculos|ledger, voir scripts/lib/shrincs-e2e.ts)
+ *
+ * Variables (`.env` à la racine ou environnement) : RPC_URL, PRIVATE_KEY (le sponsor = EOA de déploiement, sans
+ * code : finance A et B, signe le sig hash, paie le gas), ADDRESS (facultatif, contrôle), SCHEME
+ * (mldsa65 | falcon1024, défaut mldsa65), FUND_WEI (défaut 1 ETH), SEND_WEI (défaut 0,5 ETH), DEPLOYMENTS,
+ * KEYS_FILE (défaut e2e-out/8141-<scheme>-keys.json : relancer réutilise A et B ; supprimer le fichier en crée
+ * deux nouveaux), PRIORITY_FEE (défaut 1 gwei).
+ * GAS_COMPARE (défaut 1 ; 0 = non) : étape 5, la même opération en route relayed (type 2 executeRelayed), pour mesurer
+ * le surcoût de la route 8141. Mesure du gas de chaque tx : tableau final et e2e-out/gas-*.json (scripts/lib/gas-report.ts).
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import {
+  bytesToHex,
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  formatEther,
+  hexToBytes,
+  http,
+  parseEther,
+  type Address,
+  type Hex,
+} from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type PQSigner, type Scheme } from '../sdk/src/index.ts';
+import { hssSigner } from './lib/hss-signer.ts';
+import {
+  buildSponsoredPqFrameTx,
+  computeTxHash,
+  describeFrameReceipt,
+  frameGas,
+  receiptGasUsed,
+  toBigOpt,
+  describeSponsoredGas,
+  readRelayNonce,
+  relayedExecutionDigest,
+  rpc,
+  sendRawFrameTx,
+  sendRelayed,
+  encodeExecuteRelayed,
+  serialize,
+  signSponsoredFrameTx,
+  validationPrefixGas,
+  waitForFrameReceipt,
+  MAX_VERIFY_GAS,
+  SCHEME_ID,
+  SPONSORED_REJECT_REASON,
+} from '../frametx/src/index.ts';
+import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
+import { GasReport, erc7913Input } from './lib/gas-report.ts';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
+const env = process.env;
+const need = (k: string) => {
+  const v = env[k];
+  if (!v) throw new Error(`variable ${k} manquante (.env à la racine ou environnement)`);
+  return v;
+};
+const eth = (wei: bigint) => `${formatEther(wei)} ETH`;
+const step = (s: string) => console.log(`\n=== ${s}`);
+const ok = (s: string) => console.log(`  ✔ ${s}`);
+let gas = undefined as unknown as GasReport; // assigned at the start of main()
+
+async function main() {
+  const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
+  if (scheme !== 'mldsa65' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
+  const rpcUrl = need('RPC_URL');
+  const sponsorKey = need('PRIVATE_KEY') as Hex;
+  const sponsor = privateKeyToAccount(sponsorKey);
+  if (env.ADDRESS && env.ADDRESS.toLowerCase() !== sponsor.address.toLowerCase())
+    throw new Error(`ADDRESS ${env.ADDRESS} ne correspond pas à PRIVATE_KEY (${sponsor.address})`);
+  const fund = env.FUND_WEI ? BigInt(env.FUND_WEI) : parseEther('1');
+  const amount = env.SEND_WEI ? BigInt(env.SEND_WEI) : parseEther('0.5');
+  const tip = env.PRIORITY_FEE ? BigInt(env.PRIORITY_FEE) : 1_000_000_000n;
+
+  const chainId = BigInt(await rpc<Hex>(rpcUrl, 'eth_chainId'));
+  const chain = defineChain({
+    id: Number(chainId),
+    name: `chain-${chainId}`,
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: { default: { http: [rpcUrl] } },
+  });
+  const transport = http(rpcUrl, { timeout: 120_000 });
+  const pub = createPublicClient({ chain, transport });
+  const wallet = createWalletClient({ chain, transport, account: sponsor });
+  const clientVersion = await rpc<string>(rpcUrl, 'web3_clientVersion').catch(() => '?');
+  gas = await GasReport.open({ rpcUrl, root, e2e: '8141', scheme, meterFrom: sponsor.address });
+
+  // ---- 0. déploiements
+  step(`0. Réseau chain id ${chainId} (${clientVersion}), sponsor ${sponsor.address}`);
+  const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
+  if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance contracts/script/Deploy.s.sol (ou DeploySponsored.s.sol)`);
+  const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
+  // HSS (scheme 4) : vérifieur ERC-7913 seul, pas de vérifieur PROOF (la route sponsorisée n'en a pas besoin)
+  const isHss = scheme === 'hss';
+  const relayKey = isHss ? 'hss_7913' : scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
+  const proofKey = scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.proofVerifier : scheme === 'mldsa65' ? 'mldsa65Proof' : 'falcon1024Proof';
+  const need8141: Record<string, string> = isHss
+    ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey] }
+    : { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV2: dep.pqAccountImplementationV2, [relayKey]: dep[relayKey], [proofKey]: dep[proofKey] };
+  for (const [k, v] of Object.entries(need8141)) {
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${scheme === 'ethshrincs' ? 'DeployShrincs' : isHss ? 'DeployHss' : 'DeploySponsored'}.s.sol`);
+    const code = (await pub.getCode({ address: v as Address })) ?? '0x';
+    if (code === '0x') throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : déploiement incomplet (relance avec --skip-simulation)`);
+    ok(`${k} ${v} : ${(code.length - 2) / 2} octets de code`);
+  }
+  const frameOps = dep.frameOpsV2 as Address;
+  const relayVerifier = dep[relayKey] as Address;
+  const proofVerifier = (isHss ? '0x0000000000000000000000000000000000000000' : dep[proofKey]) as Address;
+  const sponsorCode = (await pub.getCode({ address: sponsor.address })) ?? '0x';
+  if (sponsorCode !== '0x') throw new Error(`le sponsor ${sponsor.address} a du code (${sponsorCode.slice(0, 10)}…) : il faut une EOA sans code (code par défaut 8141)`);
+  ok(`sponsor sans code (code par défaut), solde ${eth(await pub.getBalance({ address: sponsor.address }))}`);
+
+  const artifact = resolve(root, 'contracts/out/PQAccount.sol/PQAccount.json');
+  if (!existsSync(artifact)) throw new Error(`${artifact} introuvable : lance \`forge build\` dans contracts/`);
+  const art = JSON.parse(readFileSync(artifact, 'utf8'));
+  if (!art.abi.some((x: { name?: string }) => x.name === 'verifySponsored'))
+    throw new Error(`${artifact} ne contient pas verifySponsored : relance \`forge build\``);
+  if (isHss && !art.abi.some((x: { name?: string }) => x.name === 'SCHEME_HSS'))
+    throw new Error(`${artifact} n'accepte pas le schéma 4 (HSS) : relance \`forge build\` avec le PQAccount à jour`);
+
+  // ---- clés PQ de A et B
+  const keysFile = env.KEYS_FILE ?? resolve(root, isHss ? `e2e-out/8141-hss-${env.HSS_SIGNER ?? 'soft'}-keys.json` : `e2e-out/8141-${scheme}-keys.json`);
+  type Keys = { chainId: string; frameOps: Address; A: { seed: Hex; account?: Address }; B: { seed: Hex; account?: Address } };
+  let keys: Keys | undefined;
+  if (existsSync(keysFile)) {
+    keys = JSON.parse(readFileSync(keysFile, 'utf8')) as Keys;
+    if (keys.chainId !== chainId.toString() || keys.frameOps?.toLowerCase() !== frameOps.toLowerCase()) {
+      console.log(`${keysFile} concerne une autre chaîne ou un autre PQFrameOps : nouveaux comptes`);
+      keys = undefined;
+    }
+  }
+  const seedLen = scheme === 'mldsa65' ? 32 : 48; // noble : 48 o pour Falcon-1024, 32 o pour ML-DSA-65 ; SHRINCS : 48 o
+  keys ??= { chainId: chainId.toString(), frameOps, A: { seed: bytesToHex(randomBytes(seedLen)) }, B: { seed: bytesToHex(randomBytes(seedLen)) } };
+  const save = () => {
+    mkdirSync(dirname(keysFile), { recursive: true });
+    writeFileSync(keysFile, `${JSON.stringify(keys, null, 2)}\n`);
+  };
+  save();
+  const device = scheme === 'ethshrincs' ? await shrincsDevice() : undefined; // SIGNER=speculos|ledger : A signe sur le Ledger
+  if (device) console.log(`A signe avec ${device.label}`);
+  const material = async (seed: Hex, name: 'A' | 'B') => {
+    if (scheme === 'ethshrincs') {
+      if (name === 'A' && device) return device;
+      return shrincsSoftware(seed, keysFile.replace(/\.json$/, `-${name}-state.json`));
+    }
+    let signer: PQSigner;
+    if (isHss) {
+      // HSS est à état : la clé vit dans un keystore (graine + compteur) ou dans l'appareil ; `seed` sert de nom
+      const h = await hssSigner(root, `8141-${chainId}-${frameOps.toLowerCase()}-${keys!.A.seed.slice(2, 10)}-${name}`, name === 'B' ? 'soft' : undefined);
+      console.log(`signer HSS de ${name} : ${h.where}`);
+      signer = h.signer;
+    } else signer = nobleSigner(scheme, hexToBytes(seed));
+    const verifierPk = toVerifierPk(scheme, await signer.getPublicKey());
+    return { signer, verifierPk: bytesToHex(verifierPk), pkHash: pkHash(verifierPk) as Hex };
+  };
+  const kA = await material(keys.A.seed, 'A');
+  const kB = await material(keys.B.seed, 'B');
+  if (device && keys.A.account) {
+    // the account of A must be bound to the device's key
+    const onChain = (await pub.readContract({ address: keys.A.account, abi: art.abi, functionName: 'pkHash' }).catch(() => undefined)) as Hex | undefined;
+    if (onChain && onChain.toLowerCase() !== kA.pkHash.toLowerCase()) keys.A.account = undefined;
+  }
+
+  // ---- 1. comptes
+  step(`1. Comptes PQAccount V2 ${scheme} A et B (PQFrameOps V2 ${frameOps})`);
+  for (const [name, k] of [['A', kA], ['B', kB]] as const) {
+    const slot = keys[name];
+    if (slot.account && ((await pub.getCode({ address: slot.account })) ?? '0x') !== '0x') {
+      console.log(`${name} existe déjà : ${slot.account}`);
+      continue;
+    }
+    const hash = await wallet.deployContract({
+      abi: art.abi,
+      bytecode: art.bytecode.object as Hex,
+      args: [frameOps, SCHEME_ID[scheme], k.pkHash, relayVerifier, proofVerifier],
+    });
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success' || !r.contractAddress) throw new Error(`déploiement de ${name} échoué (${hash})`);
+    slot.account = r.contractAddress;
+    save();
+    console.log(`${name} = ${slot.account} (pkHash ${k.pkHash}, tx ${hash}, gas ${r.gasUsed})`);
+    await gas.classic(`déploiement PQAccount ${name}`, hash, { role: 'déploiement' });
+  }
+  const A = keys.A.account!;
+  const B = keys.B.account!;
+  const balances = async (label: string) => {
+    const [a, b, s] = await Promise.all([A, B, sponsor.address].map((address) => pub.getBalance({ address })));
+    console.log(`${label}\n  A ${A} : ${eth(a)}\n  B ${B} : ${eth(b)}\n  sponsor ${sponsor.address} : ${eth(s)}`);
+    return { a, b, s };
+  };
+
+  // ---- 2. financement
+  step(`2. Envoi de ${eth(fund)} du sponsor vers A et vers B`);
+  for (const [name, to] of [['A', A], ['B', B]] as const) {
+    const hash = await wallet.sendTransaction({ to, value: fund });
+    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`financement de ${name} échoué (${hash})`);
+    console.log(`${name} financé : tx ${hash}`);
+    await gas.classic(`financement ${name}`, hash, { role: 'financement' });
+  }
+  const before = await balances('soldes après financement :');
+
+  // ---- 3. A -> B, tx 0x06 sponsorisée
+  step(`3. Envoi de ${eth(amount)} de A vers B en tx 0x06 sponsorisée (payer = sponsor)`);
+  const calls = [{ to: B, value: amount, data: '0x' as Hex }];
+  const relayNonce = await readRelayNonce(pub as never, A);
+  const latest = await pub.getBlock();
+  const deadline = latest.timestamp + 3600n;
+  const digest = relayedExecutionDigest({ chainId, account: A, calls, nonce: relayNonce, deadline });
+  const verifierSig = bytesToHex(toVerifierSig(scheme, await kA.signer.signHash(hexToBytes(digest))));
+  console.log(`signature PQ (${scheme}) du digest EIP-712 ${digest} : ${(verifierSig.length - 2) / 2} o, nonce de relais ${relayNonce}${scheme === 'ethshrincs' ? ` (${describeShrincsSig(verifierSig)})` : ''}`);
+  const nonce = BigInt(await rpc<Hex>(rpcUrl, 'eth_getTransactionCount', [A, 'pending']));
+  const unsigned = buildSponsoredPqFrameTx({
+    chainId,
+    sender: A,
+    nonce,
+    sponsor: sponsor.address,
+    fees: { maxPriorityFeePerGas: tip, baseFeePerGas: latest.baseFeePerGas ?? 1_000_000_000n },
+    calls,
+    relayNonce,
+    deadline,
+    verifierPk: kA.verifierPk,
+    verifierSig,
+  });
+  const { tx, sigHash } = await signSponsoredFrameTx(unsigned, sponsorKey);
+  const raw = serialize(tx);
+  const prefix = validationPrefixGas(tx);
+  console.log(`nonce protocolaire de A ${nonce}, sigHash ${sigHash}, txHash ${computeTxHash(tx)}, ${(raw.length - 2) / 2} o`);
+  console.log(describeSponsoredGas(tx));
+  console.log(`limites : ${tx.frames.map((f, i) => `frame ${i} [${f.gasLimit}, ${f.stateGasLimit}]`).join(', ')}`);
+  console.log(`max_fee ${eth(tx.fees.maxFee)} (réservé sur le sponsor)`);
+  if (prefix.execution > MAX_VERIFY_GAS) throw new Error('préfixe de validation au-dessus de MAX_VERIFY_GAS');
+  let got: Hex;
+  try {
+    got = await sendRawFrameTx(rpcUrl, raw);
+  } catch (e) {
+    const m = String((e as Error).message);
+    const reason = /SponsoredRejected|0xa1ae547f/.test(m) ? ` (raisons : ${JSON.stringify(SPONSORED_REJECT_REASON)})` : '';
+    throw new Error(`la RPC refuse la tx 0x06 : ${m}${reason}`);
+  }
+  if (got.toLowerCase() !== computeTxHash(tx).toLowerCase()) console.log(`ATTENTION : hash du nœud ${got} != computeTxHash`);
+  console.log(`acceptée par la RPC : ${got}, attente du reçu…`);
+  const r = await waitForFrameReceipt(rpcUrl, got, { timeoutMs: 300_000 });
+  const frameLabel = `8141 sponsorisée A → B`;
+  await gas.frame(frameLabel, got, {
+    role: '8141 sponsorisée',
+    tx,
+    labels: ['PROOF secp256k1 (sponsor)', 'VERIFY only_verify (A)', 'VERIFY pay (sponsor)', 'SENDER executeRelayed (A)'],
+    verification: [{ label: `signature ${scheme} de A`, verifier: relayVerifier, input: erc7913Input(kA.verifierPk, digest, verifierSig), kind: 'ERC-7913' }],
+  });
+
+  // ---- 4. reçu, payer, soldes
+  step('4. Reçu par frame, payer, soldes');
+  console.log(describeFrameReceipt(r, ['PROOF secp256k1 (sponsor)', 'VERIFY only_verify (A)', 'VERIFY pay (sponsor)', 'SENDER executeRelayed (A)']));
+  const frameStatus = (r.frameReceipts ?? []).map((f) => frameGas(f as never).status ?? -1);
+  const after = await balances('soldes finaux :');
+  console.log(`variation A ${eth(after.a - before.a)}, B ${eth(after.b - before.b)}, sponsor ${eth(after.s - before.s)}`);
+  const gasUsed = receiptGasUsed(r);
+  const price = toBigOpt(r.effectiveGasPrice);
+  if (gasUsed !== undefined && price !== undefined) console.log(`frais : ${gasUsed} gas × ${price} wei = ${eth(gasUsed * price)}`);
+  if ((r.frameReceipts ?? []).length !== 4) throw new Error(`reçu avec ${(r.frameReceipts ?? []).length} frames, 4 attendues`);
+  if (frameStatus.some((s) => s !== 1)) throw new Error(`frames en échec : statuts ${frameStatus.join(', ')}`);
+  ok('les 4 frames ont réussi');
+  if (!r.payer || r.payer.toLowerCase() !== sponsor.address.toLowerCase()) throw new Error(`payer ${r.payer} != sponsor ${sponsor.address}`);
+  ok(`payer = sponsor ${r.payer}`);
+  if (after.b - before.b !== amount) throw new Error(`B n'a pas reçu exactement ${eth(amount)}`);
+  ok(`B a reçu exactement ${eth(amount)}`);
+  if (before.a - after.a !== amount) throw new Error(`A a perdu ${eth(before.a - after.a)}, attendu ${eth(amount)} (A ne doit pas payer de gas)`);
+  ok(`A n'a perdu que ${eth(amount)} : le gas a été payé par le sponsor`);
+  const n2 = await readRelayNonce(pub as never, A);
+  if (n2 !== relayNonce + 1n) throw new Error(`nonce de relais ${n2}, attendu ${relayNonce + 1n}`);
+  ok(`nonce de relais de A : ${relayNonce} -> ${n2}`);
+
+  // ---- 5. même opération en route relayed (type 2 executeRelayed), pour mesurer le surcoût 8141
+  if (env.GAS_COMPARE !== '0') {
+    step(`5. Comparaison : ${eth(amount)} de B vers A en route relayed (type 2 executeRelayed, le sponsor relaie)`);
+    // B -> A : même vérifieur, même forme d'appel, et le nonce de relais de B est dans le même état que celui de A
+    // avant l'étape 3 (B n'a jamais servi de compte émetteur), donc même state gas.
+    const callsB = [{ to: A, value: amount, data: '0x' as Hex }];
+    const nB = await readRelayNonce(pub as never, B);
+    const dl = (await pub.getBlock()).timestamp + 3600n;
+    const digestB = relayedExecutionDigest({ chainId, account: B, calls: callsB, nonce: nB, deadline: dl });
+    const sigB = bytesToHex(toVerifierSig(scheme, await kB.signer.signHash(hexToBytes(digestB))));
+    const hash = await sendRelayed(wallet as never, { account: B, calls: callsB, nonce: nB, deadline: dl, verifierPk: kB.verifierPk, verifierSig: sigB });
+    const rr = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (rr.status !== 'success') throw new Error(`relayed B -> A échoué (${hash})`);
+    ok(`relayed B → A : tx ${hash}, gas ${rr.gasUsed} (nonce de relais de B ${nB}${nB === relayNonce ? ', comme A à l’étape 3' : `, A était à ${relayNonce}`})`);
+    await gas.classic('relayed B → A (type 2)', hash, {
+      role: 'relayed',
+      call: { to: B, data: encodeExecuteRelayed(callsB, nB, dl, kB.verifierPk, sigB) },
+      verification: [{ label: `signature ${scheme} de B`, verifier: relayVerifier, input: erc7913Input(kB.verifierPk, digestB, sigB), kind: 'ERC-7913' }],
+    });
+    gas.compare(
+      'surcoût de la route 8141 sponsorisée',
+      frameLabel,
+      'relayed B → A (type 2)',
+      nB === relayNonce ? 'nonces de relais dans le même état (même state gas attendu)' : `nonces de relais différents (A ${relayNonce}, B ${nB}) : comparer aussi la ligne state`,
+    );
+  }
+  gas.finish();
+  await device?.close();
+  console.log('\nOK');
+}
+
+main().catch((e) => {
+  if (gas && gas.entries.length) {
+    console.error('\n(mesure de gas partielle, jusqu’à l’échec)');
+    gas.finish();
+  }
+  console.error(`\nÉCHEC : ${(e as Error).message}`);
+  process.exit(1);
+});

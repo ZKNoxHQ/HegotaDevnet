@@ -40,4 +40,27 @@ describe.skipIf(backend.mock)(`vrais packages (${backend.mockReason ?? "chargés
       expect(backend.frametx.validationPrefixGas?.(signed).execution).toBeGreaterThan(100_000n);
     }, 60_000);
   }
+
+  it("8141 sponsored: real frametx builds and sponsor-signs, prefix 50,000 <= MAX_VERIFY_GAS", async () => {
+    const scheme: Scheme = "falcon1024";
+    const info = await describeSigner(backend, backend.sdk.nobleSigner(scheme, new Uint8Array(SIZES[scheme].seed).fill(9)));
+    const build = backend.frametx.buildSponsoredPqFrameTx!;
+    const tx = build({
+      chainId: 1n,
+      sender: "0x00000000000000000000000000000000000000e5",
+      nonce: 1n,
+      sponsor: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      fees: { maxFeePerGas: 2n * 10n ** 9n, maxPriorityFeePerGas: 10n ** 9n, baseFeePerGas: 10n ** 9n },
+      calls: [{ to: "0x00000000000000000000000000000000000000c3", value: 1n, data: "0x" }],
+      relayNonce: 0n,
+      deadline: 1n << 40n,
+      verifierPk: info.verifierPk,
+      verifierSig: new Uint8Array(SIZES[scheme].verifierSig),
+    });
+    expect(backend.frametx.validationPrefixGas?.(tx).execution).toBe(50_000n);
+    // anvil #1 key (public test key): its address is the sponsor above
+    const { tx: signed, sigHash } = await backend.frametx.signSponsoredFrameTx!(tx, "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+    expect(toHexAny(backend.frametx.computeSigHash(signed))).toBe(sigHash);
+    expect(toHexAny(backend.frametx.serialize(signed)).startsWith("0x06")).toBe(true);
+  }, 60_000);
 });

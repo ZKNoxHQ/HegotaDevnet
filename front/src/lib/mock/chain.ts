@@ -52,6 +52,25 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
       if (!raw.startsWith("0x06")) throw new Error("mock: only type 0x06 is accepted by eth_sendRawTransaction");
       const hash = keccak256(raw);
       const len = (raw.length - 2) / 2;
+      if (raw.slice(4, 10) === "5b0b50") {
+        // sponsored tx (mock/frametx.ts): 0x06 ‖ 5b0b50 ‖ sponsor ‖ account ‖ …
+        const sponsor = `0x${raw.slice(10, 50)}` as Address;
+        const account = `0x${raw.slice(50, 90)}`.toLowerCase();
+        relayNonces.set(account, (relayNonces.get(account) ?? 0n) + 1n);
+        bump(account as Address);
+        const g = [4_000n, 9_000n, 3_000n, len > 30_000 ? 1_100_000n : 760_000n];
+        const frames = g.map((x) => ({ status: "0x1" as Hex, gasUsed: hex(x), executionGasUsed: hex(x), stateGasUsed: "0x0" as Hex, logs: [] }));
+        receipts.set(hash, {
+          transactionHash: hash,
+          blockNumber: hex(++block),
+          status: "0x1",
+          gasUsed: hex(g.reduce((s, x) => s + x, 0n) + BigInt(len) * 16n),
+          effectiveGasPrice: hex(1_500_000_000n),
+          payer: sponsor,
+          frameReceipts: frames,
+        });
+        return hash;
+      }
       // Gas fictif mais ordre de grandeur plausible : vérification PQ très au-dessus de 100k.
       const proofGas = len > 30_000 ? 6_500_000n : 1_800_000n;
       const frames = [

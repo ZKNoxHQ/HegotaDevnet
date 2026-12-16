@@ -12,6 +12,13 @@ object "PQFrameOps" {
     }
     object "runtime" {
         code {
+            // SponsoredRejected(uint256 reason, uint256 frameIndex)
+            function rejected(reason, index) {
+                mstore(0, shl(224, 0xa1ae547f))
+                mstore(4, reason)
+                mstore(36, index)
+                revert(0, 68)
+            }
             let sel := shr(224, calldataload(0))
             switch sel
             case 0x39780073 {
@@ -32,6 +39,27 @@ object "PQFrameOps" {
                 if lt(calldatasize(), 36) { revert(0, 0) }
                 setselfdelegate(and(calldataload(4), 0xffffffffffffffffffffffffffffffffffffffff))
                 invalid() // not reached: SETSELFDELEGATE ends the frame
+            }
+            case 0xa1b730e4 {
+                // approveSponsoredExecution(bytes4 selector): APPROVE(EXECUTION) only, and only if every SENDER
+                // frame of the transaction targets this account (ADDRESS) and its data starts with `selector`
+                if lt(calldatasize(), 36) { revert(0, 0) }
+                let want := shr(224, calldataload(4))
+                let cur := txparam(0x0a)
+                if iszero(eq(frameparam(cur, 0x06), 2)) { rejected(1, cur) } // allowed scope must be EXECUTION
+                let me := address()
+                let n := txparam(0x09)
+                let found := 0
+                for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                    if eq(frameparam(i, 0x02), 2) { // SENDER frame
+                        if iszero(eq(frameparam(i, 0x00), me)) { rejected(2, i) } // resolved target
+                        if iszero(eq(shr(224, framedataload(0, i)), want)) { rejected(3, i) } // selector
+                        found := 1
+                    }
+                }
+                if iszero(found) { rejected(4, n) }
+                approve(0, 0, 2)
+                invalid() // not reached: APPROVE ends the frame
             }
             default { revert(0, 0) }
         }
