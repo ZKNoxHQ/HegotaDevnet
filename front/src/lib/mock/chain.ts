@@ -1,0 +1,124 @@
+/**
+ * Chaîne simulée en mémoire : nonces, code (délégations 7702, clones), reçus avec frameReceipts.
+ * Ne vérifie aucune signature.
+ */
+import { getContractAddress, keccak256, toFunctionSelector, type Address, type Hex } from "viem";
+import { evmAddressSync, type Chain, type RawReceipt } from "../chain";
+
+export const MOCK_CHAIN_ID = 7_011_893_082; // valeur arbitraire pour le mock
+
+const RELAY_SELECTOR = toFunctionSelector(
+  "function executeRelayed((address,uint256,bytes)[],uint256,uint256,bytes,bytes)",
+);
+
+const INIT_SELECTOR = toFunctionSelector("function initialize(uint8,bytes32,address,address)");
+const DISABLE_SELECTOR = toFunctionSelector("function disableEcdsa()");
+export const MOCK_FRAME_OPS: Address = "0x00000000000000000000000000000000000f0a05";
+
+const hex = (n: bigint | number) => `0x${n.toString(16)}` as Hex;
+
+export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
+  const nonces = new Map<string, bigint>();
+  const code = new Map<string, Hex>();
+  const receipts = new Map<Hex, RawReceipt>();
+  const relayNonces = new Map<string, bigint>();
+  /** scheme / pkHash connus après un initialize ou un déploiement (décodés du calldata). */
+  const accounts = new Map<string, { scheme: number; pkHash: Hex }>();
+  let block = 1000n;
+
+  const bump = (a: Address) => {
+    const k = a.toLowerCase();
+    const n = nonces.get(k) ?? 0n;
+    nonces.set(k, n + 1n);
+    return n;
+  };
+
+  return {
+    mock: true,
+    receipts,
+    getChainId: async () => MOCK_CHAIN_ID,
+    getNonce: async (a) => nonces.get(a.toLowerCase()) ?? 0n,
+    getFees: async () => ({ maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n, baseFeePerGas: 500_000_000n }),
+    getBalance: async () => 10n ** 18n,
+    getCode: async (a) => code.get(a.toLowerCase()) ?? "0x",
+    readRelayNonce: async (a) => relayNonces.get(a.toLowerCase()) ?? 0n,
+    readFrameOps: async () => MOCK_FRAME_OPS,
+    async readAccountState(a) {
+      const k = a.toLowerCase();
+      const st = accounts.get(k);
+      return { code: code.get(k) ?? "0x", scheme: st?.scheme ?? null, pkHash: st?.pkHash ?? null, relayNonce: relayNonces.get(k) ?? 0n, balance: 10n ** 18n };
+    },
+    async sendRawTransaction(raw) {
+      if (!raw.startsWith("0x06")) throw new Error("mock : seul le type 0x06 est accepté par eth_sendRawTransaction");
+      const hash = keccak256(raw);
+      const len = (raw.length - 2) / 2;
+      // Gas fictif mais ordre de grandeur plausible : vérification PQ très au-dessus de 100k.
+      const proofGas = len > 30_000 ? 6_500_000n : 1_800_000n;
+      const frames = [
+        { status: "0x1" as Hex, gasUsed: hex(proofGas), executionGasUsed: hex(proofGas), stateGasUsed: "0x0" as Hex, logs: [] },
+        { status: "0x1" as Hex, gasUsed: hex(9_000n), executionGasUsed: hex(9_000n), stateGasUsed: "0x0" as Hex, logs: [] },
+        { status: "0x1" as Hex, gasUsed: hex(31_000n), executionGasUsed: hex(31_000n), stateGasUsed: "0x0" as Hex, logs: [] },
+      ];
+      const total = frames.reduce((s, f) => s + BigInt(f.gasUsed), 0n) + BigInt(len) * 16n;
+      receipts.set(hash, {
+        transactionHash: hash,
+        blockNumber: hex(++block),
+        status: "0x1",
+        gasUsed: hex(total),
+        effectiveGasPrice: hex(1_500_000_000n),
+        payer: undefined,
+        frameReceipts: frames,
+      });
+      return hash;
+    },
+    async waitForReceipt(hash) {
+      await new Promise((r) => setTimeout(r, 200));
+      const r = receipts.get(hash);
+      if (!r) throw new Error(`mock : reçu inconnu ${hash}`);
+      return r;
+    },
+    evmAddress: async (s) => evmAddressSync(s),
+    async sendEvmTx(signer, req) {
+      const from = evmAddressSync(signer);
+      if (req.delegateTo && signer.kind === "injected") {
+        throw new Error("mock : comme en vrai, un wallet injecté ne sait pas signer d'autorisation 7702");
+      }
+      const nonce = bump(from);
+      if (req.delegateTo) code.set(from.toLowerCase(), `0xef0100${req.delegateTo.slice(2).toLowerCase()}` as Hex);
+      let contractAddress: Address | null = null;
+      if (!req.to) {
+        contractAddress = getContractAddress({ from, nonce });
+        // Constructeur PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier) : 5 mots en fin de data.
+        const args = req.data.slice(-5 * 64);
+        accounts.set(contractAddress.toLowerCase(), { scheme: Number(BigInt(`0x${args.slice(64, 128)}`)), pkHash: `0x${args.slice(128, 192)}` });
+        code.set(contractAddress.toLowerCase(), "0x608060405200");
+      }
+      if (req.to && req.data.slice(0, 10) === INIT_SELECTOR) {
+        accounts.set(req.to.toLowerCase(), { scheme: Number(BigInt(`0x${req.data.slice(10, 74)}`)), pkHash: `0x${req.data.slice(74, 138)}` });
+      }
+      if (req.to && req.data.slice(0, 10) === DISABLE_SELECTOR) {
+        const k = req.to.toLowerCase();
+        const cur = code.get(k);
+        if (!cur?.startsWith("0xef0100")) throw new Error("mock : disableEcdsa sur un compte non délégué");
+        code.set(k, `0xef0101${cur.slice(8)}` as Hex);
+      }
+      // executeRelayed : incrémente le nonce relayer du compte cible
+      if (req.to && req.data.slice(0, 10) === RELAY_SELECTOR) {
+        const k = req.to.toLowerCase();
+        relayNonces.set(k, (relayNonces.get(k) ?? 0n) + 1n);
+      }
+      const hash = keccak256(`0x${from.slice(2)}${nonce.toString(16).padStart(16, "0")}${req.data.slice(2, 66)}` as Hex);
+      receipts.set(hash, {
+        transactionHash: hash,
+        blockNumber: hex(++block),
+        status: "0x1",
+        gasUsed: hex(req.delegateTo ? 95_000n : contractAddress ? 180_000n : 450_000n),
+        effectiveGasPrice: hex(1_500_000_000n),
+        contractAddress,
+        type: req.delegateTo ? "0x4" : "0x2",
+      });
+      return hash;
+    },
+  };
+}
+

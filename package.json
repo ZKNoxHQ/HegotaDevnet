@@ -1,0 +1,6 @@
+{
+  "name": "pq-hegota",
+  "private": true,
+  "type": "module",
+  "workspaces": ["sdk", "frametx", "front"]
+}

@@ -1,0 +1,84 @@
+/**
+ * Configuration réseau et adresses déployées. Valeurs par défaut ci-dessous ; l'UI les modifie et les
+ * persiste dans localStorage (clé STORAGE_KEY). Le chain id n'est pas configuré : il est lu par eth_chainId.
+ */
+import { isAddress, type Address } from "viem";
+import type { Scheme } from "./lib/types";
+
+export const STORAGE_KEY = "pqh.config.v1";
+
+export interface SchemeAddresses {
+  /** Vérifieur ERC-7913 (route relayer, isValidSignature). Vide : celui de deployments/<chainid>.json. */
+  relayVerifier: Address | "";
+  /** Vérifieur de frame PROOF 8141 (ZKNOX_dilithium65_proof / ZKNOX_falcon1024_proof). Vide : celui de deployments/<chainid>.json. */
+  proofVerifier: Address | "";
+}
+
+export interface AppConfig {
+  rpcUrl: string;
+  explorerUrl: string;
+  /** Implémentation PQAccount (compte 8141 et délégué 7702). */
+  pqAccountImpl: Address | "";
+  verifiers: Record<Scheme, SchemeAddresses>;
+  /**
+   * Valeur uint8 `scheme` passée à initialize() / au constructeur. Non fixée par la spec ;
+   * PQAccount.sol (SCHEME_MLDSA65 = 1, SCHEME_FALCON1024 = 2) et @pqh/frametx (SCHEME_ID) utilisent 1 et 2.
+   */
+  schemeIds: Record<Scheme, number>;
+}
+
+export const DEFAULT_CONFIG: AppConfig = {
+  rpcUrl: "https://rpc.hegota-devnet-0.ethpandaops.io",
+  explorerUrl: "https://dora.hegota-devnet-0.ethpandaops.io",
+  pqAccountImpl: "",
+  verifiers: {
+    mldsa65: { relayVerifier: "", proofVerifier: "" },
+    falcon1024: { relayVerifier: "", proofVerifier: "" },
+  },
+  schemeIds: { mldsa65: 1, falcon1024: 2 },
+};
+
+/** VITE_MOCK=1 : SDK, frame tx et chaîne simulés. */
+export const ENV_MOCK = import.meta.env.VITE_MOCK === "1" || import.meta.env.VITE_MOCK === "true";
+
+function addr(v: unknown): Address | "" {
+  return typeof v === "string" && isAddress(v) ? v : "";
+}
+
+/** Fusionne une valeur stockée (éventuellement partielle ou ancienne) avec les défauts. */
+export function normalizeConfig(raw: unknown): AppConfig {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Partial<AppConfig>;
+  const v = (r.verifiers ?? {}) as Partial<Record<Scheme, Partial<SchemeAddresses>>>;
+  const ids = (r.schemeIds ?? {}) as Partial<Record<Scheme, number>>;
+  const num = (x: unknown, d: number) => (Number.isInteger(x) && (x as number) >= 0 && (x as number) < 256 ? (x as number) : d);
+  return {
+    rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
+    explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
+    pqAccountImpl: addr(r.pqAccountImpl),
+    verifiers: {
+      mldsa65: { relayVerifier: addr(v.mldsa65?.relayVerifier), proofVerifier: addr(v.mldsa65?.proofVerifier) },
+      falcon1024: { relayVerifier: addr(v.falcon1024?.relayVerifier), proofVerifier: addr(v.falcon1024?.proofVerifier) },
+    },
+    schemeIds: { mldsa65: num(ids.mldsa65, 1), falcon1024: num(ids.falcon1024, 2) },
+  };
+}
+
+export function loadConfig(storage: Storage | undefined = globalThis.localStorage): AppConfig {
+  try {
+    const s = storage?.getItem(STORAGE_KEY);
+    return normalizeConfig(s ? JSON.parse(s) : {});
+  } catch {
+    return normalizeConfig({});
+  }
+}
+
+export function saveConfig(cfg: AppConfig, storage: Storage | undefined = globalThis.localStorage): void {
+  storage?.setItem(STORAGE_KEY, JSON.stringify(cfg));
+}
+
+export function explorerTx(cfg: AppConfig, hash: string): string {
+  return `${cfg.explorerUrl.replace(/\/$/, "")}/tx/${hash}`;
+}
+export function explorerAddress(cfg: AppConfig, address: string): string {
+  return `${cfg.explorerUrl.replace(/\/$/, "")}/address/${address}`;
+}

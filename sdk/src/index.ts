@@ -1,0 +1,55 @@
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { bytesToHex } from "./bytes.js";
+import { falconVerifierPk, falconVerifierSig } from "./falcon1024.js";
+import { mldsa65VerifierPk, mldsa65VerifierSig } from "./mldsa65.js";
+import type { Scheme } from "./types.js";
+
+export type { LedgerTransport, PQSigner, Scheme } from "./types.js";
+export { nobleSigner, NOBLE_SEED_BYTES, type NobleSignerOptions } from "./noble.js";
+export { ledgerEcmlSigner, packDerivationPath, ECML_DEFAULT_PATH, ECML_INS, type EcmlSignerOptions } from "./ledger/ecml.js";
+export { ledgerFalconSigner, FALCON_INS, FALCON_SIGN_P1, type FalconSignerOptions } from "./ledger/falcon.js";
+export { LedgerStatusError } from "./ledger/apdu.js";
+export { bytesToHex, hexToBytes, concatBytes } from "./bytes.js";
+export { MLDSA65, mldsa65VerifierPk } from "./mldsa65.js";
+export {
+  FALCON1024,
+  falconDecodeNistPk,
+  falconEncodeNistPk,
+  falconDecodeLedgerPk,
+  falconRawPkToH,
+  falconSubringKey,
+  falconPackKey,
+  falconCompact,
+  falconDecodeSig,
+  falconEncodeSig,
+} from "./falcon1024.js";
+
+export const VERIFIER_PK_BYTES: Record<Scheme, number> = { mldsa65: 38112, falcon1024: 2048 };
+export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falcon1024: 2088 };
+
+/**
+ * Raw signer public key -> `pk` of the on-chain verifier (SPEC §1).
+ * ML-DSA-65: 1952 B -> 38,112 B (publicKeyToBlob65). Falcon-1024: NIST 1793 B or Ledger 2048 B (uint16 LE)
+ * -> ntth subring form packed in 64 words (2048 B).
+ */
+export function toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array {
+  if (scheme === "mldsa65") return mldsa65VerifierPk(rawPk);
+  if (scheme === "falcon1024") return falconVerifierPk(rawPk);
+  throw new Error(`unknown scheme ${scheme as string}`);
+}
+
+/**
+ * Raw signature -> `sig` of the on-chain verifier (SPEC §1).
+ * ML-DSA-65: 3309 B unchanged. Falcon-1024: Round 3 signature 0x3A || salt || comp(s2) (unpadded or
+ * padded 1280 B) -> salt(40) || s2 mod q compacted in 64 words (2088 B).
+ */
+export function toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array {
+  if (scheme === "mldsa65") return mldsa65VerifierSig(rawSig);
+  if (scheme === "falcon1024") return falconVerifierSig(rawSig);
+  throw new Error(`unknown scheme ${scheme as string}`);
+}
+
+/** keccak256(verifierPk). */
+export function pkHash(verifierPk: Uint8Array): `0x${string}` {
+  return bytesToHex(keccak_256(verifierPk));
+}

@@ -1,0 +1,37 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, loadConfig, normalizeConfig, saveConfig, STORAGE_KEY } from "../config";
+
+class MemStorage {
+  m = new Map<string, string>();
+  getItem(k: string) { return this.m.get(k) ?? null; }
+  setItem(k: string, v: string) { this.m.set(k, v); }
+  removeItem(k: string) { this.m.delete(k); }
+}
+
+describe("config", () => {
+  it("valeurs par défaut : RPC et explorateur du devnet, schemes 1/2", () => {
+    const c = normalizeConfig(undefined);
+    expect(c.rpcUrl).toBe("https://rpc.hegota-devnet-0.ethpandaops.io");
+    expect(c.explorerUrl).toBe("https://dora.hegota-devnet-0.ethpandaops.io");
+    expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2 });
+  });
+
+  it("rejette les adresses invalides et garde les valides", () => {
+    const c = normalizeConfig({
+      pqAccountImpl: "0x1234",
+      verifiers: { mldsa65: { relayVerifier: "0x00000000000000000000000000000000000000a1" } },
+    });
+    expect(c.pqAccountImpl).toBe("");
+    expect(c.verifiers.mldsa65.relayVerifier).toBe("0x00000000000000000000000000000000000000a1");
+    expect(c.verifiers.falcon1024).toEqual({ relayVerifier: "", proofVerifier: "" });
+  });
+
+  it("aller-retour localStorage, JSON corrompu → défauts", () => {
+    const s = new MemStorage() as unknown as Storage;
+    const c = { ...DEFAULT_CONFIG, pqAccountImpl: "0x00000000000000000000000000000000000000b2" as const };
+    saveConfig(c, s);
+    expect(loadConfig(s)).toEqual(c);
+    s.setItem(STORAGE_KEY, "{pas du json");
+    expect(loadConfig(s)).toEqual(DEFAULT_CONFIG);
+  });
+});

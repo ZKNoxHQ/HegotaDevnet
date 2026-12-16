@@ -1,0 +1,26 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+test = "test"
+script = "script"
+optimizer = true
+# as in ETHDILITHIUM / ETHFALCON: runs high enough that solc keeps the 32-byte SWAR
+# constants as PUSH32 (ETHDILITHIUM ADR-004), and the IR pipeline (packed kernels ~12-20% cheaper)
+optimizer_runs = 1000000
+via_ir = true
+solc_version = "0.8.30"
+# ETHDILITHIUM pins osaka, ETHFALCON cancun; the vendored sources emit no opcode newer than
+# cancun (no CLZ), so osaka yields the same code for both and matches hegota-devnet-0.
+evm_version = "osaka"
+ffi = true
+fs_permissions = [{ access = "read", path = "./test/vectors" }, { access = "read", path = "../sdk/vectors" }, { access = "read-write", path = "./deployments" }]
+gas_limit = 9223372036854775807
+memory_limit = 2147483648
+remappings = [
+  "forge-std/=lib/forge-std/src/",
+  "InterfaceVerifier/=lib/InterfaceVerifier/src/",
+]
+
+[lint]
+lint_on_build = false

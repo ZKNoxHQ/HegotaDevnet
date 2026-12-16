@@ -1,0 +1,114 @@
+# @pqh/sdk
+
+Signers post-quantiques (noble, Ledger ecml-signer, Ledger ZKNOX-HW-FALCON) et encodeurs vers les
+vérifieurs on-chain ZKNOX, pour ML-DSA-65 et Falcon-1024. Formats : `docs/SPEC.md` §1, API : §3.
+TypeScript ESM, aucune dépendance Node dans `src/` (utilisable dans le navigateur avec WebHID).
+
+```ts
+import { nobleSigner, ledgerEcmlSigner, ledgerFalconSigner, toVerifierPk, toVerifierSig, pkHash } from "@pqh/sdk";
+
+const signer = nobleSigner("falcon1024");          // ou ledgerFalconSigner(await TransportWebHID.create())
+const verifierPk = toVerifierPk(signer.scheme, await signer.getPublicKey());
+const key = pkHash(verifierPk);                     // keccak256(verifierPk)
+const verifierSig = toVerifierSig(signer.scheme, await signer.signHash(hash32));
+```
+
+## API
+
+| | |
+|---|---|
+| `nobleSigner(scheme, seed?, opts?)` | `@noble/post-quantum` 0.8.0. `seed` : 32 o (ML-DSA-65, ξ FIPS 204) ou 48 o (Falcon-1024, seed keygen noble), aléatoire sinon. `opts.deterministic` (extension, défaut `false`) : ML-DSA rnd = 0³², Falcon « Deterministic Falcon » de noble ; sert aux vecteurs. |
+| `ledgerEcmlSigner(transport, { path?, verify? })` | ecml-signer, ML-DSA-65 (P2 = 0x01). |
+| `ledgerFalconSigner(transport, { verify?, maxAttempts? })` | ZKNOX-HW-FALCON, Falcon-1024 (P2 = 10). |
+| `toVerifierPk(scheme, rawPk)` / `toVerifierSig(scheme, rawSig)` / `pkHash(verifierPk)` | §1. |
+
+Exportés aussi : `LedgerStatusError` (`statusCode`), `packDerivationPath`, les codecs Falcon
+(`falconDecodeNistPk`, `falconEncodeNistPk`, `falconDecodeLedgerPk`, `falconDecodeSig`, `falconEncodeSig`,
+`falconSubringKey`, `falconPackKey`, `falconCompact`), `mldsa65VerifierPk`, `hexToBytes`/`bytesToHex`,
+`VERIFIER_PK_BYTES`, `VERIFIER_SIG_BYTES`.
+
+`transport` : tout objet ayant le `send(cla, ins, p1, p2, data, statusList)` de `@ledgerhq/hw-transport`
+(WebHID, node-hid, Speculos). Le SDK ne dépend pas de `@ledgerhq/*` à l'exécution ; il passe `data`
+en `Buffer` si `globalThis.Buffer` existe (hw-transport fait `Buffer.concat`), en `Uint8Array` sinon.
+Les séquences d'APDU d'un même signer sont sérialisées. Par défaut (`verify: true`) chaque signature
+rendue par un Ledger est vérifiée avec noble avant d'être retournée.
+
+## Formats (conformes aux vérifieurs, vérifiés octet par octet)
+
+| | ML-DSA-65 | Falcon-1024 |
+|---|---|---|
+| `getPublicKey()` | 1952 o FIPS 204 | noble : 1793 o NIST (0x0A ‖ h en 14 bits BE) ; Ledger : 2048 o, h en uint16 **little-endian** (ordre hôte du Nano S+ ARM ; confirmé par `js/falcon1024-verify.js` `readUInt16LE` et par le SHA-256 de la clé du README de l'app) |
+| `signHash(hash32)` | 3309 o, FIPS 204 pur, contexte vide (M' = 0x00‖0x00‖hash) | **signature Round 3 détachée compressée** `0x3A ‖ salt(40) ‖ comp(s2)` pour les deux signers (voir écarts) |
+| `toVerifierPk` | 38 112 o, port de `publicKeyToBlob65` | `pack_key(subring_key(h))`, 64 mots BE = 2048 o ; accepte 1793 o ou 2048 o |
+| `toVerifierSig` | 3309 o inchangés | `salt ‖ compact(s2 mod q)` = 2088 o ; accepte la forme compressée non paddée et la forme paddée 1280 o (`falcon1024padded`) ; rejette tout encodage non canonique |
+
+Appel des vérifieurs : `ZKNOX_dilithium65.verify(verifierPk, hash, verifierSig)` → `0x024ad318` ;
+`ZKNOX_falcon1024.verify(abi.encodePacked(hash), sig[0:40], uint256[64](sig[40:]), uint256[64](verifierPk))` → `true`.
+
+## Ledger
+
+**ecml-signer** (`APP_SPECIFICATION.md`, `js/lib/mldsa.js`)
+- `getPublicKey` : `KEYGEN_DILITHIUM` (0x11, P2 = 0x01, data = chemin BIP32) puis `GET_PK_CHUNK` (0x13, P1 = index,
+  P2 = longueur : 7×255 + 167). Pas d'approbation sur l'appareil.
+- `signHash` : `HYBRID_SIGN_HASH` (0x16, data = chemin ‖ hash) — une approbation à l'écran, **le « Blind signing » doit
+  être activé dans les réglages de l'app** (sinon SW 0xB00A) — puis `GET_PK_CHUNK` et `GET_SIG_CHUNK` (0x12, 12×255 + 249).
+  La moitié ECDSA de la réponse 0x16 est ignorée. Le signer vérifie que la clé de signature est celle de `getPublicKey`.
+- Chemin par défaut `m/44'/60'/0'/0/0`. L'app force tous les indices durcis pour ML-DSA (SLIP-10 ed25519), donc c'est
+  la même clé que `m/44'/60'/0'/0'/0'`. Attention : le défaut des scripts JS de l'app est `m/44'/1'/0'/0'/0'` (autre clé).
+
+**ZKNOX-HW-FALCON** (README « APDU specification », `src/handler/handler_falcon_lowram.c`)
+- `getPublicKey` : `KEYGEN` (0x50, idempotent : ms si la clé est déjà en NVM) puis `GET_PK` (0x51, P1 = index,
+  9 chunks : 8×255 + 8). Le signer vérifie que la réponse de KEYGEN est le premier chunk.
+- `signHash` : KEYGEN si la clé n'a pas encore été lue (la clé doit exister en NVM, sinon SW 0x6A80), puis `SIGN` (0x53)
+  INIT, FEED_MSG (hash 32 o), GEN_SEED, SIGN_ALL, GET_NONCE (salt 40 o), `GET_SIG` (0x54, s2 int16 LE, 9 chunks).
+  L'hôte encode s2 au format compressé Round 3 ; si s2 ne tient pas (improbable), nouvelle signature (`maxAttempts`).
+- Chemin fixé par l'app : `m/44'/9004'/0'/0'/0'`, non paramétrable.
+- **Sécurité** : le handler Falcon ne demande aucune confirmation à l'utilisateur ; tout hôte ayant accès à l'app
+  peut faire signer n'importe quel hash.
+
+## Écarts / choix par rapport à SPEC.md
+
+1. **Signature brute Falcon** : la spec ne fixe pas la « signature brute du signer » Falcon. Les deux signers rendent la
+   signature Round 3 standard `0x3A ‖ salt ‖ comp(s2)` (celle de noble), le Ledger étant ré-encodé côté hôte. Ainsi
+   `toVerifierSig` n'a qu'une entrée, vérifiable par `falcon1024.verify` de noble. La forme native du Ledger
+   (salt + s2 int16 LE, 2088 o) n'est volontairement pas acceptée : même longueur que `verifierSig`, donc ambiguë.
+2. **Clé Falcon de 2048 o** : `toVerifierPk("falcon1024", x)` interprète 2048 o comme la clé brute Ledger (uint16 LE),
+   jamais comme un `verifierPk` déjà encodé (même longueur). Ne pas repasser un `verifierPk` dans `toVerifierPk`.
+3. `nobleSigner` a un troisième paramètre optionnel (`{ deterministic }`) et les signers Ledger des options
+   (`verify`, `maxAttempts`) ; compatibles avec la signature de la spec.
+4. Le selector de succès `0x024ad318` de §2 est confirmé : `ZKNOX_dilithium65.verify` le renvoie sur les vecteurs croisés.
+
+## Tests
+
+```
+npm test -w sdk                                   # 21 tests, sans matériel
+SPECULOS_APDU_PORT=9999 npm test -w sdk           # + test live ecml-signer sous Speculos
+FALCON_SIM_DIR=/chemin/apdu_server npm test -w sdk  # + test live des handlers Falcon compilés sur l'hôte
+```
+
+- `test/noble.test.ts` : aller-retour sign/verify noble des deux schémas, reproductibilité, rejets.
+- `test/encoders.test.ts` :
+  - ML-DSA-65 : `toVerifierPk` = blob de `publicKeyToBlob65` pour les 3 vecteurs `ecml_device_vectors.json` et les
+    26 clés distinctes de `mldsa65_vectors.json` / `mldsa65_kat0.json` (ETHDILITHIUM `perf/dot-kernels` 3c8a728).
+  - Falcon-1024 : les 100 KAT NIST de `test/falcon1024_vectors.json` (ETHFALCON `exp/pq-verifier-gas` 78e591f) :
+    clé → `ntth`, signature → `salt ‖ s2` ; sortie du Python de référence (`pythonref` : `subring_key`, `pack_key`,
+    `decode_pk`, `decompress`, `compact`, `norm`) sur les vecteurs noble et Ledger, normes ≤ 70 265 242.
+  - cohérence et reproductibilité de `vectors/cross_vectors.json`.
+- `test/ledger.test.ts` : un vrai `Transport` de `@ledgerhq/hw-transport` rejoue des traces APDU enregistrées
+  (APDU comparés octet par octet) : `ecml_speculos_trace.json` (ELF release ecml-signer v2.4.0 nanos2 sous Speculos,
+  seed par défaut : même clé que les vecteurs device d'ETHDILITHIUM) et `falcon_sim_trace.json` (handlers
+  ZKNOX-HW-FALCON non modifiés compilés sur l'hôte avec le shim BOLOS de l'app, mnémonique yellow×12 : SHA-256 de h
+  = valeur du README de l'app). Signature altérée et status words (0xB00A, 0x6A80) testés.
+
+Régénération : `scripts/record-speculos-ecml.ts` (Speculos lancé, blind signing activé, approbation automatique
+par l'API boutons), `tools/falcon-sim/build.sh <clone ZKNOX-HW-FALCON> <dir>` puis
+`scripts/record-falcon-sim.ts`, `python3 -I tools/pyref/falcon_pyref.py <ETHFALCON/pythonref> vectors/cross_vectors.json test/fixtures/falcon_pyref.json`, `npm run vectors -w sdk`.
+
+`tools/forge-check/Cross.t.sol` : test Foundry (hors du dépôt `contracts`) qui a fait passer tous les vecteurs croisés
+dans `ZKNOX_dilithium65` et `ZKNOX_falcon1024` d'origine (et rejeter un hash modifié).
+
+## Vecteurs croisés
+
+`vectors/cross_vectors.json` : par schéma, 2 clés noble (seeds déterministes, signatures déterministes) et 1 clé
+Ledger (trace Speculos / simulation hôte), chacune avec `rawPk`, `verifierPk`, `pkHash` et des signatures
+`{ hash, rawSig, verifierSig }`. À rejouer en Solidity.

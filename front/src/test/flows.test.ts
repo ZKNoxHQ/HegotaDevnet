@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG, type AppConfig } from "../config";
+import { delegate7702, deployAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed } from "../lib/flows";
+import { createMockChain, MOCK_CHAIN_ID } from "../lib/mock/chain";
+import { mockFrametx } from "../lib/mock/frametx";
+import { mockSdk } from "../lib/mock/sdk";
+import type { Backend, Step } from "../lib/types";
+
+const backend: Backend = { mock: true, sdk: mockSdk, frametx: mockFrametx };
+const cfg: AppConfig = {
+  ...DEFAULT_CONFIG,
+  pqAccountImpl: "0x00000000000000000000000000000000000000a0",
+  verifiers: {
+    mldsa65: { relayVerifier: "0x00000000000000000000000000000000000000a1", proofVerifier: "0x00000000000000000000000000000000000000a2" },
+    falcon1024: { relayVerifier: "0x00000000000000000000000000000000000000b1", proofVerifier: "" },
+  },
+};
+// Clés de test publiques (anvil #1, #2) : jamais de fonds réels.
+const EOA_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as const;
+const RELAYER_KEY = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a" as const;
+const to = "0x00000000000000000000000000000000000000c3" as const;
+
+describe("parcours en mode mock", () => {
+  it("signer ML-DSA-65 : tailles de la spec", async () => {
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65", new Uint8Array(32)));
+    expect(info.rawPk.length).toBe(1952);
+    expect(info.verifierPk.length).toBe(38_112);
+    expect(info.pkHash).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  it("7702 + initialize, frame tx, relayer, puis désactivation ECDSA", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65", new Uint8Array(32)));
+    const steps: Step[] = [];
+    const onStep = (s: Step) => steps.push(s);
+
+    const account = await delegate7702({ chain, cfg, info, eoa: { kind: "local", privateKey: EOA_KEY }, onStep });
+    expect((await chain.readAccountState(account.address)).pkHash).toBe(info.pkHash);
+    expect(steps.find((s) => s.label === "Délégation on-chain")?.kind).toBe("ok");
+
+    steps.length = 0;
+    const r = await sendFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 1n, data: "0x" }], onStep });
+    expect(r.frameReceipts).toHaveLength(3);
+    const labels = steps.map((s) => s.label);
+    for (const l of ["Hash à signer", "Signature", "Tx encodée (type 0x06)", "Hash calculé", "Mempool", "Frame 0 (PROOF)", "Gas utilisé"]) {
+      expect(labels).toContain(l);
+    }
+    const computed = steps.find((s) => s.label === "Hash calculé")!.value;
+    expect(steps.find((s) => s.label === "Hash renvoyé par la RPC")!.value).toBe(computed);
+
+    await sendRelayed({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], relayer: { kind: "local", privateKey: RELAYER_KEY }, onStep });
+    expect(await chain.readRelayNonce(account.address)).toBe(1n);
+
+    await disableEcdsa({ chain, cfg, account, onStep });
+    expect((await chain.getCode(account.address)).startsWith("0xef0101")).toBe(true);
+  });
+
+  it("route 8141 refusée sans vérifieur PROOF (Falcon non configuré)", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("falcon1024", new Uint8Array(48)));
+    const account = { address: to, route: "8141" as const };
+    await expect(
+      sendFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], onStep: () => {} }),
+    ).rejects.toThrow(/vérifieur PROOF/);
+  });
+
+  it("déploiement 8141 : constructeur PQAccount avec pkHash", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65", new Uint8Array(32)));
+    const steps: Step[] = [];
+    const a = await deployAccount8141({ chain, cfg, info, funder: { kind: "local", privateKey: RELAYER_KEY }, bytecode: "0x6080", onStep: (s) => steps.push(s) });
+    expect(a.route).toBe("8141");
+    const st = await chain.readAccountState(a.address);
+    expect(st.pkHash).toBe(info.pkHash);
+    expect(st.scheme).toBe(1);
+  });
+});

@@ -1,0 +1,61 @@
+// DERIVED FILE (pq-hegota, PROOF-frame verifier): copy of src/vendor/ethfalcon/ZKNOX_falcon1024_core.sol
+// (ETHFALCON exp/pq-verifier-gas @ 78e591fd). Only change: hashToPointNormS1c comes from the derived
+// ./ZKNOX_falcon_core8.sol (in-contract Keccak-f[1600]); the other imports point at the vendored files.
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 - ZKNOX
+// License: This software is licensed under MIT License
+// This Code may be reused including this header, license and copyright notice.
+// FILE: ZKNOX_falcon1024_core.sol
+// Falcon-1024 core on the eight-lane chain (ZKNOX_NTT_falcon1024.sol), same
+// structure as ZKNOX_falcon_core8.sol: s1 = INTT(NTT(s2) o NTT(h)) first (the key in
+// subring form, its fields checked below q on the way), stored in compact form as
+// c_i = 2q - x_i (16-bit fields, x_i < 2q congruent to s1_i), then hash-to-point
+// accumulates the centred squares of h_i - s1_i for the 1,024 accepted candidates
+// and never stores h, with the sixteen-candidate sampler shared with Falcon-512
+// (hashToPointNormS1c in ZKNOX_falcon_core8.sol).
+// Norm bound: floor(beta^2) = 70265242 for n = 1024 (Falcon round 3, Table 3.3).
+pragma solidity ^0.8.25;
+
+import {hashToPointNormS1c} from "./ZKNOX_falcon_core8.sol";
+import {falconProduct1024} from "../../vendor/ethfalcon/ZKNOX_NTT_falcon1024.sol";
+import {_s2NormWords} from "../../vendor/ethfalcon/ZKNOX_NTT_falcon_fused.sol";
+
+uint256 constant falcon1024_S256 = 64;
+uint256 constant sigBound1024 = 70265242;
+
+/// @notice range check and centred squared norm of a compact Falcon-1024 s2
+///         (64 words of sixteen 16-bit fields), same SWAR as _s2NormCompact
+function _s2NormCompact1024(uint256[] memory c) pure returns (uint256 outOfRange, uint256 norm) {
+    require(c.length == 64, "s2 length");
+    return _s2NormWords(c, 64);
+}
+
+/// @notice squared norm ||s2||^2 + ||h - s1||^2 of a Falcon-1024 signature, with
+///         s1 = INTT(NTT(s2) o NTT(h)) from the key in subring form and
+///         h = hashToPointNIST(salt, msgHash); type(uint256).max when s2 or the key has a
+///         field >= q
+function falcon1024_norm(
+    bytes memory salt,
+    bytes memory msgHash,
+    address helper,
+    uint256[] memory s2,
+    uint256[] memory ntth
+) view returns (uint256 norm) {
+    (uint256 outOfRange, uint256 n2) = _s2NormCompact1024(s2);
+    if (outOfRange != 0) return type(uint256).max;
+    (uint256[] memory s1, uint256 badKey) = falconProduct1024(s2, ntth);
+    if (badKey != 0) return type(uint256).max;
+    norm = n2 + hashToPointNormS1c(salt, msgHash, helper, s1, 1024);
+}
+
+/// @notice accepts iff s2 and the key are in range and ||s2||^2 + ||h - s1||^2 <= 70265242
+function falcon1024_core(
+    bytes memory salt,
+    bytes memory msgHash,
+    address helper,
+    uint256[] memory s2,
+    uint256[] memory ntth
+) view returns (bool) {
+    if (s2.length != 64 || ntth.length != 64) return false;
+    return falcon1024_norm(salt, msgHash, helper, s2, ntth) <= sigBound1024;
+}

@@ -1,0 +1,36 @@
+{
+  "name": "@pqh/sdk",
+  "version": "0.1.0",
+  "description": "PQ signers (noble, Ledger ecml-signer, Ledger ZKNOX-HW-FALCON) and on-chain encoders for ML-DSA-65 and Falcon-1024",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "vectors"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "vectors": "tsx scripts/gen-vectors.ts"
+  },
+  "devDependencies": {
+    "@ledgerhq/hw-transport": "^6.37.1",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0"
+  }
+}
