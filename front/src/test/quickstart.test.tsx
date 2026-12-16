@@ -46,6 +46,34 @@ describe("Quick start", () => {
     expect(account?.route).toBe("8141");
   });
 
+  it("ML-DSA-65: new noble seed remembered, refused when a seed is already remembered", async () => {
+    localStorage.clear();
+    let account: AccountInfo | undefined;
+    let info: SignerInfo | undefined;
+    const ui = (
+      <PayerContext.Provider value={{ payer: PAYER, setPayer: () => {} }}>
+        <QuickStart
+          backend={{ mock: true, mockReason: "test", sdk: mockSdk, frametx: mockFrametx }}
+          chain={createMockChain()}
+          chainId={MOCK_CHAIN_ID}
+          config={{ ...cfg, verifiers: { ...cfg.verifiers, mldsa65: { relayVerifier: "0x00000000000000000000000000000000000000a1", proofVerifier: "0x00000000000000000000000000000000000000a2" } } }}
+          keyBackend={{ ...memoryBackend(), durable: true }}
+          onSigner={(i) => (info = i)}
+          onAccount={(a) => (account = a)}
+        />
+      </PayerContext.Provider>
+    );
+    render(ui);
+    fireEvent.click(screen.getByRole("radio", { name: "ML-DSA-65" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create key & account" }));
+    await waitFor(() => expect(account).toBeDefined(), { timeout: 5000 });
+    expect(info?.scheme).toBe("mldsa65");
+    expect(localStorage.getItem("pqh.secret.seed")).toMatch(/^0x[0-9a-f]{64}$/);
+    fireEvent.click(screen.getByRole("button", { name: "Create key & account" }));
+    await screen.findByText(/already remembered/);
+    localStorage.clear();
+  });
+
   it("the gas payer is entered once and shared", () => {
     let set: unknown = null;
     render(

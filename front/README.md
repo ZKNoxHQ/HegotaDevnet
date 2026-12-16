@@ -93,7 +93,7 @@ Trois onglets : **Wallet** (signer → compte → envoi), **Network & contracts*
 enregistrée avant v18 passe en Custom seulement si elle diffère des valeurs par défaut. Le compte 8141 délégué est
 proposé par défaut ; les explications longues sont repliées.
 
-v19 : **Quick start** (clé logicielle SHRINCS / ETHSHRINCS / HSS dans le keystore du navigateur + compte 8141 délégué,
+v19 : **Quick start** (ML-DSA-65 avec graine mémorisée en clair dans localStorage, refusé si une graine y est déjà ; ETHSHRINCS ou HSS dans le keystore du navigateur + compte 8141 délégué,
 un clic) ; **gas payer de session** : une clé ECDSA saisie une fois (ou wallet injecté) sert de funder, sponsor et
 relayer, en mémoire seulement ; **route d'envoi automatique** (8141 directe pour SHRINCS / ETHSHRINCS, sinon 8141
 sponsorisée), les autres sous « Other routes » ; retirés : le déploiement d'un PQAccount par utilisateur (12 M gas) et

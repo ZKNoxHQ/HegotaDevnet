@@ -62,6 +62,10 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
     if (!info) return;
     setScheme(info.scheme);
     setKind(info.kind);
+    if (info.kind === "noble" && loadSecret("seed")) {
+      setSeed(loadSecret("seed"));
+      setRemember(true);
+    }
     if (info.keyId) {
       setKeyId(info.keyId);
       void refreshKeys();

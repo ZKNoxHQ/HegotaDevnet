@@ -15,7 +15,7 @@ describe("App (mock)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use this seed" }));
     await screen.findByText("pkHash");
     expect(screen.getByText(/38,112 bytes/)).toBeTruthy();
-    expect(screen.getByText(/Devnet only/)).toBeTruthy();
+    expect(screen.getByText(/Devnet only: the seed/)).toBeTruthy();
   });
 
   it("onglets : Wallet par défaut, Network & contracts et Ledger apps à part", async () => {
