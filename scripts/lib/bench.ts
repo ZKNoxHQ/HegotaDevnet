@@ -5,13 +5,14 @@
  */
 import { formatEther } from 'viem';
 
-export const SCHEMES = ['mldsa65', 'falcon1024', 'ethshrincs', 'hss'] as const;
+export const SCHEMES = ['mldsa65', 'mldsa65p', 'falcon1024', 'ethshrincs', 'hss'] as const;
 export type Scheme = (typeof SCHEMES)[number];
 export const ROUTES = ['mldsa', '7702', '8141', '8141-direct', 'rejects'] as const;
 export type Route = (typeof ROUTES)[number];
 
 export const SCHEME_LABEL: Record<Scheme, string> = {
   mldsa65: 'ML-DSA-65',
+  mldsa65p: 'ML-DSA-65p (clé on-chain)',
   falcon1024: 'Falcon-1024',
   ethshrincs: 'SHRINCS',
   hss: 'HSS',
@@ -23,7 +24,7 @@ export const ROUTE_DEF: Record<Route, { npm: string; script: string; schemes: re
   '7702': { npm: 'e2e:7702', script: 'scripts/e2e-7702.ts', schemes: SCHEMES },
   '8141': { npm: 'e2e:8141', script: 'scripts/e2e-8141.ts', schemes: SCHEMES },
   '8141-direct': { npm: 'e2e:8141:direct', script: 'scripts/e2e-8141-direct.ts', schemes: ['ethshrincs'] },
-  rejects: { npm: 'e2e:8141:rejects', script: 'scripts/e2e-8141-rejects.ts', schemes: SCHEMES, optional: true },
+  rejects: { npm: 'e2e:8141:rejects', script: 'scripts/e2e-8141-rejects.ts', schemes: ['mldsa65', 'falcon1024', 'ethshrincs', 'hss'], optional: true },
 };
 
 /** Normalise a --routes item: "e2e:8141:direct", "8141:direct", "8141-direct" -> "8141-direct". */
@@ -34,7 +35,7 @@ export function parseRoute(s: string): Route {
 }
 export function parseScheme(s: string): Scheme {
   const x = s.trim().toLowerCase();
-  const alias: Record<string, Scheme> = { 'ml-dsa': 'mldsa65', mldsa: 'mldsa65', falcon: 'falcon1024', shrincs: 'ethshrincs', '1': 'mldsa65', '2': 'falcon1024', '3': 'ethshrincs', '4': 'hss' };
+  const alias: Record<string, Scheme> = { 'ml-dsa': 'mldsa65', mldsa: 'mldsa65', falcon: 'falcon1024', shrincs: 'ethshrincs', mldsap65: 'mldsa65p', mldsap: 'mldsa65p', p65: 'mldsa65p', '1': 'mldsa65', '2': 'falcon1024', '3': 'ethshrincs', '4': 'hss', '5': 'mldsa65p' };
   const r = (alias[x] ?? x) as Scheme;
   if (!SCHEMES.includes(r)) throw new Error(`schéma inconnu : ${s} (${SCHEMES.join(', ')})`);
   return r;
@@ -59,7 +60,73 @@ export function buildMatrix(o: { schemes?: Scheme[]; routes?: Route[]; withRejec
   return out;
 }
 
+/** Deployment script that writes each key of contracts/deployments/<chainid>.json. */
+export const DEPLOY_SCRIPT: Record<string, string> = {
+  frameOps: 'Deploy.s.sol',
+  pqAccountImplementation: 'Deploy.s.sol',
+  mldsa65: 'Deploy.s.sol',
+  mldsa65Proof: 'Deploy.s.sol',
+  falcon1024_7913: 'Deploy.s.sol',
+  falcon1024Proof: 'Deploy.s.sol',
+  frameOpsV2: 'DeploySponsored.s.sol',
+  pqAccountImplementationV2: 'DeploySponsored.s.sol',
+  shrincs_7913: 'DeployShrincs.s.sol',
+  shrincsProof: 'DeployShrincs.s.sol',
+  hss_7913: 'DeployHss.s.sol',
+  pqAccountImplementationV3: 'DeployShrincs.s.sol ou DeployHss.s.sol',
+  mldsa65p_7913: 'DeployMldsa65p.s.sol',
+  keyDataFactory: 'DeployMldsa65p.s.sol',
+  pqAccountImplementationV4: 'DeployMldsa65p.s.sol',
+  pqAccountImplementationV5: 'DeployAccountV5.s.sol',
+};
+
+/**
+ * Deployment keys each e2e reads (same lists as the step 0 checks of the e2e scripts): the bench checks them, and
+ * the code at each address, before launching anything.
+ */
+export function requiredDeployments(route: Route, scheme: Scheme): string[] {
+  const relay: Record<Scheme, string> = { mldsa65: 'mldsa65', falcon1024: 'falcon1024_7913', ethshrincs: 'shrincs_7913', hss: 'hss_7913', mldsa65p: 'mldsa65p_7913' };
+  if (scheme === 'mldsa65p') return route === '7702' ? ['pqAccountImplementationV4', 'mldsa65p_7913', 'keyDataFactory'] : ['frameOpsV2', 'mldsa65p_7913', 'keyDataFactory'];
+  const proof: Partial<Record<Scheme, string>> = { mldsa65: 'mldsa65Proof', falcon1024: 'falcon1024Proof', ethshrincs: 'shrincsProof' };
+  switch (route) {
+    case 'mldsa':
+      return ['frameOps', 'mldsa65', 'mldsa65Proof'];
+    case '7702': {
+      const impl = scheme === 'ethshrincs' || scheme === 'hss' ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
+      return [impl, relay[scheme], ...(proof[scheme] && scheme !== 'hss' ? [proof[scheme]!] : [])];
+    }
+    case '8141':
+    case 'rejects':
+      return scheme === 'hss' ? ['frameOpsV2', 'hss_7913'] : ['frameOpsV2', 'pqAccountImplementationV2', relay[scheme], proof[scheme]!];
+    case '8141-direct':
+      return ['frameOpsV2', 'shrincs_7913', 'shrincsProof'];
+  }
+}
+
+/** forge commands that write the given keys, in dependency order. */
+export function deployCommands(missingKeys: Iterable<string>): string[] {
+  const order = ['Deploy.s.sol', 'DeploySponsored.s.sol', 'DeployShrincs.s.sol', 'DeployHss.s.sol', 'DeployMldsa65p.s.sol'];
+  const need = new Set<string>();
+  for (const k of missingKeys) need.add((DEPLOY_SCRIPT[k] ?? 'Deploy.s.sol').split(' ')[0]);
+  return order
+    .filter((x) => need.has(x))
+    .map((x) => `(cd contracts && forge script script/${x} --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation)`);
+}
+
 // ------------------------------------------------------------------------------------------- estimation du coût
+
+/** ML-DSA-65p (scheme 5), mesures v14 (ethrex hegota-devnet-0 local, 16 déc.) : dépôt de la clé puis tx sans la clé en calldata. */
+export const MLDSA65P_GAS = {
+  /** dépôt de la clé étendue (38 112 o, 2 morceaux de 19 056 o : 2 × 29,64 M, dont 2 × 29,34 M de state gas EIP-8037) */
+  keyDeposit: 59_284_146,
+  /** e2e:7702 relayed n°1 : slot de nonce neuf + destinataire neuf (281 520 de state gas) */
+  relayedFirst: 1_298_671,
+  /** e2e:7702 relayed n°2 (ML-DSA-65 : 2 694 040) */
+  relayedSecond: 1_017_324,
+  /** e2e:8141 0x06 sponsorisée, slot de nonce neuf (ML-DSA-65 : 2 803 488) */
+  sponsored: 1_125_343,
+  sponsoredCompare: 1_114_661,
+};
 
 /**
  * gasUsed mesurés en v10 (ethrex hegota-devnet-0 local, 16 déc. 2026 ; README racine « Mesure du gas » et
@@ -74,17 +141,17 @@ export const GAS_V10 = {
   /** transfert vers une adresse neuve (EOA 7702 : +120 × 1 530 de state gas) */
   fundNewAccount: 204_600,
   /** e2e:7702 : tx type 4 délégation + initialize (HSS 394 382) */
-  type4Init: { mldsa65: 502_554, falcon1024: 502_554, ethshrincs: 502_542, hss: 394_382 } as Record<Scheme, number>,
+  type4Init: { mldsa65: 502_554, falcon1024: 502_554, ethshrincs: 502_542, hss: 394_382, mldsa65p: 394_394 } as Record<Scheme, number>,
   /** e2e:7702 : disableEcdsa (EIP-7851) */
   disableEcdsa: 28_999,
   /** relayed n°1 (e2e:7702, e2e:mldsa) : nonce de relais neuf ; ML-DSA-65 au plancher EIP-7976 */
-  relayedFirst: { mldsa65: 2_694_040, falcon1024: 1_050_380, ethshrincs: 417_329, hss: 637_247 } as Record<Scheme, number>,
+  relayedFirst: { mldsa65: 2_694_040, falcon1024: 1_050_380, ethshrincs: 417_329, hss: 637_247, mldsa65p: MLDSA65P_GAS.relayedFirst } as Record<Scheme, number>,
   /** relayed n°2 (e2e:7702) ; Falcon : 744 424 à 771 380 selon la signature */
-  relayedSecond: { mldsa65: 2_694_040, falcon1024: 771_380, ethshrincs: 136_361, hss: 379_800 } as Record<Scheme, number>,
+  relayedSecond: { mldsa65: 2_694_040, falcon1024: 771_380, ethshrincs: 136_361, hss: 379_800, mldsa65p: MLDSA65P_GAS.relayedSecond } as Record<Scheme, number>,
   /** e2e:8141 : tx 0x06 sponsorisée (1er envoi) */
-  sponsored: { mldsa65: 2_803_488, falcon1024: 875_961, ethshrincs: 242_758, hss: 489_248 } as Record<Scheme, number>,
+  sponsored: { mldsa65: 2_803_488, falcon1024: 875_961, ethshrincs: 242_758, hss: 489_248, mldsa65p: MLDSA65P_GAS.sponsored } as Record<Scheme, number>,
   /** e2e:8141 : relayed de comparaison B -> A (1er envoi de B) */
-  sponsoredCompare: { mldsa65: 2_694_040, falcon1024: 839_523, ethshrincs: 230_820, hss: 447_795 } as Record<Scheme, number>,
+  sponsoredCompare: { mldsa65: 2_694_040, falcon1024: 839_523, ethshrincs: 230_820, hss: 447_795, mldsa65p: MLDSA65P_GAS.sponsoredCompare } as Record<Scheme, number>,
   /** e2e:8141:direct : tx 0x06 auto-vérifiée SHRINCS vers une adresse neuve, payée par le compte PQ */
   direct: 301_305,
   /** e2e:8141:direct : relayed de comparaison vers une adresse neuve */
@@ -133,6 +200,7 @@ export function estimateCase(c: BenchCase, o: { fundWei?: bigint; existing?: Exi
       const fund = o.fundWei ?? (2n * ETH) / 10n;
       return {
         txs: [
+          ...(s === 'mldsa65p' ? [tx('dépôt de la clé on-chain', MLDSA65P_GAS.keyDeposit)] : []),
           tx('financement EOA neuve', GAS_V10.fundNewAccount),
           tx('type 4 délégation + initialize', GAS_V10.type4Init[s], 'compte'),
           tx('relayed n°1', GAS_V10.relayedFirst[s]),
@@ -146,7 +214,14 @@ export function estimateCase(c: BenchCase, o: { fundWei?: bigint; existing?: Exi
     case '8141': {
       const fund = o.fundWei ?? ETH;
       return {
-        txs: [...deploys(2), tx('financement A', GAS_V10.fundExisting), tx('financement B', GAS_V10.fundExisting), tx('0x06 sponsorisée A → B', GAS_V10.sponsored[s], 'sponsor', 'frame'), tx('relayed B → A (comparaison)', GAS_V10.sponsoredCompare[s])],
+        txs: [
+          ...(s === 'mldsa65p' ? Array.from({ length: Math.max(0, 2 - deployed) }, () => tx('dépôt de la clé on-chain', MLDSA65P_GAS.keyDeposit)) : []),
+          ...deploys(2),
+          tx('financement A', GAS_V10.fundExisting),
+          tx('financement B', GAS_V10.fundExisting),
+          tx('0x06 sponsorisée A → B', GAS_V10.sponsored[s], 'sponsor', 'frame'),
+          tx('relayed B → A (comparaison)', GAS_V10.sponsoredCompare[s]),
+        ],
         immobilizedWei: 2n * fund,
         notes,
       };
@@ -379,7 +454,35 @@ export type BenchMeta = {
   prices: { classicWei: bigint; frameWei: bigint; source: string };
   refGwei: number;
   estimate: { sponsorWei: bigint; immobilizedWei: bigint; totalSponsorWei: bigint };
+  /** contrats partagés déployés par les scripts forge (contracts/broadcast/<script>/<chainid>/run-latest.json) */
+  sharedDeployments?: SharedDeployment[];
 };
+
+export type SharedDeployment = { keys: string[]; contract: string; script: string; address: string; gasUsed?: bigint; hash?: string };
+
+/**
+ * Contract creations of the forge broadcasts (`run-latest.json` of each script for this chain), named by their key
+ * in deployments/<chainid>.json. Only the last run of each script is known: a contract deployed by an older run of
+ * the same script is reported without gas.
+ */
+export function sharedDeploymentsFrom(broadcasts: { script: string; json: any }[], dep: Record<string, string> | undefined): SharedDeployment[] {
+  const keysOf = new Map<string, string[]>();
+  for (const [k, v] of Object.entries(dep ?? {})) if (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v)) keysOf.set(v.toLowerCase(), [...(keysOf.get(v.toLowerCase()) ?? []), k]);
+  const out = new Map<string, SharedDeployment>();
+  for (const b of broadcasts) {
+    const txs: any[] = b.json?.transactions ?? [];
+    const receipts: any[] = b.json?.receipts ?? [];
+    txs.forEach((t, i) => {
+      if (!t.contractAddress || !/CREATE/.test(t.transactionType ?? 'CREATE')) return;
+      const a = String(t.contractAddress).toLowerCase();
+      const r = receipts.find((x) => x.transactionHash === t.hash) ?? receipts[i];
+      out.set(a, { keys: keysOf.get(a) ?? [], contract: t.contractName ?? '(code brut)', script: b.script, address: a, gasUsed: big(r?.gasUsed), hash: t.hash });
+    });
+  }
+  // keys of deployments.json without a broadcast on this machine
+  for (const [a, keys] of keysOf) if (!out.has(a)) out.set(a, { keys, contract: '?', script: '?', address: a });
+  return [...out.values()];
+}
 
 export type Summary = {
   format: 'pq-hegota-bench/1';
@@ -469,6 +572,8 @@ export function renderSummaryMd(s: Summary): string {
     ),
   );
   L.push('');
+  L.push(...renderDeploymentCosts(s, ref));
+  L.push('');
   L.push('## Par cas');
   L.push('');
   L.push(
@@ -497,6 +602,127 @@ export function renderSummaryMd(s: Summary): string {
   L.push(gaps.length ? gaps.map((g) => `- ${g}`).join('\n') : `${nTx} tx mesurées, aucun écart entre les composantes et le gasUsed des reçus.`);
   L.push('');
   return L.join('\n');
+}
+
+// ------------------------------------------------------------------------------------------- coûts de déploiement
+
+const median = (xs: bigint[]): bigint | undefined => {
+  if (!xs.length) return undefined;
+  const v = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return v[Math.floor((v.length - 1) / 2)];
+};
+
+/** Per scheme, measured in this bench: cost of one account and of one transaction (undefined = not measured). */
+export function perSchemeCosts(cases: CaseResult[]): Record<Scheme, { account8141?: bigint; type4?: bigint; keyDeposit?: bigint; keyChunks?: number; relayed?: bigint; sponsored?: bigint }> {
+  const out = Object.fromEntries(SCHEMES.map((x) => [x, {}])) as Record<Scheme, { account8141?: bigint; type4?: bigint; keyDeposit?: bigint; keyChunks?: number; relayed?: bigint; sponsored?: bigint }>;
+  for (const sc of SCHEMES) {
+    const txs = cases.filter((c) => c.scheme === sc).flatMap((c) => c.reports.flatMap((r) => r.txs.map((t) => ({ ...t, route: c.route }))));
+    const o = out[sc];
+    o.account8141 = median(txs.filter((t) => t.role === 'déploiement' && t.label.startsWith('déploiement PQAccount') && t.gasUsed !== undefined).map((t) => t.gasUsed!));
+    o.type4 = median(txs.filter((t) => t.role === 'délégation 7702' && t.gasUsed !== undefined).map((t) => t.gasUsed!));
+    // dépôt de clé : somme des morceaux d'une même clé (« dépôt clé on-chain <nom> (morceau i, …) »)
+    const byKey = new Map<string, { gas: bigint; n: number }>();
+    for (const t of txs.filter((x) => x.role === 'clé on-chain' && x.gasUsed !== undefined)) {
+      const k = `${t.route}:${t.label.replace(/\s*\(morceau.*$/, '')}`;
+      const e = byKey.get(k) ?? { gas: 0n, n: 0 };
+      byKey.set(k, { gas: e.gas + t.gasUsed!, n: e.n + 1 });
+    }
+    const keys = [...byKey.values()];
+    o.keyDeposit = median(keys.map((k) => k.gas));
+    o.keyChunks = keys[0]?.n;
+    // tx courante : relayed sans slot de nonce neuf ni destinataire neuf (e2e:7702 envoi n°2), sinon la plus petite relayed
+    const rel = txs.filter((t) => t.role === 'relayed' && t.gasUsed !== undefined);
+    o.relayed = rel.find((t) => /n°2/.test(t.label))?.gasUsed ?? (rel.length ? rel.map((t) => t.gasUsed!).reduce((a, b) => (a < b ? a : b)) : undefined);
+    // 0x06 : le state gas s'ajoute hors plancher ; on le retire (slot de nonce neuf ou non selon les comptes réutilisés)
+    o.sponsored = median(txs.filter((t) => t.role === '8141 sponsorisée' && t.gasUsed !== undefined).map((t) => t.gasUsed! - (t.state ?? 0n)));
+  }
+  return out;
+}
+
+/** Number of transactions after which a one-time cost `once` is paid back by a saving of `perTx` per transaction. */
+export const breakEven = (once: bigint | undefined, perTx: bigint | undefined): number | undefined =>
+  once === undefined || perTx === undefined || perTx <= 0n ? undefined : Number((once + perTx - 1n) / perTx);
+
+function renderDeploymentCosts(s: Summary, ref: bigint): string[] {
+  const m = s.meta;
+  const L: string[] = ['## Coûts de déploiement', ''];
+  const eth = (g: bigint | undefined) => (g === undefined ? '—' : fmtEth(g * ref, 6));
+  // 1. contrats partagés
+  const shared = (m.sharedDeployments ?? []).filter((d) => d.keys.length || d.gasUsed !== undefined);
+  L.push(`### Contrats partagés (une fois par chaîne)`);
+  L.push('');
+  if (!shared.length) L.push('Aucun broadcast forge pour cette chaîne sur cette machine (`contracts/broadcast/*/<chainid>/run-latest.json`).');
+  else {
+    const known = shared.filter((d) => d.gasUsed !== undefined);
+    const total = known.reduce((a, d) => a + d.gasUsed!, 0n);
+    L.push(
+      `gasUsed des reçus des scripts forge (\`contracts/broadcast/<script>/${m.chainId}/run-latest.json\`, dernier lancement de chaque script). EIP-8037 : ≈ 1 530 gas par octet de code déposé, d'où ≈ 34 à 37 M par vérifieur de ≈ 22 Ko.`,
+    );
+    L.push('');
+    L.push(
+      mdTable(
+        ['clé deployments.json', 'contrat', 'script', 'adresse', 'gas', `ETH à ${m.refGwei} gwei`],
+        [...shared.map((d) => [d.keys.join(', ') || '(hors deployments.json)', d.contract, d.script, `\`${d.address}\``, d.gasUsed === undefined ? 'non mesuré (lancement antérieur)' : fmtInt(d.gasUsed), eth(d.gasUsed)]), ['**total mesuré**', '', '', '', `**${fmtInt(total)}**`, `**${eth(total)}**`]],
+        [false, false, false, false, true, true],
+      ),
+    );
+  }
+  L.push('');
+  // 2. par compte et par tx
+  const per = perSchemeCosts(s.cases);
+  L.push('### Par compte et par transaction (mesuré dans ce bench)');
+  L.push('');
+  L.push(
+    'Compte 8141 : déploiement d’un PQAccount (≈ 7,1 Ko de code). Compte 7702 : tx type 4 (délégation + `initialize`). Clé on-chain : dépôt de la clé ML-DSA-65 étendue (38 112 o) par KeyDataFactory, ML-DSA-65p seulement, une fois par clé. Tx courante : relayed sans slot neuf (e2e:7702 envoi n°2) et 0x06 sponsorisée. « — » : pas mesuré dans ce bench (cas non lancé, ou comptes réutilisés).',
+  );
+  L.push('');
+  L.push(
+    mdTable(
+      ['schéma', 'compte 8141', 'compte 7702', 'clé on-chain', 'relayed', '0x06 sponsorisée (hors state gas)', `compte 7702 + clé, ETH à ${m.refGwei} gwei`],
+      SCHEMES.filter((sc) => s.cases.some((c) => c.scheme === sc)).map((sc) => {
+        const x = per[sc];
+        return [
+          SCHEME_LABEL[sc],
+          x.account8141 !== undefined ? fmtInt(x.account8141) : s.cases.some((c) => c.scheme === sc && c.route === '8141') ? `réutilisé (≈ ${fmtInt(GAS_V10.deployPQAccount)})` : '—',
+          fmtInt(x.type4),
+          sc === 'mldsa65p' ? `${fmtInt(x.keyDeposit)}${x.keyChunks ? ` (${x.keyChunks} morceaux)` : ''}` : '0',
+          fmtInt(x.relayed),
+          fmtInt(x.sponsored),
+          eth(x.type4 === undefined ? undefined : x.type4 + (sc === 'mldsa65p' ? (x.keyDeposit ?? 0n) : 0n)),
+        ];
+      }),
+      [false, true, true, true, true, true, true],
+    ),
+  );
+  // 3. rentabilité
+  const a = per.mldsa65;
+  const b = per.mldsa65p;
+  if (s.cases.some((c) => c.scheme === 'mldsa65p')) {
+    const deposit = b.keyDeposit ?? BigInt(MLDSA65P_GAS.keyDeposit);
+    const src = b.keyDeposit === undefined ? ' (valeur v14 ethrex local : clé déjà déposée dans ce bench)' : '';
+    const rel = a.relayed ?? BigInt(GAS_V10.relayedSecond.mldsa65);
+    const spo = a.sponsored ?? BigInt(GAS_V10.sponsored.mldsa65 - 97_920);
+    const dRel = b.relayed === undefined ? undefined : rel - b.relayed;
+    const dSpo = b.sponsored === undefined ? undefined : spo - b.sponsored;
+    L.push('');
+    L.push('### Rentabilité ML-DSA-65p (clé on-chain) contre ML-DSA-65 (clé en calldata)');
+    L.push('');
+    L.push(
+      mdTable(
+        ['route', 'ML-DSA-65', 'ML-DSA-65p', 'gain par tx', 'dépôt de la clé', 'rentable après'],
+        [
+          ['relayed', fmtInt(rel), fmtInt(b.relayed), fmtInt(dRel), `${fmtInt(deposit)}${src}`, breakEven(deposit, dRel) === undefined ? '—' : `**${breakEven(deposit, dRel)} tx**`],
+          ['0x06 sponsorisée (hors state gas)', fmtInt(spo), fmtInt(b.sponsored), fmtInt(dSpo), fmtInt(deposit), breakEven(deposit, dSpo) === undefined ? '—' : `**${breakEven(deposit, dSpo)} tx**`],
+        ],
+        [false, true, true, true, true, false],
+      ),
+    );
+    L.push('');
+    L.push(
+      'ML-DSA-65 paie à chaque tx le plancher calldata EIP-7976 (≈ 64 gas/octet × ≈ 42 Ko, dont 38 112 o de clé) ; ML-DSA-65p paie une fois le dépôt du code (EIP-8037, 1 530 gas/octet), puis ≈ 2 600 gas d’accès froid par morceau et la copie EXTCODECOPY à chaque vérification. Les comptes ML-DSA-65p n’ont pas de vérifieur PROOF (EXTCODECOPY interdit en contexte pur) : routes relayed et 0x06 sponsorisée seulement.',
+    );
+  }
+  return L;
 }
 
 // ------------------------------------------------------------------------------------------- secrets

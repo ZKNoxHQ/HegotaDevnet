@@ -45,6 +45,8 @@ contract PQAccount {
     uint8 public constant SCHEME_FALCON1024 = 2;
     uint8 public constant SCHEME_ETHSHRINCS = 3;
     uint8 public constant SCHEME_HSS = 4;
+    /// @notice ML-DSA-65 with the expanded key stored on chain (key-data contracts), verifierPk = their addresses
+    uint8 public constant SCHEME_MLDSA65P = 5;
 
     bytes4 internal constant ERC7913_SUCCESS = 0x024ad318; // IERC7913SignatureVerifier.verify.selector
     bytes4 internal constant ERC1271_MAGIC = 0x1626ba7e;
@@ -54,6 +56,9 @@ contract PQAccount {
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
     bytes32 public constant RELAYED_EXECUTION_TYPEHASH =
         keccak256("RelayedExecution(bytes32 callsHash,uint256 nonce,uint256 deadline)");
+    /// @notice ERC-1271 messages are checked over messageDigest(hash), never over the raw hash (audit 2026-12-16): a
+    ///         signature is bound to this account and this chain, and cannot double as a RelayedExecution
+    bytes32 public constant MESSAGE_TYPEHASH = keccak256("PQAccountMessage(bytes32 hash)");
     bytes32 internal constant NAME_HASH = keccak256("PQAccount");
     bytes32 internal constant VERSION_HASH = keccak256("1");
 
@@ -63,6 +68,7 @@ contract PQAccount {
     address public immutable frameOps;
 
     event Initialized(uint8 scheme, bytes32 indexed pkHash, address relayVerifier, address proofVerifier);
+    event KeyRotated(bytes32 indexed oldPkHash, uint8 scheme, bytes32 indexed pkHash, address relayVerifier, address proofVerifier);
     event Executed(uint256 calls);
     event RelayedExecuted(uint256 indexed nonce, address indexed relayer, uint256 calls);
     event EcdsaDisabled(address implementation);
@@ -120,15 +126,34 @@ contract PQAccount {
     }
 
     function _initialize(uint8 scheme_, bytes32 pkHash_, address relayVerifier_, address proofVerifier_) internal {
-        AccountStorage storage s = _s();
-        if (s.pkHash != bytes32(0)) revert AlreadyInitialized();
-        if (pkHash_ == bytes32(0) || scheme_ == 0 || scheme_ > SCHEME_HSS) revert BadInit();
+        if (_s().pkHash != bytes32(0)) revert AlreadyInitialized();
+        _setKey(scheme_, pkHash_, relayVerifier_, proofVerifier_);
+        emit Initialized(scheme_, pkHash_, relayVerifier_, proofVerifier_);
+    }
+
+    /// @notice Replaces the account's key (and scheme / verifiers), authorized by the CURRENT key: only reachable
+    ///         through execute (8141 SENDER frame, or the EOA itself before EIP-7851) or executeRelayed (a PQ
+    ///         signature of the current key over a call to rotateKey). For stateful keys (SHRINCS, HSS) nearing
+    ///         exhaustion, a compromised key, or a scheme change. The relay nonce keeps counting (no replay of
+    ///         signatures made under the old key).
+    function rotateKey(uint8 scheme_, bytes32 pkHash_, address relayVerifier_, address proofVerifier_)
+        external
+        onlySelf
+    {
+        bytes32 old = _s().pkHash;
+        if (old == bytes32(0)) revert NotInitialized();
+        _setKey(scheme_, pkHash_, relayVerifier_, proofVerifier_);
+        emit KeyRotated(old, scheme_, pkHash_, relayVerifier_, proofVerifier_);
+    }
+
+    function _setKey(uint8 scheme_, bytes32 pkHash_, address relayVerifier_, address proofVerifier_) internal {
+        if (pkHash_ == bytes32(0) || scheme_ == 0 || scheme_ > SCHEME_MLDSA65P) revert BadInit();
         if (relayVerifier_ == address(0) && proofVerifier_ == address(0)) revert BadInit();
+        AccountStorage storage s = _s();
         s.scheme = scheme_;
         s.pkHash = pkHash_;
         s.relayVerifier = relayVerifier_;
         s.proofVerifier = proofVerifier_;
-        emit Initialized(scheme_, pkHash_, relayVerifier_, proofVerifier_);
     }
 
     // ---- EIP-8141 frames --------------------------------------------------------------------------------------
@@ -224,13 +249,22 @@ contract PQAccount {
 
     // ---- ERC-1271 ---------------------------------------------------------------------------------------------
 
-    /// @notice signature = abi.encode(bytes verifierPk, bytes verifierSig), checked by relayVerifier on `hash`.
+    /// @notice signature = abi.encode(bytes verifierPk, bytes verifierSig), checked by relayVerifier on
+    ///         messageDigest(hash) (not on `hash`): the key signs a digest bound to this account and chain, in its own
+    ///         EIP-712 type, so a message signature is neither valid for another account holding the same key, nor on
+    ///         another chain, nor a RelayedExecution authorization (audit 2026-12-16).
     function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
         AccountStorage storage s = _s();
         if (s.pkHash == bytes32(0)) return ERC1271_INVALID;
         (bytes memory pk, bytes memory sig) = abi.decode(signature, (bytes, bytes));
         if (keccak256(pk) != s.pkHash) return ERC1271_INVALID;
-        return _verifyRelay(s.relayVerifier, pk, hash, sig) ? ERC1271_MAGIC : ERC1271_INVALID;
+        return _verifyRelay(s.relayVerifier, pk, messageDigest(hash), sig) ? ERC1271_MAGIC : ERC1271_INVALID;
+    }
+
+    /// @notice What the PQ key signs for an ERC-1271 message `hash`: EIP-712, domain ("PQAccount", "1", chainid,
+    ///         address(this)), PQAccountMessage(bytes32 hash).
+    function messageDigest(bytes32 hash) public view returns (bytes32) {
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), keccak256(abi.encode(MESSAGE_TYPEHASH, hash))));
     }
 
     // ---- views ------------------------------------------------------------------------------------------------

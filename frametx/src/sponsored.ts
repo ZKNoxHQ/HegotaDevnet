@@ -103,7 +103,7 @@ export const SPONSORED_GAS = {
   verify: 40_000n,
   pay: 6_000n,
   /** ethshrincs: executeRelayed measured 184k (forge, 2 calls, stateful); stateless signatures ~0.45M more */
-  sender: { mldsa65: 1_500_000n, falcon1024: 1_100_000n, ethshrincs: 800_000n, hss: 700_000n } as Record<Scheme, bigint>, // HSS: 327,389 measured (forge, 2 calls)
+  sender: { mldsa65: 1_500_000n, falcon1024: 1_100_000n, ethshrincs: 800_000n, hss: 700_000n, mldsa65p: 1_300_000n } as Record<Scheme, bigint>, // HSS: 327,389 measured (forge, 2 calls)
   senderPerCall: 50_000n,
   /** relayNonce slot (0 -> 1 the first time: one new slot, 64 B) + up to 1 new account (120 B) + 1 slot, at CPSB */
   senderState: (2n * 64n + 120n) * CPSB,

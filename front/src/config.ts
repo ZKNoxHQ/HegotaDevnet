@@ -3,6 +3,7 @@
  * persiste dans localStorage (clé STORAGE_KEY). Le chain id n'est pas configuré : il est lu par eth_chainId.
  */
 import { isAddress, type Address } from "viem";
+import { SCHEMES } from "./lib/sizes";
 import type { Scheme } from "./lib/types";
 
 export const STORAGE_KEY = "pqh.config.v1";
@@ -25,6 +26,8 @@ export interface AppConfig {
    * PQAccount.sol (SCHEME_MLDSA65 = 1, SCHEME_FALCON1024 = 2) et @pqh/frametx (SCHEME_ID) utilisent 1 et 2.
    */
   schemeIds: Record<Scheme, number>;
+  /** KeyDataFactory (ML-DSA-65p: deposit of the expanded key). Vide : celle de deployments/<chainid>.json. */
+  keyDataFactory: Address | "";
 }
 
 /** Public hegota-devnet-0 RPC. Browsers cannot call it directly (no CORS headers), hence the same-origin proxy below. */
@@ -42,8 +45,12 @@ export const DEFAULT_CONFIG: AppConfig = {
   verifiers: {
     mldsa65: { relayVerifier: "", proofVerifier: "" },
     falcon1024: { relayVerifier: "", proofVerifier: "" },
+    ethshrincs: { relayVerifier: "", proofVerifier: "" },
+    hss: { relayVerifier: "", proofVerifier: "" },
+    mldsa65p: { relayVerifier: "", proofVerifier: "" },
   },
-  schemeIds: { mldsa65: 1, falcon1024: 2 },
+  schemeIds: { mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4, mldsa65p: 5 },
+  keyDataFactory: "",
 };
 
 /** VITE_MOCK=1 : SDK, frame tx et chaîne simulés. */
@@ -64,11 +71,11 @@ export function normalizeConfig(raw: unknown): AppConfig {
     rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl && r.rpcUrl.replace(/\/$/, "") !== UPSTREAM_RPC_URL ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
     explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
     pqAccountImpl: addr(r.pqAccountImpl),
-    verifiers: {
-      mldsa65: { relayVerifier: addr(v.mldsa65?.relayVerifier), proofVerifier: addr(v.mldsa65?.proofVerifier) },
-      falcon1024: { relayVerifier: addr(v.falcon1024?.relayVerifier), proofVerifier: addr(v.falcon1024?.proofVerifier) },
-    },
-    schemeIds: { mldsa65: num(ids.mldsa65, 1), falcon1024: num(ids.falcon1024, 2) },
+    verifiers: Object.fromEntries(
+      SCHEMES.map((s) => [s, { relayVerifier: addr(v[s]?.relayVerifier), proofVerifier: addr(v[s]?.proofVerifier) }]),
+    ) as Record<Scheme, SchemeAddresses>,
+    schemeIds: Object.fromEntries(SCHEMES.map((s) => [s, num(ids[s], DEFAULT_CONFIG.schemeIds[s])])) as Record<Scheme, number>,
+    keyDataFactory: addr(r.keyDataFactory),
   };
 }
 

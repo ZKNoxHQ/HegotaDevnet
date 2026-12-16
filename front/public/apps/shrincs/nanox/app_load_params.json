@@ -1,0 +1,9 @@
+{
+  "targetId": "0x33000004",
+  "apiLevel": 27,
+  "appName": "SHRINCS",
+  "appFlags": "0x200",
+  "dataSize": 256,
+  "installparamsSize": 136,
+  "appVersion": "0.1.0"
+}

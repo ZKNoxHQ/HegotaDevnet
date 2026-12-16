@@ -4,8 +4,10 @@
  */
 import type { Address, Hex } from "viem";
 
-export type Scheme = "mldsa65" | "falcon1024";
-export type SignerKind = "noble" | "ledger";
+/** mldsa65p: ML-DSA-65 with the expanded key deposited on chain (scheme 5); same keys and signers as mldsa65. */
+export type Scheme = "mldsa65" | "falcon1024" | "ethshrincs" | "hss" | "mldsa65p";
+/** noble: ML-DSA-65 / Falcon-1024 in software; software: SHRINCS / HSS in software (stateful, counter in IndexedDB). */
+export type SignerKind = "noble" | "ledger" | "software";
 
 /** §3 */
 export interface PQSigner {
@@ -23,9 +25,54 @@ export interface SdkApi {
   nobleSigner(scheme: Scheme, seed?: Uint8Array): PQSigner;
   ledgerEcmlSigner(transport: LedgerTransport, opts?: { path?: string }): PQSigner;
   ledgerFalconSigner(transport: LedgerTransport): PQSigner;
+  /** SHRINCS (stateful then stateless). `state` holds the next stateful counter (undefined = stateless only). */
+  shrincsSigner?(seed: Uint8Array, opts: { state: ShrincsStateStore; stateless?: boolean }): PQSigner & { structure: ShrincsStructure };
+  ledgerShrincsSigner?(transport: LedgerTransport, opts: { slot?: number; stateless?: boolean; onConfirmationRequest?: (what: "keygen" | "sign") => void }): PQSigner & { info(): Promise<ShrincsDeviceInfo> };
+  shrincsLeafSelect?(s: ShrincsStructure, ctr: number): { index: number; height: number } | undefined;
+  shrincsSfSigBytes?(p: number): number;
+  /** HSS (1024 signatures). The counter is written before each signature. */
+  softHssSigner?(seed: Uint8Array, store: HssStateStore): PQSigner & { remaining(): Promise<number> };
+  ledgerHssSigner?(transport: LedgerTransport, opts?: { onStep?: (done: number, total: number, job: "keygen" | "renew") => void; onConfirmationRequest?: (hash: Uint8Array) => void }): HssDeviceSigner;
   toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array;
   toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array;
   pkHash(verifierPk: Uint8Array): Hex;
+}
+
+export interface ShrincsStructure {
+  shape: 0 | 1;
+  depth: number;
+}
+export interface ShrincsStateStore {
+  load(): Promise<number | undefined> | number | undefined;
+  save(next: number): Promise<void> | void;
+}
+export interface ShrincsDeviceInfo {
+  ready: boolean;
+  shape: number;
+  depth: number;
+  exhausted: boolean;
+  nextCounter: number;
+  capacity: number;
+  publicKey: Uint8Array;
+  fingerprint: string;
+}
+export interface HssStateStore {
+  read(): Promise<number>;
+  write(next: number): Promise<void>;
+}
+export interface HssDeviceStatus {
+  state: number;
+  stateName: string;
+  q: number;
+  jobDone: number;
+  jobTotal: number;
+  testKey: boolean;
+}
+export interface HssDeviceSigner extends PQSigner {
+  remaining(): Promise<number>;
+  status(): Promise<HssDeviceStatus>;
+  keygen(opts?: { replace?: boolean }): Promise<Uint8Array>;
+  finishJob(): Promise<void>;
 }
 
 /** Call = (address to, uint256 value, bytes data) (§2). */

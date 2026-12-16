@@ -157,3 +157,14 @@ footer p { margin: 4px 0; }
 .progress { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; margin: 12px 0; }
 .progress > div { height: 100%; background: var(--accent-2); transition: width 0.2s; }
 input[type="file"] { padding: 7px; font-size: 0.85rem; }
+
+/* browser keystore (stateful keys) */
+.keylist { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.keyrow {
+  display: flex; align-items: center; gap: 10px; justify-content: space-between;
+  padding: 8px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px;
+  background: #fff; cursor: pointer; font-size: 13px; text-align: left; width: 100%;
+}
+.keyrow:hover { border-color: #c7d2fe; }
+.keyrow.on { border-color: var(--accent, #3b5bdb); box-shadow: 0 0 0 1px var(--accent, #3b5bdb) inset; background: #f5f7ff; }
+.keyrow .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #6b7280; }

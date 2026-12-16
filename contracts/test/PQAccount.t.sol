@@ -105,7 +105,7 @@ contract PQAccountTest is Test {
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(0), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.initialize(5, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
+        a.initialize(6, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(uint256(1)), address(0), address(0));
         a.initialize(1, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
@@ -299,7 +299,8 @@ contract PQAccountTest is Test {
 
     // ---- ERC-1271 ---------------------------------------------------------------------------------------------
 
-    function test_erc1271_ledger_mldsa65() public {
+    /// ERC-1271 checks messageDigest(hash) (audit 2026-12-16): a Ledger signature of the RAW hash is refused.
+    function test_erc1271_ledger_mldsa65_raw_hash_refused() public {
         string memory json = vm.readFile("test/vectors/ecml_device_vectors.json");
         bytes memory blob = vm.parseJsonBytes(json, ".vectors[0].blob");
         PQAccount a = _initEoa(1, blob, address(mldsa));
@@ -308,24 +309,38 @@ contract PQAccountTest is Test {
             bytes32 h = vm.parseJsonBytes32(json, string.concat(p, ".hash"));
             bytes memory b = vm.parseJsonBytes(json, string.concat(p, ".blob"));
             bytes memory sig = vm.parseJsonBytes(json, string.concat(p, ".sig"));
-            bytes4 want = keccak256(b) == keccak256(blob) ? MAGIC : bytes4(0xffffffff);
-            uint256 g = gasleft();
-            bytes4 r = a.isValidSignature(h, abi.encode(b, sig));
-            g -= gasleft();
-            assertEq(r, want);
-            if (r == MAGIC) console.log("ML-DSA-65 (Ledger) isValidSignature gas, execution only:", g);
-            assertEq(a.isValidSignature(h ^ bytes32(uint256(1)), abi.encode(b, sig)), bytes4(0xffffffff));
+            assertEq(a.isValidSignature(h, abi.encode(b, sig)), bytes4(0xffffffff));
         }
     }
 
+    function _erc1271(string memory scheme) internal view returns (bytes32 h, bytes memory pk, bytes memory sig) {
+        string memory e = vm.readFile("test/vectors/erc1271_vectors.json");
+        h = vm.parseJsonBytes32(e, ".hash");
+        pk = vm.parseJsonBytes(e, string.concat(".", scheme, ".verifierPk"));
+        sig = vm.parseJsonBytes(e, string.concat(".", scheme, ".verifierSig"));
+        assertEq(vm.parseJsonAddress(e, ".account"), eoa);
+    }
+
+    function test_erc1271_mldsa65() public {
+        (bytes32 h, bytes memory pk, bytes memory sig) = _erc1271("mldsa65");
+        PQAccount a = _initEoa(1, pk, address(mldsa));
+        assertEq(a.messageDigest(h), vm.parseJsonBytes32(vm.readFile("test/vectors/erc1271_vectors.json"), ".messageDigest"));
+        uint256 g = gasleft();
+        assertEq(a.isValidSignature(h, abi.encode(pk, sig)), MAGIC);
+        console.log("ML-DSA-65 isValidSignature gas, execution only:", g - gasleft());
+        assertEq(a.isValidSignature(h ^ bytes32(uint256(1)), abi.encode(pk, sig)), bytes4(0xffffffff));
+    }
+
     function test_erc1271_falcon1024() public {
-        (bytes memory pk, bytes memory sig) = _key("falcon1024");
+        (bytes32 d, bytes memory pk, bytes memory sig) = _erc1271("falcon1024");
         PQAccount a = _initEoa(2, pk, address(falcon));
-        bytes32 d = vm.parseJsonBytes32(relay, ".digest");
         uint256 g = gasleft();
         assertEq(a.isValidSignature(d, abi.encode(pk, sig)), MAGIC);
         console.log("Falcon-1024 isValidSignature gas, execution only:", g - gasleft());
         assertEq(a.isValidSignature(d ^ bytes32(uint256(1)), abi.encode(pk, sig)), bytes4(0xffffffff));
+        // the relay signature (raw EIP-712 RelayedExecution digest) is not a message signature
+        (, bytes memory relaySig) = _key("falcon1024");
+        assertEq(a.isValidSignature(vm.parseJsonBytes32(relay, ".digest"), abi.encode(pk, relaySig)), bytes4(0xffffffff));
         // wrong key
         (bytes memory pk2,) = _key("mldsa65");
         assertEq(a.isValidSignature(d, abi.encode(pk2, sig)), bytes4(0xffffffff));

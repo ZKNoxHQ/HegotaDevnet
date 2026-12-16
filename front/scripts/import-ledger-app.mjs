@@ -1,10 +1,11 @@
 // Copies Ledger app builds into public/apps/<id>/<device>/ and registers them in public/apps/catalog.json,
 // so the static front (Netlify) can sideload them with one click.
 //
-//   npm run import-ledger-app -w front -- <app repo dir> <id: falcon1024|ecml|...> [appName]
+//   npm run import-ledger-app -w front -- <app repo dir> <id: falcon1024|ecml|shrincs|hss> [appName]
 //
 // For each build/<target>/ found (nanos2, nanox, stax, flex, apex_p): bin/app.hex (required), dbg/app.map, and
-// app_load_params.json (written by recent Ledger C SDKs: appFlags, apiLevel, dataSize, installparamsSize...).
+// app_load_params.json (appFlags, apiLevel, dataSize, installparamsSize...; check it against bin/app.apdu, the
+// SDK's own load script) and bin/app.sha256 (the hash the device shows: the front checks it before installing).
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +54,11 @@ for (const [target, device] of Object.entries(TARGETS)) {
   if (params) {
     copyFileSync(params, join(out, "app_load_params.json"));
     build.params = `apps/${id}/${device}/app_load_params.json`;
+  }
+  const sha = join(dir, "bin", "app.sha256");
+  if (existsSync(sha)) {
+    copyFileSync(sha, join(out, "app.sha256"));
+    build.sha256 = readFileSync(sha, "utf8").trim();
   }
   entry.builds[device] = build;
   console.log(`${id} ${device}: hex${map ? " + map" : ""}${params ? " + app_load_params.json" : " (no app_load_params.json: set flags/API level in the UI)"}`);

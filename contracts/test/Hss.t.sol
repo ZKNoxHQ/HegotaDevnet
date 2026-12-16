@@ -155,14 +155,19 @@ contract HssTest is Test {
         assertEq(a.relayNonce(), 1);
         assertEq(HssTarget(target).last(), 42);
         assertEq(HssTarget(target).lastCaller(), eoa);
-        assertEq(a.isValidSignature(vm.parseJsonBytes32(json, ".relay.digest"), abi.encode(pk, sig)), bytes4(0x1626ba7e));
+        // ERC-1271 checks messageDigest(hash), not the raw hash (audit 2026-12-16): the relay signature is no message signature
+        assertEq(a.isValidSignature(vm.parseJsonBytes32(json, ".relay.digest"), abi.encode(pk, sig)), bytes4(0xffffffff));
+        string memory e = vm.readFile("test/vectors/erc1271_vectors.json");
+        bytes32 h = vm.parseJsonBytes32(e, ".hash");
+        assertEq(a.messageDigest(h), vm.parseJsonBytes32(e, ".messageDigest"));
+        assertEq(a.isValidSignature(h, abi.encode(pk, vm.parseJsonBytes(e, ".hss.verifierSig"))), bytes4(0x1626ba7e));
     }
 
     function test_initialize_scheme_bounds() public {
         PQAccount impl = new PQAccount(PQFrameOpsCode.deploy(), 0, bytes32(0), address(0), address(0));
         address frameOps = impl.frameOps();
         vm.expectRevert(PQAccount.BadInit.selector);
-        new PQAccount(frameOps, 5, keccak256("k"), address(hss), address(0));
+        new PQAccount(frameOps, 6, keccak256("k"), address(hss), address(0));
         vm.expectRevert(PQAccount.BadInit.selector);
         new PQAccount(frameOps, 0, keccak256("k"), address(hss), address(0));
         PQAccount a = new PQAccount(frameOps, 4, keccak256("k"), address(hss), address(0));

@@ -17,7 +17,7 @@ describe("config", () => {
     expect(resolveRpcUrl("/rpc", "https://x.netlify.app")).toBe("https://x.netlify.app/rpc");
     expect(resolveRpcUrl("http://localhost:8545", "https://x.netlify.app")).toBe("http://localhost:8545");
     expect(c.explorerUrl).toBe("https://dora.hegota-devnet-0.ethpandaops.io");
-    expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2 });
+    expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4, mldsa65p: 5 });
   });
 
   it("rejette les adresses invalides et garde les valides", () => {

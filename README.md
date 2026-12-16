@@ -14,6 +14,10 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    l'implémentation PQAccount V2, le reste est réutilisé et les clés existantes sont gardées :
    `forge script script/DeploySponsored.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation`
    (ajoute `frameOpsV2`, `frameOpsV2Codehash`, `pqAccountImplementationV2` à `deployments/<chainid>.json`).
+   **Correctifs d'audit (2026-12-16)** : `forge script script/DeployAccountV5.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation`
+   (ajoute `pqAccountImplementationV5` : ERC-1271 lié au compte et à la chaîne, `rotateKey`). Les e2e 7702 et le
+   front la préfèrent ; les comptes 8141 créés par les e2e utilisent le code compilé. Les comptes existants gardent
+   l'ancien code. Détails : `contracts/README.md`, section « Audit externe ».
 3. Route 7702 + relayer (CLI) : `frametx/SUBMISSION.md` §6, commandes `setup-7702`, `send-relayed`,
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
@@ -159,8 +163,49 @@ signature HSS, construction et signature sponsor). **Lancé en entier sur ethrex
 signer logiciel) : `e2e:7702` (type 4 394 382, relayed 637 247 puis 379 800 = plancher, `disableEcdsa` 28 999) et
 `e2e:8141` (0x06 sponsorisée 489 248, plancher contraignant) passent. Pas encore lancé sur le devnet.
 
+## ML-DSA-65p (scheme 5, `mldsa65p`) : clé ML-DSA-65 stockée on-chain
+
+Même clé, mêmes signers (noble, Ledger ECML) et mêmes signatures que ML-DSA-65. Seul change l'endroit où se trouve
+la clé étendue de 38 112 octets :
+- **ML-DSA-65** : la clé est dans le calldata de chaque tx. Le plancher EIP-7976 (≈ 64 gas par octet) fixe alors la tx
+  à 2,69 M gas.
+- **ML-DSA-65p** : la clé est déposée une fois, en 2 contrats de données (layout SSTORE2, CREATE2 par `KeyDataFactory`,
+  ≈ 59,3 M gas de state gas EIP-8037). Le compte n'engage que leurs adresses : son verifierPk fait 40 octets.
+
+Le vérifieur `ZKNOX_dilithium65_stored_7913` relit la clé par EXTCODECOPY, directement dans le calldata qu'il passe au
+`ZKNOX_dilithium65` inchangé (perf/dot-kernels).
+
+ETHDILITHIUM n'a pas de variante « p65 » : le chemin SSTORE2 de ML-DSA-65 y a été retiré (commit 6a1b37a,
+ADR-007), d'où ce vérifieur, écrit ici.
+
+Mesuré sur ethrex `hegota-devnet-0` local (16 déc.) :
+
+| tx | ML-DSA-65 | ML-DSA-65p |
+|:--|--:|--:|
+| dépôt de la clé (une fois par clé) | 0 | 59 284 146 (2 × 29,64 M) |
+| relayed (sans slot neuf) | 2 694 040 | 1 017 324 |
+| 0x06 sponsorisée (slot de nonce neuf) | 2 803 488 | 1 125 343 |
+| type 4 (délégation + initialize) | 502 554 | 394 394 |
+
+Le dépôt est **rentable après ≈ 36 tx**. Le vérifieur seul coûte ≈ 894 à 903 k, contre 886 k pour le vérifieur
+calldata (forge, `test/Mldsa65p.t.sol`).
+
+ML-DSA-65p n'a **pas de vérifieur PROOF**, car EXTCODECOPY est interdit en contexte pur. Seules les routes relayed et
+0x06 sponsorisée sont possibles.
+
+Déploiement, sur une chaîne qui a déjà `mldsa65` et `frameOpsV2` :
+```
+cd contracts && forge script script/DeployMldsa65p.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation
+```
+Le script ajoute `mldsa65p_7913`, `keyDataFactory` et `pqAccountImplementationV4` (implémentation qui accepte les schemes
+1 à 5). Ensuite :
+- e2e : `SCHEME=mldsa65p npm run e2e:7702`, `SCHEME=mldsa65p npm run e2e:8141`. `KEY_CHUNKS=n` force le découpage
+  (1 à 8) ; par défaut c'est 2, davantage si le gas limit du bloc l'impose.
+- front : schéma « ML-DSA-65p ». La clé est déposée à la création du compte, payée par l'EOA (7702) ou par le funder
+  (8141). Une clé déjà déposée est retrouvée et ne coûte rien.
+
 ## Conventions communes
-- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (Keycard).
+- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (Keycard), 5 = ML-DSA-65p (clé on-chain).
 - `callsHash = keccak256(abi.encode(calls))`, `calls : (address,uint256,bytes)[]`.
 - Opcodes 8141/7851 isolés dans le module `PQFrameOps` (113 octets, Yul `verbatim`), appelé en DELEGATECALL :
   pas de compilateur spécial nécessaire.
@@ -256,21 +301,30 @@ non séparé, le rapport le signale).
 
 ## Bench complet (`bench:all`) : tous les algos, une archive à renvoyer
 
-Un seul script lance tous les e2e, pour les 4 schémas (signers logiciels uniquement, un `.env` réglé pour un Ledger ou
+Un seul script lance tous les e2e, pour les 5 schémas (signers logiciels uniquement, un `.env` réglé pour un Ledger ou
 une Keycard est ignoré), garde journaux et mesures de gas, et produit une archive sans clé privée.
 
 ```
 npm run bench:all -- --dry-run                 # plan + coût estimé + solde du sponsor, aucune tx
-npm run bench:all                              # idem, confirmation, puis les 10 cas
+npm run bench:all                              # idem, confirmation, puis les 12 cas
 npm run bench:all -- --yes --with-rejects      # + e2e:8141:rejects (un par schéma), sans confirmation
 ```
 
-Matrice : `e2e:mldsa`, `e2e:7702` × 4, `e2e:8141` × 4, `e2e:8141:direct` (SHRINCS), et `e2e:8141:rejects` × 4 avec
-`--with-rejects`. Prérequis : ceux des e2e (`.env` à la racine, `forge build`, `Deploy.s.sol` puis `DeployShrincs.s.sol`).
+Matrice : `e2e:mldsa`, `e2e:7702` × 5, `e2e:8141` × 5, `e2e:8141:direct` (SHRINCS), et `e2e:8141:rejects` × 4 avec
+`--with-rejects`. Prérequis : ceux des e2e (`.env` à la racine, `forge build`, `Deploy.s.sol`, `DeployShrincs.s.sol`,
+`DeployMldsa65p.s.sol`). summary.md contient une section **Coûts de déploiement** :
+- les contrats partagés, avec le gas des reçus de `contracts/broadcast/<script>/<chainid>/run-latest.json` ;
+- le coût par compte et par tx de chaque schéma ;
+- la rentabilité de ML-DSA-65p face à ML-DSA-65.
+
+Les cas ML-DSA-65p déposent une clé neuve à chaque e2e:7702 (≈ 59 M gas). e2e:8141 réutilise ses comptes, et donc
+ses clés.
 
 | option | effet |
 |---|---|
-| `--dry-run` | plan, coût estimé par cas et total, ETH immobilisés, contrôle du solde du sponsor ; rien n'est envoyé |
+| `--dry-run` | plan, coût estimé par cas et total, ETH immobilisés, contrôle du solde du sponsor et des déploiements requis par chaque cas (clé + code), avec les commandes forge à lancer ; rien n'est envoyé |
+| `--only id,id` | seulement ces cas (identifiants du plan : `7702-ethshrincs`, `8141-direct-ethshrincs`, …) |
+| `--skip-missing` | saute les cas dont un déploiement manque au lieu de tout refuser (par défaut, rien n'est lancé) |
 | `--yes` | pas de confirmation |
 | `--schemes a,b` / `--routes x,y` | restreint la matrice (`mldsa65,falcon1024,ethshrincs,hss` ; `mldsa,7702,8141,8141-direct,rejects`) |
 | `--with-rejects` | ajoute `e2e:8141:rejects` |

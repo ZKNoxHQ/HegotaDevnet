@@ -16,6 +16,9 @@
 import {
   bytesToHex,
   concat,
+  encodeFunctionData,
+  parseAbi,
+  toBytes,
   encodeAbiParameters,
   hexToBytes,
   keccak256,
@@ -79,6 +82,24 @@ export function relayedStructHash(r: Pick<RelayedExecution, 'calls' | 'nonce' | 
 /** The 32-byte hash the PQ key signs (ERC-7913 `hash` argument of relayVerifier.verify). */
 export function relayedExecutionDigest(r: RelayedExecution): Hex {
   return keccak256(concat(['0x1901', domainSeparator(r.chainId, r.account), relayedStructHash(r)]));
+}
+
+/** ERC-1271 (audit 2026-12-16): PQAccount.isValidSignature(hash, sig) verifies sig over this digest, bound to the
+ *  account and the chain, and distinct from every RelayedExecution digest. Sign THIS, never the raw hash. */
+export const MESSAGE_TYPEHASH = keccak256(toBytes('PQAccountMessage(bytes32 hash)'));
+
+export function messageDigest(chainId: bigint | number, account: Address, hash: Hex): Hex {
+  const structHash = keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'bytes32' }], [MESSAGE_TYPEHASH, hash]));
+  return keccak256(concat(['0x1901', domainSeparator(chainId, account), structHash]));
+}
+
+/** Calldata of PQAccount.rotateKey (onlySelf): put it in a call to the account itself, inside execute/executeRelayed. */
+export function encodeRotateKey(scheme: number, pkHash: Hex, relayVerifier: Address, proofVerifier: Address): Hex {
+  return encodeFunctionData({
+    abi: parseAbi(['function rotateKey(uint8 scheme, bytes32 pkHash, address relayVerifier, address proofVerifier)']),
+    functionName: 'rotateKey',
+    args: [scheme, pkHash, relayVerifier, proofVerifier],
+  });
 }
 
 /** viem typed-data view of the same digest (for wallets / cross-checks). */

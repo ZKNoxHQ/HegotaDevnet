@@ -8,6 +8,7 @@ import {
   parseAppMap,
   parseIntelHex,
   TEST_CA_PRIVATE_KEY,
+  appHash,
   type ApduDevice,
 } from "../lib/sideload";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -17,6 +18,8 @@ interface CatalogBuild {
   hex: string;
   map?: string;
   params?: string;
+  /** bin/app.sha256 of the build: the hash the device shows at install */
+  sha256?: string;
 }
 interface CatalogApp {
   id: string;
@@ -119,7 +122,7 @@ export function SideloadPanel() {
     return testCa ? TEST_CA_PRIVATE_KEY : undefined;
   }
 
-  function install(image: string, params: Params) {
+  function install(image: string, params: Params, expectedHash?: string) {
     if (!conn) return;
     void r.run(async (onStep) => {
       const log = (m: string) => onStep({ label: "Device", value: m, kind: "info" });
@@ -132,6 +135,11 @@ export function SideloadPanel() {
       };
       for (const [k, v] of Object.entries(values)) if (Number.isNaN(v)) throw new Error(`${k}: number expected`);
       if (!params.appName) throw new Error("app name required");
+      if (expectedHash) {
+        const h = Array.from(appHash({ image: img, targetId: conn.targetId, ...values }), (x) => x.toString(16).padStart(2, "0")).join("");
+        if (h !== expectedHash.toLowerCase()) throw new Error(`app hash ${h} differs from the build's app.sha256 ${expectedHash}: build or parameters mismatch, nothing installed`);
+        onStep({ label: "Build check", value: `app hash = app.sha256 of the build (${h.slice(0, 16)}…)`, kind: "ok" });
+      }
       onStep({ label: "Target", value: `${deviceName(conn.targetId)}, OS ${conn.version}`, kind: "info" });
       onStep({ label: "Secure channel", value: testCa ? "test custom CA (private key = 1)" : "random signer key: confirm \"Allow unsafe manager\" on the device", kind: "info" });
       const sc = await openSecureChannel(conn.dev, conn.targetId, { rootPrivateKey: channelKey(), log });
@@ -158,15 +166,19 @@ export function SideloadPanel() {
     try {
       const [hex, map, lp] = await Promise.all([fetchText(b.hex), b.map ? fetchText(b.map) : undefined, b.params ? fetchText(b.params) : undefined]);
       if (map) {
-        const s = parseAppMap(map);
-        params = { ...params, dataSize: String(s.dataSize), installParamsSize: String(s.installParamsSize) };
+        try {
+          const s = parseAppMap(map);
+          params = { ...params, dataSize: String(s.dataSize), installParamsSize: String(s.installParamsSize) };
+        } catch (e) {
+          if (!lp) throw e; // app_load_params.json carries the sizes too
+        }
       }
       if (lp) params = fromLoadParams(JSON.parse(lp), params);
       setP(params);
       setHexText(hex);
       setHexName(`${app.label} (${b.hex})`);
       if (!params.apiLevel) throw new Error("API level unknown (no app_load_params.json): set it below, then use Install");
-      install(hex, params);
+      install(hex, params, b.sha256);
     } catch (e) {
       void r.run(async () => {
         throw e;

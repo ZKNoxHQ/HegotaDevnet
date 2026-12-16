@@ -12,6 +12,10 @@
  *   --schemes a,b         mldsa65, falcon1024, ethshrincs, hss (alias : mldsa, falcon, shrincs, 1..4)
  *   --routes x,y          mldsa, 7702, 8141, 8141-direct, rejects (ou e2e:8141:direct, …)
  *   --with-rejects        ajoute e2e:8141:rejects (un cas par schéma, après les e2e:8141)
+ *   --only id,id          seulement ces cas, par identifiant (ex. 7702-ethshrincs,8141-ethshrincs,8141-direct-ethshrincs ;
+ *                         les identifiants sont ceux du plan et de summary.md)
+ *   --skip-missing        lance quand même les cas dont tous les déploiements sont présents, et saute les autres
+ *                         (par défaut, un déploiement manquant ou sans code arrête tout avant la première tx)
  *   --timeout <min>       timeout par cas (défaut 20)
  *   --gas-price <gwei>    prix pour l'estimation (défaut : prix courant du nœud)
  *   --ref-gwei <gwei>     prix de référence de la colonne « ETH à N gwei » du summary.md (défaut 2)
@@ -41,6 +45,9 @@ import {
   DEFAULT_MARGIN,
   benchJson,
   buildMatrix,
+  deployCommands,
+  requiredDeployments,
+  sharedDeploymentsFrom,
   buildSummary,
   collectSecrets,
   costOf,
@@ -78,6 +85,8 @@ type Opts = {
   schemes?: Scheme[];
   routes?: Route[];
   withRejects: boolean;
+  only?: string[];
+  skipMissing: boolean;
   timeoutMin: number;
   gasPriceGwei?: number;
   refGwei: number;
@@ -96,7 +105,7 @@ function usage(): never {
 }
 
 function parseArgs(argv: string[]): Opts {
-  const o: Opts = { dryRun: false, yes: false, withRejects: false, timeoutMin: 20, refGwei: 2, margin: DEFAULT_MARGIN, fresh: false, extraEnv: [], verbose: false };
+  const o: Opts = { dryRun: false, yes: false, withRejects: false, skipMissing: false, timeoutMin: 20, refGwei: 2, margin: DEFAULT_MARGIN, fresh: false, extraEnv: [], verbose: false };
   const val = (i: number, name: string) => {
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('--')) throw new Error(`${name} attend une valeur`);
@@ -130,6 +139,12 @@ function parseArgs(argv: string[]): Opts {
         break;
       case '--with-rejects':
         o.withRejects = true;
+        break;
+      case '--only':
+        o.only = take().split(',').map((x) => x.trim()).filter(Boolean);
+        break;
+      case '--skip-missing':
+        o.skipMissing = true;
         break;
       case '--timeout':
         o.timeoutMin = num(take(), flag);
@@ -210,15 +225,39 @@ async function code(rpcUrl: string, a: string | undefined): Promise<boolean> {
   return (await rpc<Hex>(rpcUrl, 'eth_getCode', [a, 'latest']).catch(() => '0x')) !== '0x';
 }
 
+/** forge broadcasts of every deployment script for this chain (receipts of the last run of each script). */
+function readBroadcasts(chainId: bigint): { script: string; json: any }[] {
+  const dir = resolve(root, 'contracts/broadcast');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((d) => /^Deploy.*\.s\.sol$/.test(d))
+    .sort()
+    .map((script) => ({ script, json: readJson(join(dir, script, chainId.toString(), 'run-latest.json')) }))
+    .filter((b) => b.json);
+}
+
 // ------------------------------------------------------------------------------------------- plan
 
-type Planned = BenchCase & { env: Record<string, string>; existing: Existing; warnings: string[] };
+type Planned = BenchCase & { env: Record<string, string>; existing: Existing; warnings: string[]; missing: string[] };
 
 /** Per-case environment and the accounts each e2e will reuse (probe of the key files on this chain). */
 async function plan(cases: BenchCase[], o: Opts, ctx: { rpcUrl: string; chainId: bigint; dep: Record<string, string> | undefined; outDir: string; keysDir?: string }): Promise<Planned[]> {
   const out: Planned[] = [];
   const frameOps = ctx.dep?.frameOpsV2?.toLowerCase();
+  const codeCache = new Map<string, Promise<boolean>>();
+  const hasCode = (a: string) => {
+    const key = a.toLowerCase();
+    if (!codeCache.has(key)) codeCache.set(key, code(ctx.rpcUrl, a));
+    return codeCache.get(key)!;
+  };
   for (const c of cases) {
+    // déploiements lus par l'e2e : clé présente et code à l'adresse
+    const missing: string[] = [];
+    for (const key of requiredDeployments(c.route, c.scheme)) {
+      const a = ctx.dep?.[key];
+      if (!a) missing.push(`${key} (absent)`);
+      else if (!(await hasCode(a))) missing.push(`${key} (${a} sans code)`);
+    }
     const e: Record<string, string> = {
       SCHEME: c.scheme,
       GAS_REPORT_DIR: join(ctx.outDir, 'gas', c.id),
@@ -263,7 +302,7 @@ async function plan(cases: BenchCase[], o: Opts, ctx: { rpcUrl: string; chainId:
     if (c.route === 'rejects' && !cases.some((x) => x.route === '8141' && x.scheme === c.scheme) && !(sameChain && (await code(ctx.rpcUrl, k?.A?.account))))
       warnings.push(`pas de compte A de e2e:8141 ${c.scheme} sur cette chaîne : ce cas échouera (ajoute --routes 8141,rejects)`);
     for (const x of o.extraEnv) if (!x.target || x.target === c.id) e[x.key] = x.value;
-    out.push({ ...c, env: e, existing, warnings });
+    out.push({ ...c, env: e, existing, warnings, missing });
   }
   return out;
 }
@@ -410,8 +449,18 @@ async function main(): Promise<number> {
   const id = `bench-${stamp()}`;
   const outDir = resolve(root, 'e2e-out', id);
   const keysDir = o.fresh ? resolve(root, 'e2e-out', `bench-keys-${id.slice(6)}`) : undefined;
-  const cases = await plan(buildMatrix({ schemes: o.schemes, routes: o.routes, withRejects: o.withRejects }), o, { rpcUrl, chainId, dep, outDir, keysDir });
-  if (!cases.length) throw new Error('aucun cas après filtrage (--schemes / --routes)');
+  // --only : identifiants exacts ; les routes optionnelles (rejects) sont incluses si nommées
+  let matrix = buildMatrix({ schemes: o.schemes, routes: o.routes, withRejects: o.withRejects || !!o.only?.some((x) => x.startsWith('rejects-')) });
+  if (o.only) {
+    const ids = new Set(matrix.map((c) => c.id));
+    const unknown = o.only.filter((x) => !ids.has(x));
+    if (unknown.length) throw new Error(`--only : cas inconnu(s) ${unknown.join(', ')} (cas possibles : ${[...ids].join(', ')})`);
+    matrix = matrix.filter((c) => o.only!.includes(c.id));
+  }
+  const planned = await plan(matrix, o, { rpcUrl, chainId, dep, outDir, keysDir });
+  if (!planned.length) throw new Error('aucun cas après filtrage (--schemes / --routes / --only)');
+  const blocked = planned.filter((c) => c.missing.length);
+  const cases = o.skipMissing ? planned.filter((c) => !c.missing.length) : planned;
 
   // ---- plan et coût
   const est = cases.map((c) => ({ c, e: estimateCase(c, { fundWei: o.fundWei, existing: c.existing }) }));
@@ -424,7 +473,7 @@ async function main(): Promise<number> {
   console.log(`sponsor ${sponsor} : ${formatEther(balanceBefore)} ETH ; déploiements ${existsSync(depFile) ? relative(root, depFile) : `${depFile} INTROUVABLE`}`);
   console.log(`prix : tx classiques ${formatGwei(prices.classicWei)} gwei, tx 0x06 ${formatGwei(prices.frameWei)} gwei (${prices.source}) ; marge gas +${Math.round(o.margin * 100)} %`);
   console.log(`comptes PQ : ${o.fresh ? `nouveaux (--fresh, clés dans ${relative(root, keysDir!)})` : 'réutilisés s’ils existent sur cette chaîne (fichiers de clés de e2e-out/)'}\n`);
-  const w = Math.max(...cases.map((c) => c.id.length));
+  const w = Math.max(...planned.map((c) => c.id.length));
   console.log(`${'cas'.padEnd(w)}  ${'commande'.padEnd(46)} ${'gas sponsor'.padStart(12)} ${'gas compte'.padStart(11)} ${'frais ETH'.padStart(12)} ${'immobilisés'.padStart(12)}`);
   est.forEach(({ c, e }, i) => {
     const l = costs[i];
@@ -438,9 +487,26 @@ async function main(): Promise<number> {
   );
   console.log(`(au prix de référence ${o.refGwei} gwei : ${fmtEth(refTotal.sponsorWei)} ETH de frais sponsor + ${fmtEth(refTotal.accountWei)} payés par les comptes, ${fmtEth(refTotal.totalSponsorWei)} ETH requis sur le sponsor)`);
   if (!dep) console.log(`\n! ${depFile} introuvable : tous les cas échoueront (lance Deploy.s.sol puis DeployShrincs.s.sol)`);
+  if (blocked.length) {
+    console.log(`\n! Déploiements manquants dans ${relative(root, depFile)} (contrôle clé + code de chaque e2e) :`);
+    for (const c of blocked) console.log(`  ${c.id.padEnd(w)}  ${c.missing.join(', ')}${o.skipMissing ? '  -> sauté (--skip-missing)' : ''}`);
+    const missingKeys = blocked.flatMap((c) => c.missing.map((m) => m.split(' ')[0]));
+    console.log(`  à lancer d'abord :\n    ${deployCommands(missingKeys).join('\n    ')}`);
+    if (blocked.some((c) => c.missing.some((m) => m.endsWith('sans code)'))))
+      console.log('  (adresse présente mais sans code : ajoute FORCE=1 devant DeployShrincs / DeployHss pour redéployer)');
+    console.log(`  puis : npm run bench:all -- --only ${blocked.map((c) => c.id).join(',')}`);
+  } else console.log(`\ndéploiements : les ${planned.length} cas ont toutes leurs adresses, avec du code (${relative(root, depFile)})`);
   if (o.dryRun) {
     console.log('\n--dry-run : aucune transaction envoyée.');
-    return balanceBefore >= need ? 0 : 2;
+    return balanceBefore >= need && (!blocked.length || o.skipMissing) ? 0 : 2;
+  }
+  if (blocked.length && !o.skipMissing) {
+    console.error(`\n${blocked.length} cas sans leurs déploiements : rien n'est lancé (déploie d'abord, ou --skip-missing pour lancer les autres)`);
+    return 2;
+  }
+  if (!cases.length) {
+    console.error('\naucun cas lançable après --skip-missing');
+    return 2;
   }
   if (balanceBefore < need) {
     console.error(`\nsolde du sponsor insuffisant (${fmtEth(balanceBefore)} < ${fmtEth(need)} ETH) : rien n'est lancé (--schemes / --routes, --fund pour réduire)`);
@@ -530,6 +596,7 @@ async function main(): Promise<number> {
       prices,
       refGwei: o.refGwei,
       estimate: { sponsorWei: total.sponsorWei, immobilizedWei: total.immobilizedWei, totalSponsorWei: total.totalSponsorWei },
+      sharedDeployments: sharedDeploymentsFrom(readBroadcasts(chainId), readJson(depFile)),
     },
     results,
   );

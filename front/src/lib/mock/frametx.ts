@@ -62,7 +62,11 @@ export const mockFrametx: FrameTxApi = {
     return concat(["0x06", body(tx as MockFrameTx, false)]);
   },
   validationPrefixGas(tx) {
-    return isSponsored(tx) ? { execution: 50_000n, state: 0n } : { execution: 1_290_517n, state: 0n };
+    if (isSponsored(tx)) return { execution: 50_000n, state: 0n };
+    const p = (tx as MockFrameTx).params;
+    // SHRINCS stateful (48-byte key, short signature): PROOF ~70k + VERIFY, under MAX_VERIFY_GAS
+    if (p.verifierPk.length === 48 && p.sigLength < 5_777) return { execution: 88_000n + 400n * BigInt((p.sigLength - 548) / 16), state: 0n };
+    return { execution: 1_290_517n, state: 0n };
   },
   buildSponsoredPqFrameTx(sponsored) {
     const tx: MockSponsoredTx = { sponsored, proof: new Uint8Array(65) };

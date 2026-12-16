@@ -73,9 +73,10 @@ export {
   falconEncodeSig,
 } from "./falcon1024.js";
 
-export const VERIFIER_PK_BYTES: Record<Scheme, number> = { mldsa65: 38112, falcon1024: 2048, ethshrincs: 48, hss: 52 };
+/** mldsa65p: 0 = variable, 20 x n bytes (addresses of the key-data contracts, 1 <= n <= 8). */
+export const VERIFIER_PK_BYTES: Record<Scheme, number> = { mldsa65: 38112, falcon1024: 2048, ethshrincs: 48, hss: 52, mldsa65p: 0 };
 /** SHRINCS signatures have a variable length: this is the maximum (stateless, 5777 B). */
-export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falcon1024: 2088, ethshrincs: 5777, hss: 5212 };
+export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falcon1024: 2088, ethshrincs: 5777, hss: 5212, mldsa65p: 3309 };
 
 /**
  * Raw signer public key -> `pk` of the on-chain verifier (SPEC §1).
@@ -90,6 +91,10 @@ export function toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array {
     return Uint8Array.from(rawPk); // the ethshrincs verifier takes the 48-byte key as is
   }
   if (scheme === "hss") return hssVerifierPk(rawPk); // raw RFC 8554 key (52 B, Keycard set)
+  if (scheme === "mldsa65p")
+    throw new Error(
+      "mldsa65p: verifierPk = addresses of the deposited key data (frametx depositKeyData / mldsa65pVerifierPk); the key data is mldsa65pKeyData(rawPk)",
+    );
   throw new Error(`unknown scheme ${scheme as string}`);
 }
 
@@ -99,11 +104,16 @@ export function toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array {
  * padded 1280 B) -> salt(40) || s2 mod q compacted in 64 words (2088 B). SHRINCS: unchanged.
  */
 export function toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array {
-  if (scheme === "mldsa65") return mldsa65VerifierSig(rawSig);
+  if (scheme === "mldsa65" || scheme === "mldsa65p") return mldsa65VerifierSig(rawSig);
   if (scheme === "falcon1024") return falconVerifierSig(rawSig);
   if (scheme === "ethshrincs") return Uint8Array.from(rawSig); // raw SHRINCS signature
   if (scheme === "hss") return hssVerifierSig(rawSig); // raw RFC 8554 signature (5212 B, Keycard set)
   throw new Error(`unknown scheme ${scheme as string}`);
+}
+
+/** ML-DSA-65p: the 38,112 bytes to deposit on chain (the scheme-1 verifierPk, publicKeyToBlob65). */
+export function mldsa65pKeyData(rawPk: Uint8Array): Uint8Array {
+  return mldsa65VerifierPk(rawPk);
 }
 
 /** keccak256(verifierPk). */

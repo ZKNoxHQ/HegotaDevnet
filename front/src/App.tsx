@@ -73,10 +73,13 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         <h1>
           Deploy a <span className="grad">post-quantum</span> account
         </h1>
-        <p className="muted">ML-DSA-65 / Falcon-1024 · EIP-8141 frame tx · EIP-7702 delegation + EIP-7851 ECDSA disabling</p>
+        <p className="muted">ML-DSA-65 / ML-DSA-65p / Falcon-1024 / SHRINCS / HSS · EIP-8141 frame tx · EIP-7702 delegation + EIP-7851 ECDSA disabling</p>
         <div className="chips">
           <span className="chip">ML-DSA-65</span>
+          <span className="chip">ML-DSA-65p</span>
           <span className="chip">Falcon-1024</span>
+          <span className="chip">SHRINCS</span>
+          <span className="chip">HSS</span>
           <span className="chip">EIP-8141</span>
           <span className="chip">EIP-7702</span>
           <span className="chip">EIP-7851</span>
@@ -101,13 +104,13 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         mock={backend.mock}
         deployment={deployment}
       />
-      <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} />
+      <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} keyDataFactory={effective.keyDataFactory} />
       <AccountPanel config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
       <SendPanel backend={backend} config={effective} chain={chain} chainId={chainId} info={info} account={account} />
       <SideloadPanel />
       <footer className="muted">
-        <p>Secrets: ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only).</p>
-        <p className="footer-brand">ZKNOX · Hegota Bunker · ETHDILITHIUM / ETHFALCON verifiers</p>
+        <p>Secrets: ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only); SHRINCS / HSS keys and their counters in the browser keystore (IndexedDB).</p>
+        <p className="footer-brand">ZKNOX · Hegota Bunker · ETHDILITHIUM / ETHFALCON / SHRINCS / HSS verifiers</p>
       </footer>
     </main>
     </>

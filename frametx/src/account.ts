@@ -4,7 +4,7 @@
  */
 import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, type Address, type Hex } from 'viem';
 
-export type Scheme = 'mldsa65' | 'falcon1024' | 'ethshrincs' | 'hss';
+export type Scheme = 'mldsa65' | 'falcon1024' | 'ethshrincs' | 'hss' | 'mldsa65p';
 
 /** Structural copy of SPEC §3 `PQSigner` (implemented by @pqh/sdk). */
 export interface PQSigner {
@@ -24,6 +24,8 @@ export const SCHEME_SIZES: Record<Scheme, { verifierPk: number; verifierSig: num
   ethshrincs: { verifierPk: 48, verifierSig: 0 },
   /** HSS, Keycard set (L = 2, LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2): raw RFC 8554 key and signature */
   hss: { verifierPk: 52, verifierSig: 5_212 },
+  /** ML-DSA-65p: verifierPk = addresses of the key-data contracts (20 bytes each, 1 to 8), see keydata.ts */
+  mldsa65p: { verifierPk: 0, verifierSig: 3_309 },
 };
 
 /** Whether `n` bytes is a valid verifierSig length for `scheme`. */
@@ -40,10 +42,11 @@ export function sigLengthOk(scheme: Scheme, n: number): boolean {
  * `uint8 scheme` passed to PQAccount.initialize. NOT fixed by SPEC v0: these values are this package's
  * proposal (0 left for "uninitialised"); align with contracts/ before deploying.
  */
-export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4 };
+export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4, mldsa65p: 5 };
 
 export function schemeOfVerifierPk(verifierPk: Hex): Scheme | undefined {
   const n = (verifierPk.length - 2) / 2;
+  if (n > 0 && n <= 160 && n % 20 === 0) return 'mldsa65p';
   return (Object.keys(SCHEME_SIZES) as Scheme[]).find((s) => SCHEME_SIZES[s].verifierPk === n);
 }
 

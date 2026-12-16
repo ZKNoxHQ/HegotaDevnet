@@ -14,8 +14,9 @@ import {
 } from "./account";
 import { evmAddressSync, type Chain, type EvmSigner, type RawReceipt } from "./chain";
 import { ledgerConfirmHint, ledgerErrorMessage } from "./ledger";
-import { MAX_VERIFY_GAS, rawPkSize, SIZES } from "./sizes";
+import { DIRECT_8141, MAX_VERIFY_GAS, rawPkSize, SHRINCS_SL_SIG_BYTES, sigLengthOk, SIZES } from "./sizes";
 import type { Backend, Call, PQSigner, Scheme, StepFn } from "./types";
+import { depositGasEstimate, encodeDeposit, planKeyData, type KeyDataPlan } from "./keydata";
 
 export interface SignerInfo {
   signer: PQSigner;
@@ -24,6 +25,12 @@ export interface SignerInfo {
   rawPk: Uint8Array;
   verifierPk: Uint8Array;
   pkHash: Hex;
+  /** SHRINCS: length of the NEXT signature (stateful leaf depth or stateless), needed before signing a 8141 frame tx. */
+  nextSigLength?: () => Promise<number>;
+  /** Stateful signers: human-readable counter state (signatures used / left). */
+  stateNote?: () => Promise<string>;
+  /** ML-DSA-65p: the key-data contracts (verifierPk = their addresses); deposited by ensureKeyData. */
+  keyData?: KeyDataPlan;
 }
 
 export type AccountRoute = "8141" | "7702";
@@ -38,17 +45,32 @@ export const toHexAny = (v: Hex | Uint8Array): Hex => (typeof v === "string" ? v
 const fmtBytes = (n: number) => `${n.toLocaleString("en-US")} bytes`;
 const short = (h: string, n = 18) => (h.length > 2 * n + 3 ? `${h.slice(0, n)}…${h.slice(-n + 2)}` : h);
 
-export async function describeSigner(backend: Backend, signer: PQSigner): Promise<SignerInfo> {
+export async function describeSigner(
+  backend: Backend,
+  signer: PQSigner,
+  extras: Pick<SignerInfo, "nextSigLength" | "stateNote"> = {},
+  opts: { keyDataFactory?: Address | "" } = {},
+): Promise<SignerInfo> {
   const rawPk = await signer.getPublicKey();
   const expectRaw = rawPkSize(signer.scheme, signer.kind);
   if (rawPk.length !== expectRaw) {
     throw new Error(`raw key of ${rawPk.length} bytes, expected ${expectRaw} for ${SIZES[signer.scheme].label} (${signer.kind})`);
   }
+  if (signer.scheme === "mldsa65p") {
+    // the expanded key is the ML-DSA-65 verifierPk; on chain it is replaced by the addresses of its key-data contracts
+    if (!opts.keyDataFactory || !isAddress(opts.keyDataFactory))
+      throw new Error("ML-DSA-65p: KeyDataFactory address unknown (run DeployMldsa65p.s.sol, or set it in \"Network & contracts\")");
+    const keyBytes = backend.sdk.toVerifierPk("mldsa65", rawPk);
+    if (keyBytes.length !== SIZES.mldsa65.verifierPk) throw new Error(`ML-DSA-65 expanded key of ${keyBytes.length} bytes, expected ${SIZES.mldsa65.verifierPk}`);
+    const keyData = planKeyData(opts.keyDataFactory, bytesToHex(keyBytes));
+    const verifierPk = hexToBytes(keyData.verifierPk);
+    return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), keyData, ...extras };
+  }
   const verifierPk = backend.sdk.toVerifierPk(signer.scheme, rawPk);
   if (verifierPk.length !== SIZES[signer.scheme].verifierPk) {
     throw new Error(`verifierPk of ${verifierPk.length} bytes, expected ${SIZES[signer.scheme].verifierPk}`);
   }
-  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk) };
+  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), ...extras };
 }
 
 /** Signe un hash de 32 octets et renvoie la signature au format vérifieur, avec contrôle de taille. */
@@ -65,9 +87,13 @@ export async function signForVerifier(backend: Backend, info: SignerInfo, hash: 
     throw new Error(msg, { cause: e });
   }
   const verifierSig = backend.sdk.toVerifierSig(info.scheme, raw);
-  const expect = SIZES[info.scheme].verifierSig;
-  if (verifierSig.length !== expect) throw new Error(`verifierSig of ${verifierSig.length} bytes, expected ${expect}`);
-  onStep({ label: "Signature", value: `raw ${fmtBytes(raw.length)}, verifier format ${fmtBytes(verifierSig.length)}`, kind: "info" });
+  if (!sigLengthOk(info.scheme, verifierSig.length)) {
+    throw new Error(`verifierSig of ${verifierSig.length} bytes: not a valid ${SIZES[info.scheme].label} signature length`);
+  }
+  const kindNote =
+    info.scheme === "ethshrincs" ? (verifierSig.length === SHRINCS_SL_SIG_BYTES ? " (stateless)" : " (stateful)") : info.scheme === "hss" ? " (one HSS index used)" : "";
+  onStep({ label: "Signature", value: `raw ${fmtBytes(raw.length)}, verifier format ${fmtBytes(verifierSig.length)}${kindNote}`, kind: "info" });
+  if (info.stateNote) onStep({ label: "Signer state", value: await info.stateNote(), kind: "info" });
   return verifierSig;
 }
 
@@ -125,6 +151,35 @@ async function sendAndWait(chain: Chain, cfg: AppConfig, signer: EvmSigner, req:
 }
 
 /**
+ * ML-DSA-65p: deposits the key-data contracts that have no code yet (one tx per chunk to KeyDataFactory, paid by
+ * `payer`). About 29.6M gas per 19,056-byte chunk (EIP-8037 code deposit), once per key: a key already on chain
+ * costs nothing. No-op for the other schemes.
+ */
+export async function ensureKeyData(p: { chain: Chain; cfg: AppConfig; info: SignerInfo; payer: EvmSigner; onStep: StepFn }) {
+  const plan = p.info.keyData;
+  if (p.info.scheme !== "mldsa65p") return;
+  if (!plan) throw new Error("ML-DSA-65p signer without key-data plan: activate the signer again");
+  for (const [i, c] of plan.chunks.entries()) {
+    const code = await p.chain.getCode(c.address);
+    const n = (c.data.length - 2) / 2;
+    if (code !== "0x") {
+      const same = code.toLowerCase() === concat(["0x00", c.data]).toLowerCase();
+      p.onStep({ label: `Key chunk ${i + 1}/${plan.chunks.length}`, value: `${c.address}: ${same ? "already on chain" : "UNEXPECTED code"}`, kind: same ? "ok" : "error" });
+      if (!same) throw new Error(`key-data address ${c.address} holds other code`);
+      continue;
+    }
+    p.onStep({
+      label: `Key chunk ${i + 1}/${plan.chunks.length}`,
+      value: `deposit of ${fmtBytes(n)} at ${c.address} via ${plan.factory}, ≈ ${depositGasEstimate(n).toLocaleString("en-US")} gas (once per key)`,
+      kind: "warn",
+    });
+    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.factory, data: encodeDeposit(c.data) }, p.onStep);
+    const after = await p.chain.getCode(c.address);
+    if (after.toLowerCase() !== concat(["0x00", c.data]).toLowerCase()) throw new Error(`key chunk ${i + 1}: no code at ${c.address} after the deposit`);
+  }
+}
+
+/**
  * Route (a) : compte 8141 dédié = `new PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier)`,
  * frameOps lu sur l'implémentation configurée ; payé par une clé ECDSA ordinaire (`funder`).
  */
@@ -135,6 +190,7 @@ export async function deployAccount8141(p: {
   if (!p.bytecode) throw new Error("PQAccount bytecode missing from the build: run forge build in contracts/ (or npm run snapshot-artifact -w front) and rebuild the front");
   const frameOps = await p.chain.readFrameOps(impl);
   p.onStep({ label: "frameOps (read from implementation)", value: frameOps, kind: "info" });
+  await ensureKeyData({ chain: p.chain, cfg: p.cfg, info: p.info, payer: p.funder, onStep: p.onStep });
   const init = initParams(p.cfg, p.info);
   p.onStep({ label: "Constructor", value: `scheme ${init.schemeId}, pkHash ${short(init.pkHash)}, relayVerifier ${init.relayVerifier}, proofVerifier ${init.proofVerifier}`, kind: "info" });
   p.onStep({ label: "Deployer", value: evmAddressSync(p.funder), kind: "info" });
@@ -151,6 +207,7 @@ export async function deployAccount8141(p: {
 export async function delegate7702(p: { chain: Chain; cfg: AppConfig; info: SignerInfo; eoa: EvmSigner; onStep: StepFn }): Promise<AccountInfo> {
   const impl = needAddress(p.cfg.pqAccountImpl, "PQAccount implementation address");
   const address = evmAddressSync(p.eoa);
+  await ensureKeyData({ chain: p.chain, cfg: p.cfg, info: p.info, payer: p.eoa, onStep: p.onStep });
   const init = encodeInitialize(initParams(p.cfg, p.info));
   p.onStep({ label: "EOA", value: address, kind: "info" });
   p.onStep({ label: "7702 authorization", value: `delegation to ${impl} (executor = self, nonce = tx nonce + 1)`, kind: "info" });
@@ -188,6 +245,7 @@ export async function sendFrameTx(p: {
   backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; account: AccountInfo; calls: Call[]; onStep: StepFn;
 }) {
   const { backend, chain, info, onStep } = p;
+  if (DIRECT_8141[info.scheme] === "none") throw new Error(`${SIZES[info.scheme].label} has no 8141 PROOF verifier: use the sponsored 8141 route or the relayer`);
   const proofVerifier = needAddress(p.cfg.verifiers[info.scheme].proofVerifier, `${SIZES[info.scheme].label} PROOF verifier address`);
   const [nonce, fees] = await Promise.all([chain.getNonce(p.account.address), chain.getFees()]);
   onStep({
@@ -195,7 +253,11 @@ export async function sendFrameTx(p: {
     value: `nonce ${nonce}, base fee ${formatGwei(fees.baseFeePerGas)} gwei, tip ${formatGwei(fees.maxPriorityFeePerGas)} gwei`,
     kind: "info",
   });
-  const sigLength = SIZES[info.scheme].verifierSig;
+  // SHRINCS: the PROOF frame gas depends on the signature length, which depends on the signer's next counter
+  const sigLength = info.nextSigLength ? await info.nextSigLength() : SIZES[info.scheme].verifierSig;
+  if (info.scheme === "ethshrincs") {
+    onStep({ label: "Next SHRINCS signature", value: sigLength === SHRINCS_SL_SIG_BYTES ? `stateless, ${fmtBytes(sigLength)} (over MAX_VERIFY_GAS: the public RPC rejects it)` : `stateful, ${fmtBytes(sigLength)}`, kind: sigLength === SHRINCS_SL_SIG_BYTES ? "warn" : "info" });
+  }
   const built = backend.frametx.buildPqFrameTx({
     chainId: BigInt(p.chainId), sender: p.account.address, nonce, fees, proofVerifier,
     verifierPk: info.verifierPk, sigLength, calls: p.calls,
@@ -209,8 +271,14 @@ export async function sendFrameTx(p: {
       kind: prefix.execution > MAX_VERIFY_GAS ? "warn" : "info",
     });
   }
+  if (info.scheme === "ethshrincs" && (sigLength === SHRINCS_SL_SIG_BYTES || (prefix && prefix.execution > MAX_VERIFY_GAS))) {
+    throw new Error("this SHRINCS signature does not fit under MAX_VERIFY_GAS (stateless): use the sponsored 8141 route or the relayer. Nothing signed.");
+  }
   const sigHash = toHexAny(backend.frametx.computeSigHash(built));
   const verifierSig = await signForVerifier(backend, info, sigHash, onStep);
+  if (verifierSig.length !== sigLength) {
+    throw new Error(`signature of ${verifierSig.length} bytes, ${sigLength} expected (counter moved in the meantime?): nothing sent, retry`);
+  }
   const proof = concat([info.verifierPk, verifierSig]);
   onStep({ label: "Proof", value: `verifierPk ‖ verifierSig = ${fmtBytes(proof.length)}`, kind: "info" });
   const tx = backend.frametx.attachProof(built, proof) ?? built;
@@ -219,11 +287,13 @@ export async function sendFrameTx(p: {
   onStep({ label: "Encoded tx (type 0x06)", value: `${fmtBytes(size)} : ${short(raw, 40)}`, kind: "info" });
   const txHash = toHexAny(backend.frametx.computeTxHash(tx));
   onStep({ label: "Computed hash", value: txHash, kind: "hash" });
-  onStep({
-    label: "Mempool",
-    value: `PQ verification in the validation prefix exceeds MAX_VERIFY_GAS = ${MAX_VERIFY_GAS.toLocaleString("en-US")}: the public RPC may reject the tx.`,
-    kind: "warn",
-  });
+  if (!prefix || prefix.execution > MAX_VERIFY_GAS) {
+    onStep({
+      label: "Mempool",
+      value: `PQ verification in the validation prefix exceeds MAX_VERIFY_GAS = ${MAX_VERIFY_GAS.toLocaleString("en-US")}: the public RPC may reject the tx.`,
+      kind: "warn",
+    });
+  }
   const sent = await chain.sendRawTransaction(raw);
   onStep({ label: "Hash returned by the RPC", value: sent, kind: sent.toLowerCase() === txHash.toLowerCase() ? "hash" : "warn" });
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });

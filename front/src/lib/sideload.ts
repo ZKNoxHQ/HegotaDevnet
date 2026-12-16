@@ -143,7 +143,11 @@ export interface MapSizes {
 /** Data and install-params sizes from a GNU ld map (symbols _nvram_data/_envram_data, _install_parameters/_einstall_parameters). */
 export function parseAppMap(text: string): MapSizes {
   const sym = (name: string): number | undefined => {
-    const m = new RegExp(`^\\s*0x([0-9a-f]+)\\s+${name}\\b`, "im").exec(text) ?? new RegExp(`0x([0-9a-f]+)\\s+${name}\\s*=`, "i").exec(text);
+    const m =
+      new RegExp(`^\\s*0x([0-9a-f]+)\\s+${name}\\b`, "im").exec(text) ??
+      new RegExp(`0x([0-9a-f]+)\\s+${name}\\s*=`, "i").exec(text) ??
+      // lld (LLVM) map: "VMA LMA Size Align Out In Symbol", e.g. "c0de7400 c0de7400 0 1   _nvram_data = ."
+      new RegExp(`^\\s*([0-9a-f]+)\\s+[0-9a-f]+\\s+[0-9a-f]+\\s+\\d+\\s+${name}\\s*=`, "im").exec(text);
     return m ? parseInt(m[1], 16) : undefined;
   };
   const nv = sym("_nvram_data");

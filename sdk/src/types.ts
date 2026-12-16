@@ -1,4 +1,5 @@
-export type Scheme = "mldsa65" | "falcon1024" | "ethshrincs" | "hss";
+/** mldsa65p = ML-DSA-65 with the expanded key stored on chain (scheme 5): same keys and signatures as mldsa65. */
+export type Scheme = "mldsa65" | "falcon1024" | "ethshrincs" | "hss" | "mldsa65p";
 
 export interface PQSigner {
   scheme: Scheme;

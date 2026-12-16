@@ -55,6 +55,7 @@ import {
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
+import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -71,7 +72,7 @@ let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
-  if (scheme !== 'mldsa65' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
+  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
   const rpcUrl = need('RPC_URL');
   const deployer = privateKeyToAccount(need('PRIVATE_KEY') as Hex);
   if (env.ADDRESS && env.ADDRESS.toLowerCase() !== deployer.address.toLowerCase())
@@ -98,14 +99,23 @@ async function main() {
   const shr = scheme === 'ethshrincs';
   // HSS (scheme 4) : implémentation V3 (accepte les schémas 1 à 4) et vérifieur ERC-7913 seul (pas de vérifieur PROOF)
   const isHss = scheme === 'hss';
-  const implementation = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.implementation] : isHss ? dep.pqAccountImplementationV3 : dep.pqAccountImplementation) as Address;
-  const relayVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.relayVerifier] : isHss ? dep.hss_7913 : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
-  const proofVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.proofVerifier] : isHss ? '0x0000000000000000000000000000000000000000' : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
+  // ML-DSA-65p (scheme 5) : implémentation V4, vérifieur ERC-7913 à clé stockée, pas de vérifieur PROOF
+  const isP = scheme === 'mldsa65p';
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  // Audit 2026-12-16 : l'implémentation V5 (ERC-1271 lié au compte, rotateKey, schémas 1 à 5) est préférée.
+  const v5 = dep.pqAccountImplementationV5 as Address | undefined;
+  if (!v5) console.warn('⚠ pqAccountImplementationV5 absent : implémentation SANS les correctifs d\'audit (lance contracts/script/DeployAccountV5.s.sol)');
+  const implementation = v5 ?? (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.implementation] : isHss ? dep.pqAccountImplementationV3 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.implementation] : dep.pqAccountImplementation) as Address;
+  const relayVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
+  const proofVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.proofVerifier] : isHss || isP ? ZERO : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
+  const implKey = v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : isP ? 'pqAccountImplementationV4' : 'pqAccountImplementation';
   const needed: Record<string, string> = isHss
-    ? { pqAccountImplementationV3: implementation, hss_7913: relayVerifier }
-    : { pqAccountImplementation: implementation, relayVerifier, proofVerifier };
+    ? { [implKey]: implementation, hss_7913: relayVerifier }
+    : isP
+      ? { [implKey]: implementation, mldsa65p_7913: relayVerifier, keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
+      : { [implKey]: implementation, relayVerifier, proofVerifier };
   for (const [k, v] of Object.entries(needed)) {
-    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : ''}`);
+    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : isP ? ' : lance contracts/script/DeployMldsa65p.s.sol' : ''}`);
     if (((await pub.getCode({ address: v as Address })) ?? '0x') === '0x')
       throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : relance Deploy.s.sol avec --skip-simulation`);
   }
@@ -118,7 +128,7 @@ async function main() {
   const eoaKey = generatePrivateKey();
   const eoaAccount = privateKeyToAccount(eoaKey);
   const eoa = createWalletClient({ chain, transport, account: eoaAccount });
-  const pqSeed = bytesToHex(randomBytes(scheme === 'mldsa65' ? 32 : 48)); // noble : 48 o pour Falcon, 32 o pour ML-DSA ; SHRINCS 48 o
+  const pqSeed = bytesToHex(randomBytes(scheme === 'mldsa65' || isP ? 32 : 48)); // noble : 48 o pour Falcon, 32 o pour ML-DSA ; SHRINCS 48 o
   const device = shr ? await shrincsDevice() : undefined; // SIGNER=speculos|ledger
   const shrincs = shr
     ? (device ?? (await shrincsSoftware(pqSeed, resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}-state.json`))))
@@ -131,9 +141,19 @@ async function main() {
     console.log(`signer HSS : ${h.where}`);
     signer = h.signer;
   } else signer = shrincs ? shrincs.signer : nobleSigner(scheme, hexToBytes(pqSeed));
-  const verifierPkBytes = toVerifierPk(scheme, await signer.getPublicKey());
-  const verifierPk = bytesToHex(verifierPkBytes);
-  const pkh = pkHash(verifierPkBytes) as Hex;
+  let verifierPk: Hex;
+  let pkh: Hex;
+  if (isP) {
+    // la clé étendue (38 112 o) est déposée on-chain une fois ; le compte ne connaît que les adresses des morceaux
+    step('1a. Dépôt de la clé ML-DSA-65 étendue on-chain (KeyDataFactory)');
+    const k = await depositMldsa65pKey({ pub, wallet: relayer, factory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] as Address, signer, gas, name: 'EOA' });
+    verifierPk = k.verifierPk;
+    pkh = k.pkHash;
+  } else {
+    const verifierPkBytes = toVerifierPk(scheme, await signer.getPublicKey());
+    verifierPk = bytesToHex(verifierPkBytes);
+    pkh = pkHash(verifierPkBytes) as Hex;
+  }
   const to = (env.TO as Address | undefined) ?? privateKeyToAccount(generatePrivateKey()).address;
   const out = resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}.json`);
   mkdirSync(dirname(out), { recursive: true });

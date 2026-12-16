@@ -45,6 +45,17 @@ describe("SHRINCS vs the reference implementation", () => {
 });
 
 describe("shrincsSigner", () => {
+  it("audit 2026-12-16: without a state store, two signers of one seed never share a stateful leaf", async () => {
+    const seed = new Uint8Array(48).fill(7);
+    const a = shrincsSigner(seed, { depth: 2 });
+    const b = shrincsSigner(seed, { depth: 2 }); // "after a restart"
+    const pk = await a.getPublicKey();
+    const s1 = await a.signHash(new Uint8Array(32).fill(1));
+    const s2 = await b.signHash(new Uint8Array(32).fill(2));
+    expect(s1.length).toBe(5_777); // stateless only
+    expect(s2.length).toBe(5_777);
+    expect(shrincsVerify(pk, new Uint8Array(32).fill(1), s1)).toBe(true);
+  });
   it("commits the counter before signing, then falls back to stateless", async () => {
     const seed = new Uint8Array(48).fill(7);
     const state = memoryShrincsState();

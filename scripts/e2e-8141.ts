@@ -72,6 +72,7 @@ import {
 } from '../frametx/src/index.ts';
 import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
+import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -88,7 +89,7 @@ let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
-  if (scheme !== 'mldsa65' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
+  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
   const rpcUrl = need('RPC_URL');
   const sponsorKey = need('PRIVATE_KEY') as Hex;
   const sponsor = privateKeyToAccount(sponsorKey);
@@ -118,20 +119,24 @@ async function main() {
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
   // HSS (scheme 4) : vérifieur ERC-7913 seul, pas de vérifieur PROOF (la route sponsorisée n'en a pas besoin)
   const isHss = scheme === 'hss';
-  const relayKey = isHss ? 'hss_7913' : scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
+  // ML-DSA-65p (scheme 5) : vérifieur ERC-7913 à clé stockée et KeyDataFactory, pas de vérifieur PROOF
+  const isP = scheme === 'mldsa65p';
+  const relayKey = isP ? MLDSA65P_DEPLOYMENT_KEYS.relayVerifier : isHss ? 'hss_7913' : scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
   const proofKey = scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.proofVerifier : scheme === 'mldsa65' ? 'mldsa65Proof' : 'falcon1024Proof';
-  const need8141: Record<string, string> = isHss
+  const need8141: Record<string, string> = isP
+    ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey], keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
+    : isHss
     ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey] }
     : { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV2: dep.pqAccountImplementationV2, [relayKey]: dep[relayKey], [proofKey]: dep[proofKey] };
   for (const [k, v] of Object.entries(need8141)) {
-    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${scheme === 'ethshrincs' ? 'DeployShrincs' : isHss ? 'DeployHss' : 'DeploySponsored'}.s.sol`);
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${scheme === 'ethshrincs' ? 'DeployShrincs' : isHss ? 'DeployHss' : isP ? 'DeployMldsa65p' : 'DeploySponsored'}.s.sol`);
     const code = (await pub.getCode({ address: v as Address })) ?? '0x';
     if (code === '0x') throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : déploiement incomplet (relance avec --skip-simulation)`);
     ok(`${k} ${v} : ${(code.length - 2) / 2} octets de code`);
   }
   const frameOps = dep.frameOpsV2 as Address;
   const relayVerifier = dep[relayKey] as Address;
-  const proofVerifier = (isHss ? '0x0000000000000000000000000000000000000000' : dep[proofKey]) as Address;
+  const proofVerifier = (isHss || isP ? '0x0000000000000000000000000000000000000000' : dep[proofKey]) as Address;
   const sponsorCode = (await pub.getCode({ address: sponsor.address })) ?? '0x';
   if (sponsorCode !== '0x') throw new Error(`le sponsor ${sponsor.address} a du code (${sponsorCode.slice(0, 10)}…) : il faut une EOA sans code (code par défaut 8141)`);
   ok(`sponsor sans code (code par défaut), solde ${eth(await pub.getBalance({ address: sponsor.address }))}`);
@@ -143,6 +148,8 @@ async function main() {
     throw new Error(`${artifact} ne contient pas verifySponsored : relance \`forge build\``);
   if (isHss && !art.abi.some((x: { name?: string }) => x.name === 'SCHEME_HSS'))
     throw new Error(`${artifact} n'accepte pas le schéma 4 (HSS) : relance \`forge build\` avec le PQAccount à jour`);
+  if (isP && !art.abi.some((x: { name?: string }) => x.name === 'SCHEME_MLDSA65P'))
+    throw new Error(`${artifact} n'accepte pas le schéma 5 (ML-DSA-65p) : relance \`forge build\` avec le PQAccount à jour`);
 
   // ---- clés PQ de A et B
   const keysFile = env.KEYS_FILE ?? resolve(root, isHss ? `e2e-out/8141-hss-${env.HSS_SIGNER ?? 'soft'}-keys.json` : `e2e-out/8141-${scheme}-keys.json`);
@@ -155,7 +162,7 @@ async function main() {
       keys = undefined;
     }
   }
-  const seedLen = scheme === 'mldsa65' ? 32 : 48; // noble : 48 o pour Falcon-1024, 32 o pour ML-DSA-65 ; SHRINCS : 48 o
+  const seedLen = scheme === 'mldsa65' || isP ? 32 : 48; // noble : 48 o pour Falcon-1024, 32 o pour ML-DSA-65 ; SHRINCS : 48 o
   keys ??= { chainId: chainId.toString(), frameOps, A: { seed: bytesToHex(randomBytes(seedLen)) }, B: { seed: bytesToHex(randomBytes(seedLen)) } };
   const save = () => {
     mkdirSync(dirname(keysFile), { recursive: true });
@@ -176,9 +183,15 @@ async function main() {
       console.log(`signer HSS de ${name} : ${h.where}`);
       signer = h.signer;
     } else signer = nobleSigner(scheme, hexToBytes(seed));
+    if (isP) {
+      // clé étendue déposée on-chain (une fois par clé : un compte déjà créé la retrouve sans rien payer)
+      const k = await depositMldsa65pKey({ pub, wallet, factory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] as Address, signer, gas, name });
+      return { signer, verifierPk: k.verifierPk, pkHash: k.pkHash };
+    }
     const verifierPk = toVerifierPk(scheme, await signer.getPublicKey());
     return { signer, verifierPk: bytesToHex(verifierPk), pkHash: pkHash(verifierPk) as Hex };
   };
+  if (isP) step('0b. Clés ML-DSA-65 étendues de A et B déposées on-chain (KeyDataFactory)');
   const kA = await material(keys.A.seed, 'A');
   const kB = await material(keys.B.seed, 'B');
   if (device && keys.A.account) {

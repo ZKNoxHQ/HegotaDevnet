@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { parseEther } from "viem";
 import type { AppConfig } from "../config";
 import type { Chain, EvmSigner } from "../lib/chain";
 import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
-import { MAX_VERIFY_GAS } from "../lib/sizes";
+import { DIRECT_8141, MAX_VERIFY_GAS, SIZES } from "../lib/sizes";
 import type { Backend } from "../lib/types";
 import { EcdsaPicker, Field, Section, StepsView, useRunner, Warn } from "./common";
 
@@ -27,6 +27,12 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   const [sponsor, setSponsor] = useState<EvmSigner | null>(null);
   const [nonce, setNonce] = useState("");
   const r = useRunner();
+  const direct = info ? DIRECT_8141[info.scheme] : "over-cap";
+  // SHRINCS fits the direct route; HSS has no PROOF verifier
+  useEffect(() => {
+    if (direct === "ok") setRoute("8141");
+    else if (direct === "none") setRoute((x) => (x === "8141" ? (sponsoredAvailable ? "8141s" : "relayer") : x));
+  }, [direct, sponsoredAvailable]);
 
   const disabled = !info ? "Pick a signer first (step 2)." : !account ? "Create or select an account first (step 3)." : !chain || chainId === null ? "RPC unavailable." : undefined;
 
@@ -55,7 +61,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   }
 
   return (
-    <Section n={4} title="Envoi" disabled={disabled}>
+    <Section n={4} title="Send" disabled={disabled}>
       <div className="radios">
         <strong>Operation</strong>
         <label>
@@ -88,8 +94,8 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
           8141 sponsored
         </label>
         <label>
-          <input type="radio" name="sendroute" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          8141 frame tx (PQ PROOF)
+          <input type="radio" name="sendroute" checked={route === "8141"} disabled={direct === "none"} onChange={() => setRoute("8141")} />
+          8141 frame tx (PQ PROOF){direct === "none" ? " (n/a)" : ""}
         </label>
         <label>
           <input type="radio" name="sendroute" checked={route === "relayer"} onChange={() => setRoute("relayer")} />
@@ -107,15 +113,22 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
             {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool).
           </p>
           <Warn>
-            Requires an account created with the V2 implementation (PQFrameOps V2, <code>pqAccountImplementationV2</code>). The sponsor
+            Requires an account created with the V2 or V3 implementation (PQFrameOps V2, <code>pqAccountImplementationV2/V3</code>). The sponsor
             signs a raw hash, so it must be a local key (not an injected wallet); its balance must cover <code>max_fee</code>.
           </Warn>
           <EcdsaPicker id="sponsor" value={sponsor} onChange={setSponsor} keyHint="sponsor key (pays the gas, signs the sig hash)" />
         </>
+      ) : route === "8141" && direct === "ok" ? (
+        <Warn level="info">
+          Direct 8141: PROOF frame <code>ZKNOX_shrincs_proof</code> (pk ‖ SHRINCS signature) · VERIFY <code>verify()</code> · SENDER{" "}
+          <code>execute</code>. A stateful SHRINCS signature verifies in about 70,000 gas, so the validation prefix stays under the{" "}
+          {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool: no sponsor, no relayer, the account pays its own gas.
+          Once the stateful signatures are used up (stateless, about 410,000 gas), use the sponsored route or the relayer.
+        </Warn>
       ) : route === "8141" ? (
         <Warn>
-          {info ? (info.scheme === "mldsa65" ? "ML-DSA-65" : "Falcon-1024") : "PQ"} verification in the PROOF frame costs far more than the
-          {MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules: the public RPC rejects it
+          {info ? SIZES[info.scheme].label : "PQ"} verification in the PROOF frame costs far more than the
+          {" "}{MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules: the public RPC rejects it
           (txErrorVerifyGasExceeded). You need a node or mempool that accepts it outside the public rules.
         </Warn>
       ) : (

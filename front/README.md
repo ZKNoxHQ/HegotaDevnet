@@ -63,7 +63,7 @@ L'UI est en anglais. Le build (`npm run build -w front` → `front/dist`) est pu
 
 ## Sideload des apps Ledger (section « Ledger apps »)
 
-Installe ZKNOX-HW-FALCON et ECML depuis le navigateur, sans Ledger Live, comme https://zknox.com/sideloader.html (même
+Installe ZKNOX-HW-FALCON, ECML-Signer, ZKNOX SHRINCS et ZKNOX HSS depuis le navigateur, sans Ledger Live, comme https://zknox.com/sideloader.html (même
 paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API level, CA de test « clé privée = 1 »).
 `src/lib/sideload.ts` est un portage TypeScript de ledgerblue 0.1.58 (`loadApp --tlv`, SCP v2/v3, `setupCustomCA`) ;
 `src/test/sideload.test.ts` vérifie que le flux d'APDU chiffrés est identique octet pour octet à celui de ledgerblue
@@ -71,12 +71,38 @@ paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API lev
 
 - Appareil déverrouillé, sur le dashboard ; WebHID (Chrome/Edge). L'appareil demande d'autoriser le manager inconnu et
   marque l'app comme non authentique (normal pour un sideload), sauf avec une custom CA enrôlée.
-- Binaires : `npm run import-ledger-app -w front -- <repo de l'app> falcon1024` (ou `ecml`) après `make TARGET=nanos2|stax|flex`,
+- Binaires : `npm run import-ledger-app -w front -- <repo de l'app> falcon1024` (ou `ecml`, `shrincs`, `hss`) après `make TARGET=nanos2|stax|flex`,
   copie `build/<target>/bin/app.hex`, `app.map` et `app_load_params.json` s'il existe dans `public/apps/<id>/<appareil>/` et met
   à jour `public/apps/catalog.json`. Committer `front/public/apps/` : Netlify les sert tels quels. Sans
   `app_load_params.json`, l'API level et les flags se saisissent dans « Custom app ».
+- Builds fournis : les 4 apps compilées avec le Ledger secure SDK **v27.5.2 (API level 27)** pour Nano S Plus, Nano X,
+  Stax, Flex et Apex P (sauf ZKNOX-HW-FALCON sur Nano X : dépassement .bss connu, ne linke pas). L'OS de l'appareil doit
+  accepter l'API level 27 (firmware récent), sinon recompiler avec le SDK correspondant. Chaque build porte
+  `app.sha256` : le front recalcule le hash avant d'installer et refuse s'il diffère (c'est aussi le hash affiché par
+  l'appareil). `src/test/catalog.test.ts` vérifie map / params / hash des 19 builds ; les params ont été recoupés avec
+  `bin/app.apdu` du SDK.
 - Custom CA (mode recovery) : « Enroll test CA » enrôle la clé publique G (clé privée 1, publique : devnet seulement) ;
   cocher ensuite « use the ZKNOX test custom CA » pour charger et signer avec elle.
+
+## SHRINCS et HSS (schémas 3 et 4, signatures à état)
+
+- Choix du schéma : ML-DSA-65 (1), Falcon-1024 (2), SHRINCS (3, `ethshrincs`), HSS (4). Il faut l'implémentation
+  `pqAccountImplementationV3` (lue dans le JSON de déploiement, prioritaire sur V2/V1) et les vérifieurs `shrincs_7913`,
+  `shrincsProof`, `hss_7913`. HSS n'a pas de vérifieur PROOF : route sponsorisée 8141 ou relayer uniquement.
+- SHRINCS : clé 48 o ; les 33 premières signatures (arbre déséquilibré, profondeur 32) font 548 + 16(p−1) o et tiennent
+  sous MAX_VERIFY_GAS, donc **8141 direct sans sponsor**. Ensuite (ou clé restaurée sans compteur) signatures sans état de
+  5 777 o : le front refuse le 8141 direct avant de signer et propose sponsor / relayer.
+- HSS : clé 52 o, signature 5 212 o, 1 024 signatures ; le compteur est écrit avant chaque signature.
+- Signers : logiciel (« software », clé dans le keystore du navigateur), Ledger (apps SHRINCS : 4 slots, compteur dans
+  l'appareil ; ZKNOX HSS : clé générée sur l'appareil, génération lancée automatiquement si vide, renouvellement de
+  l'arbre du bas tous les 32).
+- Keystore navigateur (`src/lib/keystore.ts`) : IndexedDB `pqh-keystore`, écritures `durability: "strict"`, verrou Web
+  Locks par clé (deux onglets ne signent pas en même temps), compteur strictement croissant (une régression est refusée),
+  doublon de seed refusé, `navigator.storage.persist()` demandé. Ne pas copier une seed dans un autre navigateur ou
+  profil : deux copies = réutilisation d'index = clé compromise. Import d'une seed : HSS exige le compteur ; SHRINCS sans
+  compteur = sans état uniquement.
+- Keycard (HSS) : pas accessible depuis un navigateur (pas de PC/SC, WebUSB bloque la classe smart card, Web NFC ne fait
+  que du NDEF). Utiliser le SDK Node (`keycardHssSigner`) ou le Ledger.
 
 ## Mode mock
 

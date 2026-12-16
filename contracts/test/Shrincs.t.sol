@@ -195,10 +195,15 @@ contract ShrincsTest is Test {
         assertEq(ShrincsTarget(TARGET).last(), 42);
         assertEq(a.relayNonce(), 1);
 
-        // ERC-1271 with the stateless signature of the same digest
+        // ERC-1271 checks messageDigest(hash) (audit 2026-12-16): a signature of the raw relay digest is refused,
+        // a stateless signature of messageDigest(hash) is accepted
         bytes memory sl = vm.parseJsonBytes(j, ".relay.verifierSigStateless");
-        assertEq(a.isValidSignature(digest, abi.encode(pk, sl)), bytes4(0x1626ba7e));
-        assertEq(a.isValidSignature(digest, abi.encode(pk, _flip(sl, 77))), bytes4(0xffffffff));
+        assertEq(a.isValidSignature(digest, abi.encode(pk, sl)), bytes4(0xffffffff));
+        string memory e = vm.readFile("test/vectors/erc1271_vectors.json");
+        bytes32 h = vm.parseJsonBytes32(e, ".hash");
+        bytes memory ms = vm.parseJsonBytes(e, ".ethshrincs.verifierSig");
+        assertEq(a.isValidSignature(h, abi.encode(pk, ms)), bytes4(0x1626ba7e));
+        assertEq(a.isValidSignature(h, abi.encode(pk, _flip(ms, 77))), bytes4(0xffffffff));
     }
 
     function test_initialize_schemes() public {
@@ -209,7 +214,7 @@ contract ShrincsTest is Test {
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(0, keccak256(pk), address(v7913), address(vproof));
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.initialize(5, keccak256(pk), address(v7913), address(vproof));
+        a.initialize(6, keccak256(pk), address(v7913), address(vproof));
         a.initialize(4, keccak256(pk), address(v7913), address(vproof)); // 4 = HSS, accepted
         vm.stopPrank();
         assertEq(impl.SCHEME_ETHSHRINCS(), 3);

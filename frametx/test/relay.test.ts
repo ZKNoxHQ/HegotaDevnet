@@ -108,3 +108,19 @@ test('selectors of the PQAccount ABI', () => {
     sel('executeRelayed((address,uint256,bytes)[],uint256,uint256,bytes,bytes)'),
   );
 });
+
+describe("audit 2026-12-16: ERC-1271 message digest",  () => {
+  test('matches PQAccount.messageDigest (contracts/test/vectors/erc1271_vectors.json)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const v = JSON.parse(readFileSync(new URL('../../contracts/test/vectors/erc1271_vectors.json', import.meta.url), 'utf8'));
+    const { messageDigest } = await import('../src/relay.ts');
+    expect(messageDigest(BigInt(v.chainId), v.account, v.hash)).toBe(v.messageDigest);
+    // bound to the account and the chain
+    expect(messageDigest(BigInt(v.chainId) + 1n, v.account, v.hash)).not.toBe(v.messageDigest);
+  });
+  test('encodes rotateKey', async () => {
+    const { encodeRotateKey } = await import('../src/relay.ts');
+    const data = encodeRotateKey(4, `0x${'11'.repeat(32)}`, `0x${'22'.repeat(20)}`, `0x${'00'.repeat(20)}`);
+    expect(data.length).toBe(2 + 8 + 4 * 64);
+  });
+});

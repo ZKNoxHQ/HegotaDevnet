@@ -399,13 +399,22 @@ export interface ShrincsStateStore {
 }
 
 /** In-memory store (tests, one-shot scripts). */
+/**
+ * In-memory counter. TESTS ONLY: it restarts at `start` with the process, which reuses one-time leaves (forgeable).
+ * Real keys need a store that survives restarts and is never shared or copied (file with fsync + rename, IndexedDB
+ * with a lock, the device itself).
+ */
 export function memoryShrincsState(start = 0): ShrincsStateStore & { value(): number } {
   let n = start;
   return { load: () => n, save: (v) => void (n = v), value: () => n };
 }
 
 export interface ShrincsSignerOptions extends Partial<ShrincsStructure> {
-  /** default: in-memory counter starting at 0 (only for throwaway keys) */
+  /**
+   * Persistent counter of the stateful leaves. WITHOUT a store the signer signs on the stateless path only
+   * (5,777 B): a counter that restarts at 0 (memory, a copied file, a second process) signs two messages with the
+   * same one-time leaf, and anyone can then forge signatures from the public data (audit 2026-12-16).
+   */
   state?: ShrincsStateStore;
   /** always sign on the stateless path (5,777 B) */
   stateless?: boolean;
@@ -416,6 +425,7 @@ export interface ShrincsSignerOptions extends Partial<ShrincsStructure> {
 /**
  * Software SHRINCS signer. Default tree: unbalanced, depth 32 (33 stateful signatures, 548 B for the first,
  * +16 B per signature), then stateless signatures (5,777 B). The key is computed once (~287k hashes).
+ * Stateful signatures only with `opts.state`; without it, every signature is stateless (safe, larger).
  */
 export function shrincsSigner(seed: Uint8Array, opts: ShrincsSignerOptions = {}): PQSigner & {
   structure: ShrincsStructure;
@@ -423,7 +433,8 @@ export function shrincsSigner(seed: Uint8Array, opts: ShrincsSignerOptions = {})
 } {
   const structure: ShrincsStructure = { shape: opts.shape ?? 0, depth: opts.depth ?? 32 };
   const { publicKey, secretKey } = shrincsKeygen(seed, structure);
-  const state = opts.state ?? memoryShrincsState();
+  // no store: stateless only (a default in-memory counter would reuse leaves after a restart)
+  const state = opts.state;
   let queue: Promise<unknown> = Promise.resolve();
   return {
     scheme: "ethshrincs",
@@ -437,9 +448,9 @@ export function shrincsSigner(seed: Uint8Array, opts: ShrincsSignerOptions = {})
       assertLen(hash, 32, "hash");
       // one signature at a time: the counter read / commit pair must not interleave
       const run = queue.then(async () => {
-        const ctr = opts.stateless ? undefined : await state.load();
+        const ctr = opts.stateless || !state ? undefined : await state.load();
         if (ctr !== undefined && shrincsLeafSelect(structure, ctr)) {
-          await state.save(ctr + 1);
+          await state!.save(ctr + 1);
           opts.onSign?.(ctr);
           return shrincsSignStateful(secretKey, ctr, hash);
         }

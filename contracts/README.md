@@ -109,7 +109,13 @@ déployé (constructeur) : 10,85 M. Prévoir un gas limit de bloc ≥ 40 M.
 - `disableEcdsa()` : `msg.sender == address(this)` ; `SETSELFDELEGATE(implementation)` (adresse immuable du code logique).
   N'a de sens que pour une EOA déléguée : sur un compte déployé, SETSELFDELEGATE s'arrête en erreur (EIP-7851).
 - `isValidSignature(bytes32 hash, bytes signature)` ERC-1271, `signature = abi.encode(bytes verifierPk, bytes verifierSig)`,
-  vérifié par `relayVerifier` directement sur `hash`.
+  vérifiée par `relayVerifier` sur `messageDigest(hash)` (audit 2026-12-16) : EIP-712, même domaine que les relayed,
+  type `PQAccountMessage(bytes32 hash)`. Liée au compte et à la chaîne, et jamais égale à un digest `RelayedExecution`.
+  SDK : `messageDigest(chainId, account, hash)` (frametx/src/relay.ts).
+- `rotateKey(uint8 scheme, bytes32 pkHash, address relayVerifier, address proofVerifier)` (audit 2026-12-16) :
+  `msg.sender == address(this)`, donc autorisée par la clé courante (appel du compte à lui-même dans `execute` /
+  `executeRelayed`, frame SENDER, ou tx de l'EOA avant 7851). Mêmes contrôles qu'`initialize`. Événement `KeyRotated`.
+  Pour HSS / SHRINCS : faire tourner la clé avant l'épuisement des feuilles. SDK : `encodeRotateKey(...)`.
 - Vues : `scheme()`, `pkHash()`, `relayVerifier()`, `proofVerifier()`, `relayNonce()`, `implementation()`, `frameOps()`.
 
 ## Instructions EIP-8141 / EIP-7851 : solution retenue
@@ -307,8 +313,7 @@ interroge par `HASCLAIM(proofVerifier, pkHash, sigHash)`.
 - Falcon-1024 : la signature noble détachée est `0x3a ‖ salt(40) ‖ s2 compressé` ; `verifierSig = salt ‖ s2 (64 mots)`.
   `test/vectors/falcon7913_vectors.json` et `relay_vectors.json` donnent, pour chaque cas, la clé et la signature noble
   brutes et leurs formes `verifierPk` / `verifierSig` : utilisables pour tester `toVerifierPk` / `toVerifierSig` du SDK.
-- ERC-1271 vérifie la signature sur `hash` tel quel : deux comptes de même clé acceptent la même signature
-  (pas d'enveloppe ERC-7739). Conforme à la spec, à garder en tête.
+- ERC-1271 : depuis l'audit, la signature porte sur `messageDigest(hash)` et non plus sur `hash` (voir « Audit externe »).
 - `verify()` lit le stockage du compte : conforme aux règles mempool pour un sender ; pour un compte qui sponsorise
   un autre sender (scope 1), la lecture du stockage d'un non-sender sort des règles mempool publiques.
 
@@ -332,3 +337,41 @@ et SHA-256/192, précompilé SHA-256 (0x02), ne revert jamais sur une entrée ma
 Pas de vérifieur PROOF (appel au précompilé : pas de contexte pur). Déploiement incrémental : `script/DeployHss.s.sol`
 (clé `hss_7913`, et `pqAccountImplementationV3` si absente).
 
+
+## ML-DSA-65p (scheme 5) : clé ML-DSA-65 stockée on-chain
+- `src/mldsa65p/KeyDataFactory.sol` : `deposit(bytes)` crée un contrat de données (runtime `0x00 ‖ data`) par CREATE2 avec
+  le sel 0, et `addressOf(bytes)` en donne l'adresse. L'adresse ne dépend que des données : un morceau déjà déposé est
+  renvoyé tel quel, sans nouveau dépôt.
+- `src/mldsa65p/ZKNOX_dilithium65_stored_7913.sol` : vérifieur ERC-7913.
+  - Sa `key` est la liste des adresses des morceaux, 20 octets chacune, de 1 à 8 morceaux.
+  - Il recopie la clé étendue (38 112 o) par EXTCODECOPY directement dans le calldata de `ZKNOX_dilithium65.verify`
+    (bytes, bytes32, bytes), puis appelle ce vérifieur inchangé, qui contrôle aussi la forme de la clé.
+  - Il renvoie `0xffffffff` si un morceau manque, si un morceau a la mauvaise taille, si la longueur n'est pas un
+    multiple de 20, ou si la signature est mauvaise.
+- `PQAccount` : `SCHEME_MLDSA65P = 5`, accepté par `initialize` et par le constructeur (implémentation V4).
+- `script/DeployMldsa65p.s.sol` : déploie `mldsa65p_7913` (sur le `mldsa65` existant) et `keyDataFactory`, plus
+  `pqAccountImplementationV4` si cette clé est absente. `FORCE=1` redéploie les deux premiers.
+- `test/Mldsa65p.t.sol` (vecteurs du Ledger ECML) :
+  - le vérifieur accepte 1, 2, 4 et 8 morceaux ;
+  - gas : 894 à 903 k, contre 886 k pour le vérifieur calldata ;
+  - refus : mauvais ordre des morceaux, morceau manquant ou en trop, longueur incorrecte, autre clé, signature ou
+    digest modifiés ;
+  - ERC-1271 sur un compte de scheme 5.
+- Coût de dépôt (EIP-8037) : 19 057 o de code + 1 compte, soit 29,34 M de state gas par morceau de 19 056 o,
+  29,64 M de gasUsed. Total : 59,28 M par clé.
+
+## Audit externe (2026-12-16)
+
+Les PoC et fuzz de l'audit sont dans `test/audit/`. Constat et correctif :
+
+| Constat | Correctif | Test |
+|---|---|---|
+| ERC-1271 rejouable d'un compte à l'autre et d'une chaîne à l'autre (signature sur `hash` brut) | `isValidSignature` vérifie `messageDigest(hash)` (EIP-712, domaine du compte) | `AuditPoC.test_fix_erc1271_bound_to_account_and_chain` |
+| Une « signature de message » sur un hash opaque = autorisation `executeRelayed` (vol de fonds) | type EIP-712 distinct `PQAccountMessage(bytes32 hash)` | `AuditPoC.test_fix_erc1271_and_relay_are_separated` |
+| Pas de rotation de clé (clés à états HSS / SHRINCS épuisables, clé compromise) | `rotateKey`, onlySelf | `AuditPoC.test_fix_key_rotation*` |
+| Signature SHRINCS forgée (3 signatures sur une feuille réutilisée) acceptée on-chain | inhérent aux signatures à usage unique : corrigé côté SDK, `shrincsSigner` sans magasin d'état persistant signe en stateless | `AuditForgery` (documente la limite), `sdk/test/shrincs.test.ts` |
+| Fuzz HSS / SHRINCS (bit flips, longueurs, octets en trop) | rien à corriger | `AuditFuzzHss`, `AuditFuzzShrincs` (2 000 runs OK) |
+
+Vecteurs ERC-1271 : `test/vectors/erc1271_vectors.json` (`sdk/scripts/gen-erc1271-vectors.ts`).
+Déploiement : `script/DeployAccountV5.s.sol` -> `pqAccountImplementationV5`, préférée par les e2e et le front. Les
+comptes existants gardent l'ancien code : re-déléguer (7702) ou créer un nouveau compte (8141).

@@ -12,7 +12,7 @@ export interface NobleSignerOptions {
 }
 
 /** Key seed sizes: ML-DSA-65 xi = 32 bytes, Falcon-1024 = 48 bytes (noble keygen seed). */
-export const NOBLE_SEED_BYTES: Record<Exclude<Scheme, "hss">, number> = { mldsa65: 32, falcon1024: 48, ethshrincs: 48 };
+export const NOBLE_SEED_BYTES: Record<Exclude<Scheme, "hss">, number> = { mldsa65: 32, falcon1024: 48, ethshrincs: 48, mldsa65p: 32 };
 
 /**
  * Software signer on @noble/post-quantum 0.8.0. `seed` gives a reproducible key (32 B for ML-DSA-65,
@@ -20,7 +20,7 @@ export const NOBLE_SEED_BYTES: Record<Exclude<Scheme, "hss">, number> = { mldsa6
  */
 export function nobleSigner(scheme: Scheme, seed?: Uint8Array, opts: NobleSignerOptions = {}): PQSigner {
   if (seed !== undefined) assertLen(seed, (NOBLE_SEED_BYTES as Record<string, number>)[scheme], `${scheme} seed`);
-  if (scheme === "mldsa65") {
+  if (scheme === "mldsa65" || scheme === "mldsa65p") {
     const { publicKey, secretKey } = ml_dsa65.keygen(seed);
     return {
       scheme,

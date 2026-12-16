@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isAddress } from "viem";
 import { DEFAULT_CONFIG, normalizeConfig, PROXY_RPC_PATH, type AppConfig } from "../config";
-import { SCHEMES, SIZES } from "../lib/sizes";
+import { DIRECT_8141, SCHEMES, SIZES } from "../lib/sizes";
 import type { Deployment } from "../lib/deployments";
 import type { Scheme } from "../lib/types";
 import { Field, Section, Warn } from "./common";
@@ -39,7 +39,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
   const setVerifier = (s: Scheme, k: "relayVerifier" | "proofVerifier", v: string) =>
     setDraft({ ...draft, verifiers: { ...draft.verifiers, [s]: { ...draft.verifiers[s], [k]: v } } });
 
-  const invalid = [draft.pqAccountImpl, ...SCHEMES.flatMap((s) => [draft.verifiers[s].relayVerifier, draft.verifiers[s].proofVerifier])].some(
+  const invalid = [draft.pqAccountImpl, draft.keyDataFactory, ...SCHEMES.flatMap((s) => [draft.verifiers[s].relayVerifier, draft.verifiers[s].proofVerifier])].some(
     (a) => a !== "" && !isAddress(a),
   );
 
@@ -89,11 +89,18 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       ) : (
         <p className="hint">No <code>contracts/deployments/&lt;chain id&gt;.json</code> for this network in this build: enter the addresses.</p>
       )}
-      <Field label="PQAccount implementation (8141 account and 7702 delegate)">
+      <Field label="PQAccount implementation (8141 account and 7702 delegate; V3 for SHRINCS / HSS, V4 for ML-DSA-65p)">
         <AddrInput
           value={draft.pqAccountImpl}
           placeholder={fromDeployment(deployment?.pqAccountImpl)}
           onChange={(v) => setDraft({ ...draft, pqAccountImpl: v as AppConfig["pqAccountImpl"] })}
+        />
+      </Field>
+      <Field label="KeyDataFactory (ML-DSA-65p: on-chain deposit of the expanded key)">
+        <AddrInput
+          value={draft.keyDataFactory}
+          placeholder={fromDeployment(deployment?.keyDataFactory)}
+          onChange={(v) => setDraft({ ...draft, keyDataFactory: v as AppConfig["keyDataFactory"] })}
         />
       </Field>
       {SCHEMES.map((s) => (
@@ -105,13 +112,19 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
               onChange={(v) => setVerifier(s, "relayVerifier", v)}
             />
           </Field>
-          <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="ZKNOX_*_proof, not the ERC-7913 verifier">
-            <AddrInput
-              value={draft.verifiers[s].proofVerifier}
-              placeholder={fromDeployment(deployment?.proofVerifier[s])}
-              onChange={(v) => setVerifier(s, "proofVerifier", v)}
-            />
-          </Field>
+          {DIRECT_8141[s] === "none" ? (
+            <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="none: HSS uses the sponsored 8141 route or the relayer">
+              <input disabled value="" placeholder="n/a" />
+            </Field>
+          ) : (
+            <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="ZKNOX_*_proof, not the ERC-7913 verifier">
+              <AddrInput
+                value={draft.verifiers[s].proofVerifier}
+                placeholder={fromDeployment(deployment?.proofVerifier[s])}
+                onChange={(v) => setVerifier(s, "proofVerifier", v)}
+              />
+            </Field>
+          )}
         </div>
       ))}
       <details>

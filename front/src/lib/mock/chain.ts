@@ -2,7 +2,8 @@
  * Chaîne simulée en mémoire : nonces, code (délégations 7702, clones), reçus avec frameReceipts.
  * Ne vérifie aucune signature.
  */
-import { getContractAddress, keccak256, toFunctionSelector, type Address, type Hex } from "viem";
+import { keyDataAddress } from "../keydata";
+import { concat, decodeFunctionData, getContractAddress, keccak256, parseAbi, toFunctionSelector, type Address, type Hex } from "viem";
 import { evmAddressSync, type Chain, type RawReceipt } from "../chain";
 
 export const MOCK_CHAIN_ID = 7_011_893_082; // valeur arbitraire pour le mock
@@ -12,6 +13,7 @@ const RELAY_SELECTOR = toFunctionSelector(
 );
 
 const INIT_SELECTOR = toFunctionSelector("function initialize(uint8,bytes32,address,address)");
+const DEPOSIT_SELECTOR = toFunctionSelector("function deposit(bytes)");
 const DISABLE_SELECTOR = toFunctionSelector("function disableEcdsa()");
 export const MOCK_FRAME_OPS: Address = "0x00000000000000000000000000000000000f0a05";
 
@@ -120,6 +122,11 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
         const cur = code.get(k);
         if (!cur?.startsWith("0xef0100")) throw new Error("mock: disableEcdsa on a non-delegated account");
         code.set(k, `0xef0101${cur.slice(8)}` as Hex);
+      }
+      // KeyDataFactory.deposit(bytes) (ML-DSA-65p) : crée le contrat de données à son adresse CREATE2
+      if (req.to && req.data.slice(0, 10) === DEPOSIT_SELECTOR) {
+        const [chunk] = decodeFunctionData({ abi: parseAbi(["function deposit(bytes data)"]), data: req.data }).args as [Hex];
+        code.set(keyDataAddress(req.to, chunk).toLowerCase(), concat(["0x00", chunk]));
       }
       // executeRelayed : incrémente le nonce relayer du compte cible
       if (req.to && req.data.slice(0, 10) === RELAY_SELECTOR) {

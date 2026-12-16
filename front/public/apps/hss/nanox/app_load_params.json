@@ -1,0 +1,9 @@
+{
+  "targetId": "0x33000004",
+  "apiLevel": 27,
+  "appName": "ZKNOX HSS",
+  "appFlags": "0x0",
+  "dataSize": 5888,
+  "installparamsSize": 65,
+  "appVersion": "0.1.0"
+}

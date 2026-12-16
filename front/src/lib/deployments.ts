@@ -6,6 +6,7 @@
  */
 import { isAddress, type Address } from "viem";
 import type { AppConfig } from "../config";
+import { SCHEMES } from "./sizes";
 import type { Scheme } from "./types";
 
 export interface Deployment {
@@ -16,6 +17,8 @@ export interface Deployment {
   relayVerifier: Partial<Record<Scheme, Address>>;
   /** Vérifieurs de frame PROOF 8141 (ZKNOX_dilithium65_proof, ZKNOX_falcon1024_proof). */
   proofVerifier: Partial<Record<Scheme, Address>>;
+  /** KeyDataFactory (DeployMldsa65p.s.sol). */
+  keyDataFactory?: Address;
 }
 
 /**
@@ -23,10 +26,14 @@ export interface Deployment {
  * DeploySponsored.s.sol or a full Deploy.s.sol) is preferred: new accounts then support the sponsored 8141 route.
  */
 const KEYS = {
+  pqAccountImplV5: "pqAccountImplementationV5",
+  pqAccountImplV4: "pqAccountImplementationV4",
+  pqAccountImplV3: "pqAccountImplementationV3",
   pqAccountImplV2: "pqAccountImplementationV2",
   pqAccountImpl: "pqAccountImplementation",
-  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913" },
-  proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof" },
+  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", ethshrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65p_7913" },
+  // HSS and ML-DSA-65p have no PROOF verifier (relayed / sponsored routes only)
+  proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof", ethshrincs: "shrincsProof" },
 } as const;
 
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -46,10 +53,12 @@ export function deploymentFor(all: Record<string, unknown>, chainId: number | nu
   if (o.chainId !== undefined && Number(o.chainId) !== chainId) return null;
   return {
     chainId,
-    pqAccountImpl: addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
+    // V4 (DeployMldsa65p) accepts schemes 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
+    pqAccountImpl: addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
     frameOpsV2: addr(o, "frameOpsV2"),
-    relayVerifier: { mldsa65: addr(o, KEYS.relayVerifier.mldsa65), falcon1024: addr(o, KEYS.relayVerifier.falcon1024) },
-    proofVerifier: { mldsa65: addr(o, KEYS.proofVerifier.mldsa65), falcon1024: addr(o, KEYS.proofVerifier.falcon1024) },
+    keyDataFactory: addr(o, "keyDataFactory"),
+    relayVerifier: Object.fromEntries(SCHEMES.map((s) => [s, addr(o, KEYS.relayVerifier[s])])),
+    proofVerifier: Object.fromEntries(SCHEMES.map((s) => [s, s in KEYS.proofVerifier ? addr(o, KEYS.proofVerifier[s as keyof typeof KEYS.proofVerifier]) : undefined])),
   };
 }
 
@@ -60,15 +69,15 @@ export function withDeployment(cfg: AppConfig, d: Deployment | null): AppConfig 
   return {
     ...cfg,
     pqAccountImpl: pick(cfg.pqAccountImpl, d.pqAccountImpl),
-    verifiers: {
-      mldsa65: {
-        relayVerifier: pick(cfg.verifiers.mldsa65.relayVerifier, d.relayVerifier.mldsa65),
-        proofVerifier: pick(cfg.verifiers.mldsa65.proofVerifier, d.proofVerifier.mldsa65),
-      },
-      falcon1024: {
-        relayVerifier: pick(cfg.verifiers.falcon1024.relayVerifier, d.relayVerifier.falcon1024),
-        proofVerifier: pick(cfg.verifiers.falcon1024.proofVerifier, d.proofVerifier.falcon1024),
-      },
-    },
+    keyDataFactory: pick(cfg.keyDataFactory, d.keyDataFactory),
+    verifiers: Object.fromEntries(
+      SCHEMES.map((s) => [
+        s,
+        {
+          relayVerifier: pick(cfg.verifiers[s].relayVerifier, d.relayVerifier[s]),
+          proofVerifier: pick(cfg.verifiers[s].proofVerifier, d.proofVerifier[s]),
+        },
+      ]),
+    ) as AppConfig["verifiers"],
   };
 }
