@@ -61,11 +61,11 @@ describe("shrincsSigner", () => {
     const state = memoryShrincsState();
     const s = shrincsSigner(seed, { depth: 2, state });
     const pk = await s.getPublicKey();
-    expect(toVerifierPk("ethshrincs", pk)).toEqual(pk);
+    expect(toVerifierPk("shrincs", pk)).toEqual(pk);
     const lens: number[] = [];
     for (let i = 0; i < 4; i++) {
       const msg = new Uint8Array(32).fill(i);
-      const sig = toVerifierSig("ethshrincs", await s.signHash(msg));
+      const sig = toVerifierSig("shrincs", await s.signHash(msg));
       expect(shrincsVerify(pk, msg, sig)).toBe(true);
       lens.push(sig.length);
     }

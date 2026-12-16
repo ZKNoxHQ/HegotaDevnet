@@ -105,7 +105,7 @@ contract PQAccountTest is Test {
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(0), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.initialize(6, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
+        a.initialize(7, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(1, bytes32(uint256(1)), address(0), address(0));
         a.initialize(1, bytes32(uint256(1)), address(mldsa), PROOF_VERIFIER);

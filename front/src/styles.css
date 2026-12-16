@@ -98,6 +98,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .radios label input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 .radios label:has(input:checked) { background: var(--surface-2); color: var(--text); box-shadow: 0 1px 3px rgba(16, 24, 40, 0.12), inset 0 0 0 1px var(--border-2); }
 .radios label:has(input:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.radios label.disabled, .radios label:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
+.radios label.disabled:hover { background: transparent; color: var(--muted); }
 .picker .radios { margin-top: 8px; }
 
 /* boutons */

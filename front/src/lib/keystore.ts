@@ -12,7 +12,7 @@
  */
 import type { HssStateStore, ShrincsStateStore } from "./types";
 
-export type StatefulScheme = "ethshrincs" | "hss";
+export type StatefulScheme = "shrincs" | "ethshrincs" | "hss";
 
 export interface StoredKey {
   id: string;
@@ -23,6 +23,16 @@ export interface StoredKey {
   next: number | null;
   label: string;
   created: number;
+  /**
+   * 2 = written by v17 or later. Before v17 the SHA-256 SHRINCS scheme was called "ethshrincs": a record with that
+   * scheme and no `v` is a SHRINCS (SHA-256) key, read back as "shrincs" (normalize).
+   */
+  v?: 2;
+}
+
+/** v17 renaming: SHRINCS (SHA-256) was "ethshrincs"; "ethshrincs" is now SHRINCS with Keccak-256. */
+export function normalize(k: StoredKey): StoredKey {
+  return k.scheme === "ethshrincs" && k.v !== 2 ? { ...k, scheme: "shrincs" } : k;
 }
 
 export interface KeyBackend {
@@ -65,9 +75,12 @@ export function idbBackend(idb: IDBFactory = globalThis.indexedDB): KeyBackend {
   }
   return {
     durable: true,
-    get: (id) => tx("readonly", (s) => s.get(id) as IDBRequest<StoredKey | undefined>),
+    get: async (id) => {
+      const k = await tx("readonly", (s) => s.get(id) as IDBRequest<StoredKey | undefined>);
+      return k && normalize(k);
+    },
     put: async (k) => void (await tx("readwrite", (s) => s.put(k))),
-    list: () => tx("readonly", (s) => s.getAll() as IDBRequest<StoredKey[]>),
+    list: async () => (await tx("readonly", (s) => s.getAll() as IDBRequest<StoredKey[]>)).map(normalize),
     remove: async (id) => void (await tx("readwrite", (s) => s.delete(id))),
   };
 }
@@ -77,9 +90,9 @@ export function memoryBackend(): KeyBackend {
   const m = new Map<string, StoredKey>();
   return {
     durable: false,
-    get: async (id) => (m.has(id) ? { ...m.get(id)! } : undefined),
+    get: async (id) => (m.has(id) ? normalize({ ...m.get(id)! }) : undefined),
     put: async (k) => void m.set(k.id, { ...k }),
-    list: async () => [...m.values()].map((k) => ({ ...k })),
+    list: async () => [...m.values()].map((k) => normalize({ ...k })),
     remove: async (id) => void m.delete(id),
   };
 }
@@ -140,8 +153,9 @@ export async function createKey(
     scheme: p.scheme,
     seed,
     next: p.next,
-    label: p.label || `${p.scheme === "hss" ? "HSS" : "SHRINCS"} key ${new Date().toISOString().slice(0, 16).replace("T", " ")}`,
+    label: p.label || `${p.scheme === "hss" ? "HSS" : p.scheme === "ethshrincs" ? "ETHSHRINCS" : "SHRINCS"} key ${new Date().toISOString().slice(0, 16).replace("T", " ")}`,
     created: Date.now(),
+    v: 2,
   };
   await b.put(k);
   void (globalThis.navigator as Navigator | undefined)?.storage?.persist?.().catch(() => undefined);

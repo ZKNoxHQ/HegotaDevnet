@@ -1,9 +1,0 @@
-{
-  "targetId": "0x33000004",
-  "apiLevel": 27,
-  "appName": "ECML-Signer",
-  "appFlags": "0x200",
-  "dataSize": 256,
-  "installparamsSize": 76,
-  "appVersion": "2.4.0"
-}

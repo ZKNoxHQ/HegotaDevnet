@@ -18,8 +18,9 @@
  * ADDRESS (facultatif, contrôle), SCHEME (mldsa65 | falcon1024 | hss, défaut mldsa65), FUND_WEI (défaut 0,2 ETH),
  * SEND_WEI (défaut 0,01 ETH par envoi), TO (destinataire, défaut : une adresse neuve), DEPLOYMENTS,
  * WAIT_BLOCKS (défaut 5 : blocs attendus pour vérifier la non-inclusion de la tx ECDSA si le mempool l'admet).
- * SCHEME=ethshrincs : SHRINCS (DeployShrincs.s.sol, implémentation V3 ; SIGNER=software|speculos|ledger, voir
- * scripts/lib/shrincs-e2e.ts).
+ * SCHEME=shrincs : SHRINCS (DeployShrincs.s.sol, implémentation V3 ; SIGNER=software|speculos|ledger, voir
+ * scripts/lib/shrincs-e2e.ts). SCHEME=ethshrincs : ETHSHRINCS, SHRINCS avec Keccak-256 (DeployEthShrincs.s.sol,
+ * implémentation V6 ; signer logiciel seulement, fork noble).
  * Chaque lancement crée une nouvelle EOA ; ses clés sont écrites dans e2e-out/7702-<scheme>-<adresse>.json
  * (devnet seulement : l'EOA n'est plus pilotable que par la clé PQ après l'étape 4).
  */
@@ -42,6 +43,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type PQSigner, type Scheme } from '../sdk/src/index.ts';
 import { hssSigner } from './lib/hss-signer.ts';
+import { deviceKind, hybridDevice, closeDevice } from './lib/hybrid-device.ts';
 import {
   delegateAndInitialize,
   disableEcdsa,
@@ -54,7 +56,7 @@ import {
   encodeExecuteRelayed,
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
-import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
+import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript } from './lib/shrincs-e2e.ts';
 import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,7 +74,7 @@ let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
-  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
+  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'shrincs' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
   const rpcUrl = need('RPC_URL');
   const deployer = privateKeyToAccount(need('PRIVATE_KEY') as Hex);
   if (env.ADDRESS && env.ADDRESS.toLowerCase() !== deployer.address.toLowerCase())
@@ -95,27 +97,31 @@ async function main() {
   const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
   if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance d'abord contracts/script/Deploy.s.sol`);
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
-  // SHRINCS : implémentation V3 (accepte le scheme 3), vérifieurs de DeployShrincs.s.sol
-  const shr = scheme === 'ethshrincs';
+  // SHRINCS : implémentation V3 (accepte le scheme 3), vérifieurs de DeployShrincs.s.sol ;
+  // ETHSHRINCS (scheme 6) : implémentation V6 et vérifieurs de DeployEthShrincs.s.sol
+  const shr = isShrincsFamily(scheme) ? scheme : undefined;
   // HSS (scheme 4) : implémentation V3 (accepte les schémas 1 à 4) et vérifieur ERC-7913 seul (pas de vérifieur PROOF)
   const isHss = scheme === 'hss';
   // ML-DSA-65p (scheme 5) : implémentation V4, vérifieur ERC-7913 à clé stockée, pas de vérifieur PROOF
   const isP = scheme === 'mldsa65p';
   const ZERO = '0x0000000000000000000000000000000000000000';
   // Audit 2026-12-16 : l'implémentation V5 (ERC-1271 lié au compte, rotateKey, schémas 1 à 5) est préférée.
-  const v5 = dep.pqAccountImplementationV5 as Address | undefined;
+  // V6 (DeployEthShrincs.s.sol) = le même code, qui accepte aussi le schéma 6 : préférée quand elle existe
+  const v6 = dep.pqAccountImplementationV6 as Address | undefined;
+  if (shr === 'ethshrincs' && !v6) throw new Error('pqAccountImplementationV6 absent : lance contracts/script/DeployEthShrincs.s.sol');
+  const v5 = (v6 ?? dep.pqAccountImplementationV5) as Address | undefined;
   if (!v5) console.warn('⚠ pqAccountImplementationV5 absent : implémentation SANS les correctifs d\'audit (lance contracts/script/DeployAccountV5.s.sol)');
-  const implementation = v5 ?? (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.implementation] : isHss ? dep.pqAccountImplementationV3 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.implementation] : dep.pqAccountImplementation) as Address;
-  const relayVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
-  const proofVerifier = (shr ? dep[SHRINCS_DEPLOYMENT_KEYS.proofVerifier] : isHss || isP ? ZERO : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
-  const implKey = v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : isP ? 'pqAccountImplementationV4' : 'pqAccountImplementation';
+  const implementation = v5 ?? (shr ? dep[shrincsKeys(shr).implementation] : isHss ? dep.pqAccountImplementationV3 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.implementation] : dep.pqAccountImplementation) as Address;
+  const relayVerifier = (shr ? dep[shrincsKeys(shr).relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
+  const proofVerifier = (shr ? dep[shrincsKeys(shr).proofVerifier] : isHss || isP ? ZERO : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
+  const implKey = v6 ? 'pqAccountImplementationV6' : v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : isP ? 'pqAccountImplementationV4' : 'pqAccountImplementation';
   const needed: Record<string, string> = isHss
     ? { [implKey]: implementation, hss_7913: relayVerifier }
     : isP
       ? { [implKey]: implementation, mldsa65p_7913: relayVerifier, keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
       : { [implKey]: implementation, relayVerifier, proofVerifier };
   for (const [k, v] of Object.entries(needed)) {
-    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : isP ? ' : lance contracts/script/DeployMldsa65p.s.sol' : ''}`);
+    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : isP ? ' : lance contracts/script/DeployMldsa65p.s.sol' : shr ? ` : lance contracts/script/${shrincsDeployScript(shr)}.s.sol` : ''}`);
     if (((await pub.getCode({ address: v as Address })) ?? '0x') === '0x')
       throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : relance Deploy.s.sol avec --skip-simulation`);
   }
@@ -129,17 +135,22 @@ async function main() {
   const eoaAccount = privateKeyToAccount(eoaKey);
   const eoa = createWalletClient({ chain, transport, account: eoaAccount });
   const pqSeed = bytesToHex(randomBytes(scheme === 'mldsa65' || isP ? 32 : 48)); // noble : 48 o pour Falcon, 32 o pour ML-DSA ; SHRINCS 48 o
-  const device = shr ? await shrincsDevice() : undefined; // SIGNER=speculos|ledger
+  const device = shr ? await shrincsDevice(shr) : undefined; // SIGNER=speculos|ledger
   const shrincs = shr
-    ? (device ?? (await shrincsSoftware(pqSeed, resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}-state.json`))))
+    ? (device ?? (await shrincsSoftware(pqSeed, resolve(root, `e2e-out/7702-${scheme}-${eoaAccount.address}-state.json`), undefined, shr)))
     : undefined;
-  if (shrincs) console.log(`SHRINCS : ${shrincs.label}`);
+  if (shrincs && shr) console.log(`${shrincsName(shr)} : ${shrincs.label}`);
   let signer: PQSigner;
   if (isHss) {
     // HSS est à état : la graine et le compteur vivent ensemble (keystore) ou dans l'appareil, jamais dans ce fichier
     const h = await hssSigner(root, `7702-${eoaAccount.address}`);
     console.log(`signer HSS : ${h.where}`);
     signer = h.signer;
+  } else if (!shrincs && deviceKind()) {
+    // SIGNER=speculos | ledger : ML-DSA-65 / ML-DSA-65p / Falcon-1024 sur HybridSigner
+    const d = await hybridDevice(scheme);
+    console.log(`signer PQ : ${d.label}`);
+    signer = d.signer;
   } else signer = shrincs ? shrincs.signer : nobleSigner(scheme, hexToBytes(pqSeed));
   let verifierPk: Hex;
   let pkh: Hex;
@@ -279,6 +290,7 @@ async function main() {
   console.log(`  destinataire    ${to} : ${eth(b2)}`);
   gas.finish();
   await device?.close();
+  await closeDevice();
   console.log('\nOK');
 }
 

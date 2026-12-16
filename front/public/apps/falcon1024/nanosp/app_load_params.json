@@ -1,9 +1,0 @@
-{
-  "targetId": "0x33100004",
-  "apiLevel": 27,
-  "appName": "FALCON1024",
-  "appFlags": "0x0",
-  "dataSize": 8192,
-  "installparamsSize": 148,
-  "appVersion": "2.4.0"
-}

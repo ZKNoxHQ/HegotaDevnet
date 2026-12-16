@@ -5,7 +5,7 @@
  */
 import { formatEther } from 'viem';
 
-export const SCHEMES = ['mldsa65', 'mldsa65p', 'falcon1024', 'ethshrincs', 'hss'] as const;
+export const SCHEMES = ['mldsa65', 'mldsa65p', 'falcon1024', 'shrincs', 'ethshrincs', 'hss'] as const;
 export type Scheme = (typeof SCHEMES)[number];
 export const ROUTES = ['mldsa', '7702', '8141', '8141-direct', 'rejects'] as const;
 export type Route = (typeof ROUTES)[number];
@@ -14,7 +14,8 @@ export const SCHEME_LABEL: Record<Scheme, string> = {
   mldsa65: 'ML-DSA-65',
   mldsa65p: 'ML-DSA-65p (clé on-chain)',
   falcon1024: 'Falcon-1024',
-  ethshrincs: 'SHRINCS',
+  shrincs: 'SHRINCS',
+  ethshrincs: 'ETHSHRINCS (Keccak)',
   hss: 'HSS',
 };
 
@@ -23,8 +24,8 @@ export const ROUTE_DEF: Record<Route, { npm: string; script: string; schemes: re
   mldsa: { npm: 'e2e:mldsa', script: 'scripts/e2e-mldsa.ts', schemes: ['mldsa65'] },
   '7702': { npm: 'e2e:7702', script: 'scripts/e2e-7702.ts', schemes: SCHEMES },
   '8141': { npm: 'e2e:8141', script: 'scripts/e2e-8141.ts', schemes: SCHEMES },
-  '8141-direct': { npm: 'e2e:8141:direct', script: 'scripts/e2e-8141-direct.ts', schemes: ['ethshrincs'] },
-  rejects: { npm: 'e2e:8141:rejects', script: 'scripts/e2e-8141-rejects.ts', schemes: ['mldsa65', 'falcon1024', 'ethshrincs', 'hss'], optional: true },
+  '8141-direct': { npm: 'e2e:8141:direct', script: 'scripts/e2e-8141-direct.ts', schemes: ['shrincs', 'ethshrincs'] },
+  rejects: { npm: 'e2e:8141:rejects', script: 'scripts/e2e-8141-rejects.ts', schemes: ['mldsa65', 'falcon1024', 'shrincs', 'hss'], optional: true },
 };
 
 /** Normalise a --routes item: "e2e:8141:direct", "8141:direct", "8141-direct" -> "8141-direct". */
@@ -35,7 +36,7 @@ export function parseRoute(s: string): Route {
 }
 export function parseScheme(s: string): Scheme {
   const x = s.trim().toLowerCase();
-  const alias: Record<string, Scheme> = { 'ml-dsa': 'mldsa65', mldsa: 'mldsa65', falcon: 'falcon1024', shrincs: 'ethshrincs', mldsap65: 'mldsa65p', mldsap: 'mldsa65p', p65: 'mldsa65p', '1': 'mldsa65', '2': 'falcon1024', '3': 'ethshrincs', '4': 'hss', '5': 'mldsa65p' };
+  const alias: Record<string, Scheme> = { 'ml-dsa': 'mldsa65', mldsa: 'mldsa65', falcon: 'falcon1024', shrincs: 'shrincs', ethshrincs: 'ethshrincs', keccak: 'ethshrincs', eth: 'ethshrincs', mldsap65: 'mldsa65p', mldsap: 'mldsa65p', p65: 'mldsa65p', '1': 'mldsa65', '2': 'falcon1024', '3': 'shrincs', '4': 'hss', '5': 'mldsa65p', '6': 'ethshrincs' };
   const r = (alias[x] ?? x) as Scheme;
   if (!SCHEMES.includes(r)) throw new Error(`schéma inconnu : ${s} (${SCHEMES.join(', ')})`);
   return r;
@@ -44,7 +45,7 @@ export function parseScheme(s: string): Scheme {
 export type BenchCase = { id: string; route: Route; scheme: Scheme; npm: string; script: string };
 
 /**
- * Matrice : e2e:mldsa, e2e:7702 × 4, e2e:8141 × 4, e2e:8141:direct (SHRINCS), puis e2e:8141:rejects × 4 si demandé
+ * Matrice : e2e:mldsa, e2e:7702 × 4, e2e:8141 × 4, e2e:8141:direct (SHRINCS, ETHSHRINCS), puis e2e:8141:rejects × 4 si demandé
  * (après les 8141 : il réutilise le compte A créé par e2e:8141 du même schéma). Filtres facultatifs.
  */
 export function buildMatrix(o: { schemes?: Scheme[]; routes?: Route[]; withRejects?: boolean } = {}): BenchCase[] {
@@ -78,6 +79,9 @@ export const DEPLOY_SCRIPT: Record<string, string> = {
   keyDataFactory: 'DeployMldsa65p.s.sol',
   pqAccountImplementationV4: 'DeployMldsa65p.s.sol',
   pqAccountImplementationV5: 'DeployAccountV5.s.sol',
+  ethshrincs_7913: 'DeployEthShrincs.s.sol',
+  ethshrincsProof: 'DeployEthShrincs.s.sol',
+  pqAccountImplementationV6: 'DeployEthShrincs.s.sol',
 };
 
 /**
@@ -85,27 +89,29 @@ export const DEPLOY_SCRIPT: Record<string, string> = {
  * the code at each address, before launching anything.
  */
 export function requiredDeployments(route: Route, scheme: Scheme): string[] {
-  const relay: Record<Scheme, string> = { mldsa65: 'mldsa65', falcon1024: 'falcon1024_7913', ethshrincs: 'shrincs_7913', hss: 'hss_7913', mldsa65p: 'mldsa65p_7913' };
-  if (scheme === 'mldsa65p') return route === '7702' ? ['pqAccountImplementationV4', 'mldsa65p_7913', 'keyDataFactory'] : ['frameOpsV2', 'mldsa65p_7913', 'keyDataFactory'];
-  const proof: Partial<Record<Scheme, string>> = { mldsa65: 'mldsa65Proof', falcon1024: 'falcon1024Proof', ethshrincs: 'shrincsProof' };
+  const relay: Record<Scheme, string> = { mldsa65: 'mldsa65', falcon1024: 'falcon1024_7913', shrincs: 'shrincs_7913', hss: 'hss_7913', mldsa65p: 'mldsa65p_7913', ethshrincs: 'ethshrincs_7913' };
+  if (scheme === 'ethshrincs')
+    return route === '7702' ? ['pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof'] : ['frameOpsV2', 'pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof'];
+  if (scheme === 'mldsa65p') return route === '7702' ? ['pqAccountImplementationV4', 'mldsa65p_7913', 'keyDataFactory'] : ['frameOpsV2', 'pqAccountImplementationV5', 'mldsa65p_7913', 'keyDataFactory'];
+  const proof: Partial<Record<Scheme, string>> = { mldsa65: 'mldsa65Proof', falcon1024: 'falcon1024Proof', shrincs: 'shrincsProof' };
   switch (route) {
     case 'mldsa':
       return ['frameOps', 'mldsa65', 'mldsa65Proof'];
     case '7702': {
-      const impl = scheme === 'ethshrincs' || scheme === 'hss' ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
+      const impl = scheme === 'shrincs' || scheme === 'hss' ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
       return [impl, relay[scheme], ...(proof[scheme] && scheme !== 'hss' ? [proof[scheme]!] : [])];
     }
     case '8141':
     case 'rejects':
-      return scheme === 'hss' ? ['frameOpsV2', 'hss_7913'] : ['frameOpsV2', 'pqAccountImplementationV2', relay[scheme], proof[scheme]!];
+      return scheme === 'hss' ? ['frameOpsV2', 'pqAccountImplementationV5', 'hss_7913'] : ['frameOpsV2', 'pqAccountImplementationV5', relay[scheme], proof[scheme]!];
     case '8141-direct':
-      return ['frameOpsV2', 'shrincs_7913', 'shrincsProof'];
+      return ['frameOpsV2', 'pqAccountImplementationV5', 'shrincs_7913', 'shrincsProof'];
   }
 }
 
 /** forge commands that write the given keys, in dependency order. */
 export function deployCommands(missingKeys: Iterable<string>): string[] {
-  const order = ['Deploy.s.sol', 'DeploySponsored.s.sol', 'DeployShrincs.s.sol', 'DeployHss.s.sol', 'DeployMldsa65p.s.sol'];
+  const order = ['Deploy.s.sol', 'DeploySponsored.s.sol', 'DeployShrincs.s.sol', 'DeployHss.s.sol', 'DeployMldsa65p.s.sol', 'DeployAccountV5.s.sol', 'DeployEthShrincs.s.sol'];
   const need = new Set<string>();
   for (const k of missingKeys) need.add((DEPLOY_SCRIPT[k] ?? 'Deploy.s.sol').split(' ')[0]);
   return order
@@ -136,22 +142,24 @@ export const MLDSA65P_GAS = {
 export const GAS_V10 = {
   /** déploiement d'un PQAccount (constructeur ; 98 % de state gas : 7 111 o × 1 530) */
   deployPQAccount: 11_068_440,
+  /** compte 8141 délégué (ACCOUNT=delegated, défaut) : tx 0x06 d'activation set-delegate + initialize, payée par le compte (ethrex 16 déc.) */
+  onboardDelegated: 512_040,
   /** transfert vers un compte existant (financement de A / B) */
   fundExisting: 21_067,
   /** transfert vers une adresse neuve (EOA 7702 : +120 × 1 530 de state gas) */
   fundNewAccount: 204_600,
   /** e2e:7702 : tx type 4 délégation + initialize (HSS 394 382) */
-  type4Init: { mldsa65: 502_554, falcon1024: 502_554, ethshrincs: 502_542, hss: 394_382, mldsa65p: 394_394 } as Record<Scheme, number>,
+  type4Init: { mldsa65: 502_554, falcon1024: 502_554, shrincs: 502_542, ethshrincs: 502_542, hss: 394_382, mldsa65p: 394_394 } as Record<Scheme, number>,
   /** e2e:7702 : disableEcdsa (EIP-7851) */
   disableEcdsa: 28_999,
   /** relayed n°1 (e2e:7702, e2e:mldsa) : nonce de relais neuf ; ML-DSA-65 au plancher EIP-7976 */
-  relayedFirst: { mldsa65: 2_694_040, falcon1024: 1_050_380, ethshrincs: 417_329, hss: 637_247, mldsa65p: MLDSA65P_GAS.relayedFirst } as Record<Scheme, number>,
+  relayedFirst: { mldsa65: 2_694_040, falcon1024: 1_050_380, shrincs: 417_329, ethshrincs: 377_000, hss: 637_247, mldsa65p: MLDSA65P_GAS.relayedFirst } as Record<Scheme, number>,
   /** relayed n°2 (e2e:7702) ; Falcon : 744 424 à 771 380 selon la signature */
-  relayedSecond: { mldsa65: 2_694_040, falcon1024: 771_380, ethshrincs: 136_361, hss: 379_800, mldsa65p: MLDSA65P_GAS.relayedSecond } as Record<Scheme, number>,
+  relayedSecond: { mldsa65: 2_694_040, falcon1024: 771_380, shrincs: 136_361, ethshrincs: 96_000, hss: 379_800, mldsa65p: MLDSA65P_GAS.relayedSecond } as Record<Scheme, number>,
   /** e2e:8141 : tx 0x06 sponsorisée (1er envoi) */
-  sponsored: { mldsa65: 2_803_488, falcon1024: 875_961, ethshrincs: 242_758, hss: 489_248, mldsa65p: MLDSA65P_GAS.sponsored } as Record<Scheme, number>,
+  sponsored: { mldsa65: 2_803_488, falcon1024: 875_961, shrincs: 242_758, ethshrincs: 202_000, hss: 489_248, mldsa65p: MLDSA65P_GAS.sponsored } as Record<Scheme, number>,
   /** e2e:8141 : relayed de comparaison B -> A (1er envoi de B) */
-  sponsoredCompare: { mldsa65: 2_694_040, falcon1024: 839_523, ethshrincs: 230_820, hss: 447_795, mldsa65p: MLDSA65P_GAS.sponsoredCompare } as Record<Scheme, number>,
+  sponsoredCompare: { mldsa65: 2_694_040, falcon1024: 839_523, shrincs: 230_820, ethshrincs: 190_000, hss: 447_795, mldsa65p: MLDSA65P_GAS.sponsoredCompare } as Record<Scheme, number>,
   /** e2e:8141:direct : tx 0x06 auto-vérifiée SHRINCS vers une adresse neuve, payée par le compte PQ */
   direct: 301_305,
   /** e2e:8141:direct : relayed de comparaison vers une adresse neuve */
@@ -184,14 +192,24 @@ export function estimateCase(c: BenchCase, o: { fundWei?: bigint; existing?: Exi
   const s = c.scheme;
   const tx = (label: string, gas: number, payer: TxEstimate['payer'] = 'sponsor', kind: TxEstimate['kind'] = 'classic'): TxEstimate => ({ label, gas, payer, kind });
   const deployed = o.existing?.accountsDeployed ?? 0;
-  const deploys = (n: number) => Array.from({ length: Math.max(0, n - deployed) }, (_, i) => tx(`déploiement PQAccount ${'AB'[n - Math.max(0, n - deployed) + i]}`, GAS_V10.deployPQAccount));
+  // comptes 8141 délégués (EOA neuve, financée puis activée en une tx 0x06) ; le financement est compté ici
+  const deploys = (n: number) =>
+    Array.from({ length: Math.max(0, n - deployed) }, (_, i) => 'AB'[n - Math.max(0, n - deployed) + i]).flatMap((name) => [
+      tx(`financement EOA ${name}`, GAS_V10.fundNewAccount),
+      tx(`activation 8141 déléguée ${name}`, GAS_V10.onboardDelegated, 'compte', 'frame'),
+    ]);
   const notes: string[] = [];
   if (deployed) notes.push(`${deployed} compte(s) déjà déployé(s) réutilisé(s)`);
   switch (c.route) {
     case 'mldsa': {
       const fund = o.fundWei ?? ETH;
       return {
-        txs: [...deploys(2), tx('financement A', GAS_V10.fundExisting), tx('financement B', GAS_V10.fundExisting), tx('relayed A → B (repli après refus 8141)', GAS_V10.relayedFirst.mldsa65)],
+        txs: [
+          ...Array.from({ length: Math.max(0, 2 - deployed) }, (_, i) => tx(`déploiement PQAccount ${'AB'[i]}`, GAS_V10.deployPQAccount)),
+          tx('financement A', GAS_V10.fundExisting),
+          tx('financement B', GAS_V10.fundExisting),
+          tx('relayed A → B (repli après refus 8141)', GAS_V10.relayedFirst.mldsa65),
+        ],
         immobilizedWei: 2n * fund,
         notes: [...notes, 'la tx 8141 PQ est refusée par le mempool (MAX_VERIFY_GAS) : 0 gas'],
       };
@@ -217,8 +235,6 @@ export function estimateCase(c: BenchCase, o: { fundWei?: bigint; existing?: Exi
         txs: [
           ...(s === 'mldsa65p' ? Array.from({ length: Math.max(0, 2 - deployed) }, () => tx('dépôt de la clé on-chain', MLDSA65P_GAS.keyDeposit)) : []),
           ...deploys(2),
-          tx('financement A', GAS_V10.fundExisting),
-          tx('financement B', GAS_V10.fundExisting),
           tx('0x06 sponsorisée A → B', GAS_V10.sponsored[s], 'sponsor', 'frame'),
           tx('relayed B → A (comparaison)', GAS_V10.sponsoredCompare[s]),
         ],
@@ -230,8 +246,8 @@ export function estimateCase(c: BenchCase, o: { fundWei?: bigint; existing?: Exi
       const fund = o.fundWei ?? ETH;
       const funded = o.existing?.directFunded ?? false;
       return {
-        txs: [...deploys(1), ...(funded ? [] : [tx('financement A', GAS_V10.fundExisting)]), tx('0x06 directe A → B', GAS_V10.direct, 'compte', 'frame'), tx('relayed A → B2 (comparaison)', GAS_V10.directCompare)],
-        immobilizedWei: funded ? 0n : fund,
+        txs: [...deploys(1), tx('0x06 directe A → B', GAS_V10.direct, 'compte', 'frame'), tx('relayed A → B2 (comparaison)', GAS_V10.directCompare)],
+        immobilizedWei: funded || deployed >= 1 ? 0n : fund,
         notes: [...notes, ...(funded ? ['A a déjà assez d’ETH : pas de financement'] : []), 'consomme une signature SHRINCS avec état (33 par clé)'],
       };
     }
@@ -618,7 +634,9 @@ export function perSchemeCosts(cases: CaseResult[]): Record<Scheme, { account814
   for (const sc of SCHEMES) {
     const txs = cases.filter((c) => c.scheme === sc).flatMap((c) => c.reports.flatMap((r) => r.txs.map((t) => ({ ...t, route: c.route }))));
     const o = out[sc];
-    o.account8141 = median(txs.filter((t) => t.role === 'déploiement' && t.label.startsWith('déploiement PQAccount') && t.gasUsed !== undefined).map((t) => t.gasUsed!));
+    // compte 8141 : activation déléguée (défaut) ; sinon déploiement d'un PQAccount (ACCOUNT=deployed)
+    const act = txs.filter((t) => t.role === 'déploiement' && t.label.startsWith('activation 8141 déléguée') && t.gasUsed !== undefined).map((t) => t.gasUsed!);
+    o.account8141 = median(act.length ? act : txs.filter((t) => t.role === 'déploiement' && t.label.startsWith('déploiement PQAccount') && t.gasUsed !== undefined).map((t) => t.gasUsed!));
     o.type4 = median(txs.filter((t) => t.role === 'délégation 7702' && t.gasUsed !== undefined).map((t) => t.gasUsed!));
     // dépôt de clé : somme des morceaux d'une même clé (« dépôt clé on-chain <nom> (morceau i, …) »)
     const byKey = new Map<string, { gas: bigint; n: number }>();
@@ -673,7 +691,7 @@ function renderDeploymentCosts(s: Summary, ref: bigint): string[] {
   L.push('### Par compte et par transaction (mesuré dans ce bench)');
   L.push('');
   L.push(
-    'Compte 8141 : déploiement d’un PQAccount (≈ 7,1 Ko de code). Compte 7702 : tx type 4 (délégation + `initialize`). Clé on-chain : dépôt de la clé ML-DSA-65 étendue (38 112 o) par KeyDataFactory, ML-DSA-65p seulement, une fois par clé. Tx courante : relayed sans slot neuf (e2e:7702 envoi n°2) et 0x06 sponsorisée. « — » : pas mesuré dans ce bench (cas non lancé, ou comptes réutilisés).',
+    'Compte 8141 : EOA activée en une tx 0x06 (set-delegate 0xef0101 vers PQAccount V5 + `initialize`, ≈ 0,5 M), ou déploiement d’un PQAccount (≈ 12,2 M, ACCOUNT=deployed). Compte 7702 : tx type 4 (délégation + `initialize`). Clé on-chain : dépôt de la clé ML-DSA-65 étendue (38 112 o) par KeyDataFactory, ML-DSA-65p seulement, une fois par clé. Tx courante : relayed sans slot neuf (e2e:7702 envoi n°2) et 0x06 sponsorisée. « — » : pas mesuré dans ce bench (cas non lancé, ou comptes réutilisés).',
   );
   L.push('');
   L.push(

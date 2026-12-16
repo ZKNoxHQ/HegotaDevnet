@@ -2,6 +2,7 @@
  * Parcours métier, indépendants de React. Chaque étape est rapportée par `onStep` pour l'affichage.
  */
 import { bytesToHex, concat, formatEther, formatGwei, hexToBytes, isAddress, isHex, keccak256, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAddress } from "viem/accounts";
 import type { AppConfig } from "../config";
 import { explorerTx } from "../config";
 import {
@@ -14,7 +15,7 @@ import {
 } from "./account";
 import { evmAddressSync, type Chain, type EvmSigner, type RawReceipt } from "./chain";
 import { ledgerConfirmHint, ledgerErrorMessage } from "./ledger";
-import { DIRECT_8141, MAX_VERIFY_GAS, rawPkSize, SHRINCS_SL_SIG_BYTES, sigLengthOk, SIZES } from "./sizes";
+import { DIRECT_8141, isShrincsFamily, MAX_VERIFY_GAS, rawPkSize, SHRINCS_SL_SIG_BYTES, sigLengthOk, SIZES } from "./sizes";
 import type { Backend, Call, PQSigner, Scheme, StepFn } from "./types";
 import { depositGasEstimate, encodeDeposit, planKeyData, type KeyDataPlan } from "./keydata";
 
@@ -91,7 +92,7 @@ export async function signForVerifier(backend: Backend, info: SignerInfo, hash: 
     throw new Error(`verifierSig of ${verifierSig.length} bytes: not a valid ${SIZES[info.scheme].label} signature length`);
   }
   const kindNote =
-    info.scheme === "ethshrincs" ? (verifierSig.length === SHRINCS_SL_SIG_BYTES ? " (stateless)" : " (stateful)") : info.scheme === "hss" ? " (one HSS index used)" : "";
+    isShrincsFamily(info.scheme) ? (verifierSig.length === SHRINCS_SL_SIG_BYTES ? " (stateless)" : " (stateful)") : info.scheme === "hss" ? " (one HSS index used)" : "";
   onStep({ label: "Signature", value: `raw ${fmtBytes(raw.length)}, verifier format ${fmtBytes(verifierSig.length)}${kindNote}`, kind: "info" });
   if (info.stateNote) onStep({ label: "Signer state", value: await info.stateNote(), kind: "info" });
   return verifierSig;
@@ -203,6 +204,76 @@ export async function deployAccount8141(p: {
   return { address, route: "8141" };
 }
 
+export const ONBOARD_FRAME_NAMES = ["PROOF secp256k1 (EOA)", "VERIFY default code (EOA)", "SENDER set-delegate (0xef0101)", "SENDER initialize"];
+/** Gas money sent to the fresh EOA when no amount is given: the onboarding tx costs about 0.51 M gas. */
+export const ONBOARD_MIN_FUND = 10n ** 16n; // 0.01 ETH
+
+/**
+ * Route (a), delegated 8141 account (no PQAccount deployed per user): a fresh EOA, generated here, funded by the
+ * funder, then onboarded by ONE frame tx that it signs once with secp256k1: default-code VERIFY (approve), SENDER
+ * set-delegate (code = 0xef0101 || implementation: EIP-7851 ECDSA-disabled delegation), SENDER initialize.
+ * ≈ 0.51 M gas instead of ≈ 12.2 M for a PQAccount deployment. The EOA key is kept in localStorage until the
+ * onboarding succeeds (a retry reuses it), then forgotten: it can no longer sign anything.
+ */
+export async function onboardAccount8141(p: {
+  backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; funder: EvmSigner; fund?: bigint; onStep: StepFn;
+}): Promise<AccountInfo> {
+  const { backend, chain, onStep } = p;
+  const build = backend.frametx.buildOnboardFrameTx;
+  const sign = backend.frametx.signOnboardFrameTx;
+  if (!build || !sign) throw new Error("this @pqh/frametx build has no delegated onboarding (buildOnboardFrameTx)");
+  const impl = needAddress(p.cfg.pqAccountImpl, "PQAccount implementation address");
+  await ensureKeyData({ chain, cfg: p.cfg, info: p.info, payer: p.funder, onStep });
+  const init = initParams(p.cfg, p.info);
+  const store = typeof localStorage === "undefined" ? undefined : localStorage;
+  const slot = `pqh.onboard.${p.chainId}.${p.info.pkHash.toLowerCase()}`;
+  let eoaKey = store?.getItem(slot) as Hex | null | undefined;
+  if (!eoaKey) {
+    eoaKey = generatePrivateKey();
+    store?.setItem(slot, eoaKey);
+  }
+  const account = privateKeyToAddress(eoaKey);
+  onStep({ label: "New EOA (becomes the account)", value: `${account} (its secp256k1 key signs once, then is disabled)`, kind: "info" });
+  const want = `0xef0101${impl.slice(2)}`.toLowerCase();
+  const code = (await chain.getCode(account)).toLowerCase();
+  if (code === want) {
+    onStep({ label: "Already onboarded", value: `${account}: 0xef0101 → ${impl}`, kind: "ok" });
+    store?.removeItem(slot);
+    return { address: account, route: "8141" };
+  }
+  if (code !== "0x") throw new Error(`${account} already has code (${short(code)}): retry with a new key`);
+  const fund = p.fund && p.fund > ONBOARD_MIN_FUND ? p.fund : ONBOARD_MIN_FUND;
+  if (chain.mock || (await chain.getBalance(account)) < fund / 2n) {
+    onStep({ label: "Funding", value: `${formatEther(fund)} ETH from ${evmAddressSync(p.funder)}`, kind: "info" });
+    await sendAndWait(chain, p.cfg, p.funder, { to: account, value: fund, data: "0x" }, onStep);
+  }
+  const [nonce, fees] = await Promise.all([chain.getNonce(account), chain.getFees()]);
+  const built = build({
+    chainId: BigInt(p.chainId), account, nonce, implementation: impl, scheme: p.info.scheme, pkHash: p.info.pkHash,
+    relayVerifier: init.relayVerifier, proofVerifier: init.proofVerifier,
+    fees: { maxPriorityFeePerGas: fees.maxPriorityFeePerGas, baseFeePerGas: fees.baseFeePerGas },
+  });
+  onStep({ label: "Frames", value: `PROOF(0x81a1, ${account}) · VERIFY(default code, approve) · SENDER(set-delegate → ${impl}) · SENDER(initialize scheme ${init.schemeId})`, kind: "info" });
+  const { tx, sigHash } = await sign(built, eoaKey);
+  onStep({ label: "EOA signature", value: `secp256k1 over sig hash ${sigHash}`, kind: "info" });
+  const raw = toHexAny(backend.frametx.serialize(tx));
+  const sent = await chain.sendRawTransaction(raw);
+  onStep({ label: "Onboarding tx (0x06)", value: sent, kind: "hash" });
+  const r = await chain.waitForReceipt(sent);
+  receiptSteps(p.cfg, r, onStep, ONBOARD_FRAME_NAMES);
+  const after = (await chain.getCode(account)).toLowerCase();
+  const st = await chain.readAccountState(account);
+  const ok = after === want && st.pkHash?.toLowerCase() === p.info.pkHash.toLowerCase();
+  onStep({
+    label: "8141 account (delegated)",
+    value: ok ? `${account}: 0xef0101 → ${impl}, ECDSA disabled, pkHash verified` : `${account}: code ${short(after)}, pkHash ${st.pkHash ?? "?"}`,
+    kind: ok ? "ok" : "warn",
+  });
+  if (!ok) throw new Error("onboarding did not leave the expected delegation and key");
+  store?.removeItem(slot);
+  return { address: account, route: "8141" };
+}
+
 /** Route (b) : délégation 7702 de l'EOA vers PQAccount, avec initialize dans la même tx type 4. */
 export async function delegate7702(p: { chain: Chain; cfg: AppConfig; info: SignerInfo; eoa: EvmSigner; onStep: StepFn }): Promise<AccountInfo> {
   const impl = needAddress(p.cfg.pqAccountImpl, "PQAccount implementation address");
@@ -255,12 +326,12 @@ export async function sendFrameTx(p: {
   });
   // SHRINCS: the PROOF frame gas depends on the signature length, which depends on the signer's next counter
   const sigLength = info.nextSigLength ? await info.nextSigLength() : SIZES[info.scheme].verifierSig;
-  if (info.scheme === "ethshrincs") {
-    onStep({ label: "Next SHRINCS signature", value: sigLength === SHRINCS_SL_SIG_BYTES ? `stateless, ${fmtBytes(sigLength)} (over MAX_VERIFY_GAS: the public RPC rejects it)` : `stateful, ${fmtBytes(sigLength)}`, kind: sigLength === SHRINCS_SL_SIG_BYTES ? "warn" : "info" });
+  if (isShrincsFamily(info.scheme)) {
+    onStep({ label: `Next ${SIZES[info.scheme].label} signature`, value: sigLength === SHRINCS_SL_SIG_BYTES ? `stateless, ${fmtBytes(sigLength)} (over MAX_VERIFY_GAS: the public RPC rejects it)` : `stateful, ${fmtBytes(sigLength)}`, kind: sigLength === SHRINCS_SL_SIG_BYTES ? "warn" : "info" });
   }
   const built = backend.frametx.buildPqFrameTx({
     chainId: BigInt(p.chainId), sender: p.account.address, nonce, fees, proofVerifier,
-    verifierPk: info.verifierPk, sigLength, calls: p.calls,
+    verifierPk: info.verifierPk, sigLength, calls: p.calls, scheme: info.scheme,
   });
   onStep({ label: "Frames", value: `PROOF(${proofVerifier}) · VERIFY(${p.account.address}, verify()) · SENDER(execute, ${p.calls.length} call(s))`, kind: "info" });
   const prefix = backend.frametx.validationPrefixGas?.(built);
@@ -271,8 +342,8 @@ export async function sendFrameTx(p: {
       kind: prefix.execution > MAX_VERIFY_GAS ? "warn" : "info",
     });
   }
-  if (info.scheme === "ethshrincs" && (sigLength === SHRINCS_SL_SIG_BYTES || (prefix && prefix.execution > MAX_VERIFY_GAS))) {
-    throw new Error("this SHRINCS signature does not fit under MAX_VERIFY_GAS (stateless): use the sponsored 8141 route or the relayer. Nothing signed.");
+  if (isShrincsFamily(info.scheme) && (sigLength === SHRINCS_SL_SIG_BYTES || (prefix && prefix.execution > MAX_VERIFY_GAS))) {
+    throw new Error(`this ${SIZES[info.scheme].label} signature does not fit under MAX_VERIFY_GAS (stateless): use the sponsored 8141 route or the relayer. Nothing signed.`);
   }
   const sigHash = toHexAny(backend.frametx.computeSigHash(built));
   const verifierSig = await signForVerifier(backend, info, sigHash, onStep);

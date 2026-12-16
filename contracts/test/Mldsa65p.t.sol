@@ -108,8 +108,8 @@ contract Mldsa65pTest is Test {
         assertEq(a.isValidSignature(h ^ bytes32(uint256(1)), abi.encode(key, sig)), bytes4(0xffffffff));
         // the key bytes themselves are not this account's verifierPk
         assertEq(a.isValidSignature(h, abi.encode(blob, sig)), bytes4(0xffffffff));
-        // scheme 6 is refused
+        // scheme 7 is refused
         vm.expectRevert();
-        new PQAccount(frameOps, 6, keccak256(key), address(v), address(0));
+        new PQAccount(frameOps, 7, keccak256(key), address(v), address(0));
     }
 }

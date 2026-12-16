@@ -84,9 +84,12 @@ paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API lev
 - Custom CA (mode recovery) : « Enroll test CA » enrôle la clé publique G (clé privée 1, publique : devnet seulement) ;
   cocher ensuite « use the ZKNOX test custom CA » pour charger et signer avec elle.
 
-## SHRINCS et HSS (schémas 3 et 4, signatures à état)
+## SHRINCS, ETHSHRINCS et HSS (schémas 3, 6 et 4, signatures à état)
 
-- Choix du schéma : ML-DSA-65 (1), Falcon-1024 (2), SHRINCS (3, `ethshrincs`), HSS (4). Il faut l'implémentation
+- ETHSHRINCS (6, `ethshrincs`, Keccak-256) : signer logiciel seulement (Ledger grisé), implémentation
+  `pqAccountImplementationV6` et vérifieurs `ethshrincs_7913` / `ethshrincsProof`, 8141 direct à ~27 000 gas (PROOF).
+  Une config ou des clés SHRINCS enregistrées avant v17 sous `ethshrincs` sont migrées vers `shrincs`.
+- Choix du schéma : ML-DSA-65 (1), Falcon-1024 (2), SHRINCS (3, `shrincs`), HSS (4). Il faut l'implémentation
   `pqAccountImplementationV3` (lue dans le JSON de déploiement, prioritaire sur V2/V1) et les vérifieurs `shrincs_7913`,
   `shrincsProof`, `hss_7913`. HSS n'a pas de vérifieur PROOF : route sponsorisée 8141 ou relayer uniquement.
 - SHRINCS : clé 48 o ; les 33 premières signatures (arbre déséquilibré, profondeur 32) font 548 + 16(p−1) o et tiennent

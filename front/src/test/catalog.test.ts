@@ -12,8 +12,9 @@ const catalog = JSON.parse(readFileSync(join(pub, "apps", "catalog.json"), "utf8
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
 describe("bundled Ledger apps", () => {
-  it("catalog has the 4 apps with builds", () => {
-    expect(catalog.apps.map((a) => a.id).sort()).toEqual(["ecml", "falcon1024", "hss", "shrincs"]);
+  it("catalog has HybridSigner (one app for every scheme) on the 5 devices", () => {
+    expect(catalog.apps.map((a) => a.id)).toEqual(["hybridsigner"]);
+    expect(Object.keys(catalog.apps[0].builds).sort()).toEqual(["apexp", "flex", "nanosp", "nanox", "stax"]);
     for (const a of catalog.apps) expect(Object.keys(a.builds).length).toBeGreaterThan(0);
   });
   for (const app of catalog.apps) {

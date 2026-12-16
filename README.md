@@ -1,6 +1,7 @@
 # pq-hegota
 
-Compte PQ (ML-DSA-65 ou Falcon-1024) signé par noble ou un Ledger ZKNOX, sur hegota-devnet-0.
+Compte PQ (ML-DSA-65, Falcon-1024, SHRINCS, ETHSHRINCS, HSS, ML-DSA-65p) signé par noble ou un Ledger ZKNOX, sur
+hegota-devnet-0.
 Spec : `SPEC.md`. Détails dans le README de chaque dossier.
 
 ## Ordre de lancement (depuis ta machine, qui a accès à la RPC du devnet)
@@ -21,6 +22,101 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
 3. Route 7702 + relayer (CLI) : `frametx/SUBMISSION.md` §6, commandes `setup-7702`, `send-relayed`,
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
+
+## v17 : ETHSHRINCS (SHRINCS avec Keccak-256, scheme 6)
+
+**Renommage** : `shrincs` désigne maintenant SHRINCS avec SHA-256 (scheme 3, ce qui s'appelait `ethshrincs` jusqu'à
+v16) ; `ethshrincs` est la nouvelle variante Keccak-256 (scheme 6). Donc `SCHEME=shrincs` remplace l'ancien
+`SCHEME=ethshrincs`. Les fichiers `e2e-out/*ethshrincs*` d'avant v17 contiennent des clés SHA-256 : les renommer en
+`*shrincs*` (ou les supprimer) avant de lancer `SCHEME=ethshrincs`. Le keystore du navigateur et la config du front
+sont migrés automatiquement.
+
+ETHSHRINCS = SHRINCS (draft BIP v0.2.0) dont chaque SHA-256 est remplacé par Keccak-256 : mêmes tailles (clé 48 o,
+signature 548 + 16(p−1) o, sans état 5 777 o), opcode `KECCAK256` au lieu du précompilé, aucun appel externe.
+
+| gas (forge, vérifieur PROOF) | SHRINCS (SHA-256) | ETHSHRINCS (Keccak) |
+|---|--:|--:|
+| avec état, profondeur 1 | 67 343 | 26 560 |
+| avec état, profondeur 32 | 78 503 | 32 735 |
+| sans état | 408 446 | 169 237 |
+
+Mesuré sur ethrex local (gasUsed de la tx) : 8141 directe 269 387 (SHRINCS 304 537), 8141 sponsorisée 205 377,
+7702 relayed (2e envoi) 95 539 (SHRINCS 136 425), init 7702 502 760.
+
+- Contrats : `contracts/src/vendor/ethshrincs/ZKNOX_ethshrincs.sol`, `src/proof/ZKNOX_ethshrincs_proof.sol`,
+  PQAccount accepte 1..6 → nouvelle implémentation **V6** (`script/DeployEthShrincs.s.sol` : clés `ethshrincs_7913`,
+  `ethshrincsProof`, `pqAccountImplementationV6`). Les scripts et le front préfèrent V6, puis V5.
+- Signer logiciel : fork de noble-post-quantum (`sdk/src/vendor/noble-ethshrincs/`), `ethshrincsSigner(seed, opts)`.
+  Pas de Ledger pour l'instant : grisé dans le front, `SIGNER=speculos|ledger` retombe sur le logiciel.
+- Tests : `SCHEME=ethshrincs npm run e2e:8141:direct` / `e2e:8141` / `e2e:7702` ; `bench:all` passe à 15 cas.
+- Patchs pour les dépôts amont : `patches/` (`ZKNoxHQ/ethshrincs` 0.3.0 et `noble-post-quantum`, voir `patches/README.md`).
+
+## v16 : comptes 8141 délégués et signer Ledger unique HybridSigner
+
+### Comptes 8141 délégués (`ACCOUNT=delegated`, défaut)
+
+Un compte 8141 n'est plus un PQAccount déployé (≈ 12,2 M gas de code par utilisateur) : c'est une EOA neuve dont le
+code devient `0xef0101 ‖ pqAccountImplementationV5` (délégation EIP-7851, ECDSA désactivé), activée par **une seule**
+tx 0x06, payée par le compte lui-même (≈ 512 k gas sur ethrex) :
+
+```
+frame 0  PROOF   0x81a1 (secp256k1)   claim de l'EOA sur le sig hash (une seule signature ECDSA, la dernière)
+frame 1  VERIFY  flags 3, data vide   code par défaut : APPROVE(EXECUTION | PAYMENT)
+frame 2  SENDER  0xca5eb5e1 ‖ impl    « set delegate » du code par défaut -> 0xef0101 ‖ impl à la fin de la frame
+frame 3  SENDER  initialize(...)      tourne déjà sur le code de l'implémentation : scheme, pkHash, vérifieurs
+```
+
+Les frames VERIFY et SENDER suivent les délégations 0xef0100 / 0xef0101 (vérifié dans ethrex et en réel). Limites :
+une frame PROOF (contexte pur) ne peut pas appeler un autre contrat, et un vérifieur PROOF ne peut pas être lui-même
+une délégation ; dans le préfixe de validation, le mempool refuse les appels vers d'autres comptes délégués.
+`ACCOUNT=deployed` garde l'ancienne méthode. Les e2e 8141, 8141 directe et le bench utilisent le mode délégué ; le
+front propose « Create & onboard » (l'ancienne méthode reste dans « Former method »).
+Prérequis : `DeployAccountV5.s.sol` (clé `pqAccountImplementationV5`).
+
+### Ledger : HybridSigner (github.com/ZKNoxHQ/HybridSigner)
+
+Une seule app Ledger pour ML-DSA-65, Falcon-1024, HSS et SHRINCS (remplace ecml-signer, ZKNOX-HW-FALCON, l'app SHRINCS
+et l'app HSS ; ancien code `sdk/src/ledger/*` gardé mais obsolète). SDK : `ledgerHybridSigner(transport, scheme, opts)`.
+Chemins par défaut, qui redonnent **les mêmes clés que les anciennes apps** (vérifié sous Speculos) :
+
+| schéma | chemin | remarque |
+|---|---|---|
+| ML-DSA-65 / 65p | `m/44'/60'/0'/0/0` | |
+| Falcon-1024 | `m/44'/9004'/0'/0/0` | pas sur Nano X (taille) |
+| SHRINCS | `m/44'/9005'/0'/0'/<slot>'` | depth 32 ; choix « Stateless only » / « Allow, key is new » à la création |
+| HSS | - | clé aléatoire de l'appareil, non portable |
+
+Après une mise à jour de l'app, les clés à état sont retirées (HSS épuisée, SHRINCS stateless seulement). Builds
+signés pour nanos2, nanox, stax, flex, apex_p dans `front/public/apps/hybridsigner/` (sideloader du front).
+
+Speculos (build de test, `TEST_INS=1` active le blind signing par APDU) :
+
+```
+cd HybridSigner && make BOLOS_SDK=$NANOSP_SDK TARGET=nanos2 TEST_INS=1
+speculos --model nanosp --display headless --apdu-port 9999 --api-port 5055 \
+  --seed "yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow yellow" build/nanos2/bin/app.elf
+cd sdk && SPECULOS_HYBRID_APDU_PORT=9999 npx vitest run test/speculos-hybrid.test.ts
+```
+
+Les e2e prennent `SIGNER=software|speculos|ledger` (défaut software). Avec `speculos`, le script valide lui-même
+les écrans (API 5055, `SPECULOS_API` pour changer) ; avec `ledger`, il faut confirmer sur l'appareil.
+
+### Séquence de redéploiement complète
+
+```
+cd contracts && forge build
+for s in Deploy DeployShrincs DeployHss DeployMldsa65p DeployAccountV5 DeployEthShrincs; do
+  forge script script/$s.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation || break
+done
+cd .. && npm run bench:all -- --dry-run && npm run bench:all
+# signers matériels émulés
+SIGNER=speculos SCHEME=falcon1024 npm run e2e:8141
+SIGNER=speculos SCHEME=mldsa65 npm run e2e:7702
+SIGNER=speculos SCHEME=shrincs npm run e2e:8141:direct
+# ETHSHRINCS : logiciel uniquement
+SCHEME=ethshrincs npm run e2e:8141:direct
+SIGNER=speculos SCHEME=hss npm run e2e:8141
+```
 
 ## Test post-déploiement : 8141 sponsorisée (`e2e:8141`)
 
@@ -83,7 +179,7 @@ passe (≈ 1,54M gas), soldes finaux A 0,5 ETH et B 1,5 ETH.
 Les vérifieurs PROOF frame autonomes sont dans `contracts/src/proof/` et déployés par `Deploy.s.sol`.
 Une tx 8141 PQ dépasse le plafond de 100k gas du mempool public : voir `frametx/SUBMISSION.md`.
 
-## SHRINCS (scheme 3, `ethshrincs`) : 8141 directe PQ, sans sponsor
+## SHRINCS (scheme 3, `shrincs`) : 8141 directe PQ, sans sponsor
 
 SHRINCS (draft BIP-363, vérifieur `ZKNoxHQ/ethshrincs` f545882, vendu dans `contracts/src/vendor/ethshrincs/`) :
 clé publique 48 o, signature avec état 548 o (+16 o par niveau), vérifiée en ~67 000 gas (précompilé SHA-256, permis en
@@ -100,9 +196,9 @@ Ajoute `shrincs_7913` (vérifieur ERC-7913), `shrincsProof` (vérifieur de frame
 
 Tests :
 ```
-npm run e2e:8141:direct                        # tx 0x06 : PROOF SHRINCS + VERIFY + SENDER, payée par le compte PQ
-SCHEME=ethshrincs npm run e2e:8141             # route sponsorisée
-SCHEME=ethshrincs npm run e2e:7702             # 7702 + executeRelayed + disableEcdsa (7851)
+npm run e2e:8141:direct                        # (SCHEME=shrincs par défaut) tx 0x06 : PROOF SHRINCS + VERIFY + SENDER, payée par le compte PQ
+SCHEME=shrincs npm run e2e:8141                # route sponsorisée
+SCHEME=shrincs npm run e2e:7702                # 7702 + executeRelayed + disableEcdsa (7851)
 ```
 Signer : `SIGNER=software` (défaut ; graine et compteur dans `e2e-out/`, écrits avant chaque signature),
 `SIGNER=speculos` (app `ledger-shrincs/` sous Speculos, `SPECULOS_APDU_PORT` 9999), `SIGNER=ledger`
@@ -205,7 +301,8 @@ Le script ajoute `mldsa65p_7913`, `keyDataFactory` et `pqAccountImplementationV4
   (8141). Une clé déjà déposée est retrouvée et ne coûte rien.
 
 ## Conventions communes
-- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (Keycard), 5 = ML-DSA-65p (clé on-chain).
+- `scheme` : 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS SHA-256 (`shrincs`), 4 = HSS (Keycard), 5 = ML-DSA-65p (clé on-chain),
+  6 = ETHSHRINCS Keccak-256 (`ethshrincs`).
 - `callsHash = keccak256(abi.encode(calls))`, `calls : (address,uint256,bytes)[]`.
 - Opcodes 8141/7851 isolés dans le module `PQFrameOps` (113 octets, Yul `verbatim`), appelé en DELEGATECALL :
   pas de compilateur spécial nécessaire.
@@ -301,18 +398,18 @@ non séparé, le rapport le signale).
 
 ## Bench complet (`bench:all`) : tous les algos, une archive à renvoyer
 
-Un seul script lance tous les e2e, pour les 5 schémas (signers logiciels uniquement, un `.env` réglé pour un Ledger ou
+Un seul script lance tous les e2e, pour les 6 schémas (signers logiciels uniquement, un `.env` réglé pour un Ledger ou
 une Keycard est ignoré), garde journaux et mesures de gas, et produit une archive sans clé privée.
 
 ```
 npm run bench:all -- --dry-run                 # plan + coût estimé + solde du sponsor, aucune tx
-npm run bench:all                              # idem, confirmation, puis les 12 cas
+npm run bench:all                              # idem, confirmation, puis les 15 cas
 npm run bench:all -- --yes --with-rejects      # + e2e:8141:rejects (un par schéma), sans confirmation
 ```
 
-Matrice : `e2e:mldsa`, `e2e:7702` × 5, `e2e:8141` × 5, `e2e:8141:direct` (SHRINCS), et `e2e:8141:rejects` × 4 avec
+Matrice : `e2e:mldsa`, `e2e:7702` × 6, `e2e:8141` × 6, `e2e:8141:direct` × 2 (SHRINCS, ETHSHRINCS), et `e2e:8141:rejects` × 4 avec
 `--with-rejects`. Prérequis : ceux des e2e (`.env` à la racine, `forge build`, `Deploy.s.sol`, `DeployShrincs.s.sol`,
-`DeployMldsa65p.s.sol`). summary.md contient une section **Coûts de déploiement** :
+`DeployMldsa65p.s.sol`, `DeployAccountV5.s.sol`, `DeployEthShrincs.s.sol`). summary.md contient une section **Coûts de déploiement** :
 - les contrats partagés, avec le gas des reçus de `contracts/broadcast/<script>/<chainid>/run-latest.json` ;
 - le coût par compte et par tx de chaque schéma ;
 - la rentabilité de ML-DSA-65p face à ML-DSA-65.
@@ -323,10 +420,10 @@ ses clés.
 | option | effet |
 |---|---|
 | `--dry-run` | plan, coût estimé par cas et total, ETH immobilisés, contrôle du solde du sponsor et des déploiements requis par chaque cas (clé + code), avec les commandes forge à lancer ; rien n'est envoyé |
-| `--only id,id` | seulement ces cas (identifiants du plan : `7702-ethshrincs`, `8141-direct-ethshrincs`, …) |
+| `--only id,id` | seulement ces cas (identifiants du plan : `7702-shrincs`, `8141-direct-ethshrincs`, …) |
 | `--skip-missing` | saute les cas dont un déploiement manque au lieu de tout refuser (par défaut, rien n'est lancé) |
 | `--yes` | pas de confirmation |
-| `--schemes a,b` / `--routes x,y` | restreint la matrice (`mldsa65,falcon1024,ethshrincs,hss` ; `mldsa,7702,8141,8141-direct,rejects`) |
+| `--schemes a,b` / `--routes x,y` | restreint la matrice (`mldsa65,falcon1024,shrincs,ethshrincs,hss,mldsa65p` ; `mldsa,7702,8141,8141-direct,rejects`) |
 | `--with-rejects` | ajoute `e2e:8141:rejects` |
 | `--timeout <min>` | timeout par cas (défaut 20 ; le cas est tué, les suivants continuent) |
 | `--gas-price <gwei>` | prix de l'estimation (défaut : `eth_gasPrice` / base fee du nœud ; tx 0x06 : base fee + 1 gwei de tip) |

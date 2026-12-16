@@ -167,7 +167,7 @@ contract HssTest is Test {
         PQAccount impl = new PQAccount(PQFrameOpsCode.deploy(), 0, bytes32(0), address(0), address(0));
         address frameOps = impl.frameOps();
         vm.expectRevert(PQAccount.BadInit.selector);
-        new PQAccount(frameOps, 6, keccak256("k"), address(hss), address(0));
+        new PQAccount(frameOps, 7, keccak256("k"), address(hss), address(0));
         vm.expectRevert(PQAccount.BadInit.selector);
         new PQAccount(frameOps, 0, keccak256("k"), address(hss), address(0));
         PQAccount a = new PQAccount(frameOps, 4, keccak256("k"), address(hss), address(0));

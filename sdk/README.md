@@ -18,6 +18,7 @@ const verifierSig = toVerifierSig(signer.scheme, await signer.signHash(hash32));
 | | |
 |---|---|
 | `nobleSigner(scheme, seed?, opts?)` | `@noble/post-quantum` 0.8.0. `seed` : 32 o (ML-DSA-65, ξ FIPS 204) ou 48 o (Falcon-1024, seed keygen noble), aléatoire sinon. `opts.deterministic` (extension, défaut `false`) : ML-DSA rnd = 0³², Falcon « Deterministic Falcon » de noble ; sert aux vecteurs. |
+| `ledgerHybridSigner(transport, scheme, { path?, depth?, stateless?, verify?, onConfirmationRequest?, onStep? })` | **Recommandé (v16).** App HybridSigner (ZKNoxHQ/HybridSigner), tous les schémas : `mldsa65`, `mldsa65p`, `falcon1024`, `shrincs`, `hss` (pas `ethshrincs`, logiciel seulement). Mêmes clés que les anciennes apps aux chemins par défaut (`HS_DEFAULT_PATH`). Expose aussi `info()` et `remaining()`. Les deux signers ci-dessous sont obsolètes. |
 | `ledgerEcmlSigner(transport, { path?, verify? })` | ecml-signer, ML-DSA-65 (P2 = 0x01). |
 | `ledgerFalconSigner(transport, { verify?, maxAttempts?, onConfirmationRequest? })` | ZKNOX-HW-FALCON ≥ 2.4.0, Falcon-1024 (P2 = 10). `onConfirmationRequest(hash)` est appelé juste avant SIGN_ALL, quand l'appareil affiche la revue et attend l'utilisateur. |
 | `toVerifierPk(scheme, rawPk)` / `toVerifierSig(scheme, rawSig)` / `pkHash(verifierPk)` | §1. |
@@ -146,12 +147,21 @@ Tests : `test/hss.test.ts` (vecteurs RFC/NIST, KAT complet de la Keycard, compte
 `test/hss-ledger-speculos.test.ts` (`SPECULOS_HSS_APDU_PORT=9999 SPECULOS_HSS_API=http://127.0.0.1:5055`, build de test).
 Vecteurs du contrat : `npx tsx scripts/gen-hss-vectors.ts` → `contracts/test/vectors/hss_vectors.json`.
 
-## SHRINCS (ethshrincs)
+## SHRINCS (`shrincs`, SHA-256) et ETHSHRINCS (`ethshrincs`, Keccak-256)
 
-`src/shrincs.ts` : SHRINCS (draft BIP-363, même version que `ethshrincs`) en TypeScript, `shrincsSigner(seed48, store)`
+`src/shrincs.ts` : SHRINCS (draft BIP-363, même version que le dépôt `ZKNoxHQ/ethshrincs` f545882) en TypeScript, `shrincsSigner(seed48, store)`
 (signature avec état tant que l'arbre le permet, puis sans état ; le compteur est écrit dans le `ShrincsStateStore`
 AVANT de signer), `verify`. `src/ledger/shrincs.ts` : `ledgerShrincsSigner(transport, slot)` pour l'app
 `ledger-shrincs/` (keygen et compteur sur l'appareil), `shrincsLedgerSeed` (même graine depuis la mnémonique, pour les
 tests). Clé 48 o et signature passées telles quelles aux vérifieurs (`toVerifierPk/Sig` = identité).
 Tests : `test/shrincs.test.ts` (vecteurs de la référence python dans `vectors/shrincs_vectors.json`),
 `test/speculos-shrincs.test.ts` (`SPECULOS_SHRINCS_APDU_PORT=9999 SPECULOS_API=http://127.0.0.1:5000`).
+
+ETHSHRINCS (scheme 6) : le même code paramétré par le hash (`ShrincsHash` : `SHRINCS_SHA256` par défaut,
+`SHRINCS_KECCAK`), passé en dernier argument de `shrincsKeygen/SignStateful/SignStateless/Verify`.
+`src/ethshrincs.ts` : `ethshrincsSigner(seed48, { store, depth, structure })` (même logique de compteur que
+`shrincsSigner`), `ethshrincsVerify`, `ethshrincsKeygen`. `src/vendor/noble-ethshrincs/` : fork de noble-post-quantum
+(branche `1208-shrincs` @666468b, export `ethshrincs`, patch dans `patches/`), exposé comme `nobleEthshrincs`.
+Pas de signer Ledger (`ledgerHybridSigner` refuse `ethshrincs`).
+Tests : `test/ethshrincs.test.ts` (fork noble = `SHRINCS_KECCAK` octet pour octet, différent de SHRINCS, vecteurs du
+contrat, tailles des signatures).

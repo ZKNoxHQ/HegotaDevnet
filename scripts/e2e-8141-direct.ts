@@ -12,7 +12,7 @@
  * contexte pur. PROOF (70 000 + 400 p déclarés) + VERIFY (14 000 ; 8 299 mesurés) reste sous MAX_VERIFY_GAS = 100 000
  * jusqu'à p = 40 : toutes les signatures avec état de l'arbre par défaut (déséquilibré, profondeur 32, 33 signatures).
  * Une fois l'arbre épuisé (signatures sans état, ~410 000 gas), le script s'arrête avant l'envoi : utiliser
- * `SCHEME=ethshrincs npm run e2e:8141` (route sponsorisée) ou e2e:7702.
+ * `SCHEME=shrincs npm run e2e:8141` (route sponsorisée) ou e2e:7702.
  *
  * Étapes : 0. déploiements (DeployShrincs.s.sol : shrincs_7913, shrincsProof ; frameOpsV2) ; 1. compte PQAccount A
  * (scheme 3, initialisé au constructeur) et destinataire B (EOA neuve) ; 2. 1 ETH de l'EOA de déploiement vers A ;
@@ -20,10 +20,11 @@
  *
  *   npm run e2e:8141:direct                       # signer logiciel (graine + compteur dans e2e-out/)
  *   SIGNER=speculos npm run e2e:8141:direct       # app Ledger ZKNOX SHRINCS sous Speculos
+ *   SCHEME=ethshrincs npm run e2e:8141:direct     # ETHSHRINCS (SHRINCS avec Keccak-256, DeployEthShrincs.s.sol), signer logiciel
  *   SIGNER=ledger npm run e2e:8141:direct         # vrai Ledger (npm i -w sdk @ledgerhq/hw-transport-node-hid)
  *
  * Variables : RPC_URL, PRIVATE_KEY (finance A), ADDRESS (facultatif), FUND_WEI (1 ETH), SEND_WEI (0,1 ETH),
- * DEPLOYMENTS, KEYS_FILE (défaut e2e-out/8141-direct-ethshrincs-keys.json : relancer réutilise A et son compteur),
+ * DEPLOYMENTS, KEYS_FILE (défaut e2e-out/8141-direct-shrincs-keys.json : relancer réutilise A et son compteur),
  * PRIORITY_FEE (1 gwei), SIGNER, SHRINCS_SLOT, SHRINCS_DEPTH (voir scripts/lib/shrincs-e2e.ts).
  * GAS_COMPARE (défaut 1 ; 0 = non) : étape 5, la même opération en route relayed (type 2 executeRelayed), pour mesurer
  * le surcoût de la route 8141. Mesure du gas de chaque tx : tableau final et e2e-out/gas-*.json (scripts/lib/gas-report.ts).
@@ -45,7 +46,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { shrincsSfSigBytes, shrincsLeafSelect, SHRINCS } from '../sdk/src/index.ts';
 import {
   attachProof,
@@ -69,7 +70,8 @@ import {
   sendRelayed,
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
-import { shrincsDevice, shrincsSoftware, fileShrincsState, describeShrincsSig, SHRINCS_DEPLOYMENT_KEYS, type ShrincsMaterial } from './lib/shrincs-e2e.ts';
+import { shrincsDevice, shrincsSoftware, fileShrincsState, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript, type ShrincsMaterial } from './lib/shrincs-e2e.ts';
+import { accountMode, delegatedImplementation, onboardDelegated } from './lib/delegated-8141.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -85,7 +87,10 @@ const ok = (s: string) => console.log(`  ✔ ${s}`);
 let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
-  if ((env.SCHEME ?? 'ethshrincs') !== 'ethshrincs') throw new Error('e2e:8141:direct : SHRINCS seulement (SCHEME=ethshrincs)');
+  const scheme = env.SCHEME ?? 'shrincs';
+  if (!isShrincsFamily(scheme)) throw new Error('e2e:8141:direct : SHRINCS ou ETHSHRINCS seulement (SCHEME=shrincs | ethshrincs)');
+  const NAME = shrincsName(scheme);
+  const KEYS = shrincsKeys(scheme);
   const rpcUrl = need('RPC_URL');
   const funder = privateKeyToAccount(need('PRIVATE_KEY') as Hex);
   if (env.ADDRESS && env.ADDRESS.toLowerCase() !== funder.address.toLowerCase())
@@ -105,33 +110,33 @@ async function main() {
   const pub = createPublicClient({ chain, transport });
   const wallet = createWalletClient({ chain, transport, account: funder });
   const clientVersion = await rpc<string>(rpcUrl, 'web3_clientVersion').catch(() => '?');
-  gas = await GasReport.open({ rpcUrl, root, e2e: '8141-direct', scheme: 'ethshrincs', meterFrom: funder.address });
+  gas = await GasReport.open({ rpcUrl, root, e2e: '8141-direct', scheme, meterFrom: funder.address });
 
   // ---- 0. déploiements
   step(`0. Réseau chain id ${chainId} (${clientVersion}), EOA de financement ${funder.address}`);
   const depFile = env.DEPLOYMENTS ?? resolve(root, `contracts/deployments/${chainId}.json`);
-  if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance Deploy.s.sol, DeploySponsored.s.sol puis DeployShrincs.s.sol`);
+  if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance Deploy.s.sol, DeploySponsored.s.sol puis ${shrincsDeployScript(scheme)}.s.sol`);
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
-  const needed = { frameOpsV2: dep.frameOpsV2, shrincs_7913: dep[SHRINCS_DEPLOYMENT_KEYS.relayVerifier], shrincsProof: dep[SHRINCS_DEPLOYMENT_KEYS.proofVerifier] };
+  const needed: Record<string, string> = { frameOpsV2: dep.frameOpsV2, [KEYS.relayVerifier]: dep[KEYS.relayVerifier], [KEYS.proofVerifier]: dep[KEYS.proofVerifier] };
   for (const [k, v] of Object.entries(needed)) {
-    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/DeployShrincs.s.sol`);
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${shrincsDeployScript(scheme)}.s.sol`);
     const code = (await pub.getCode({ address: v as Address })) ?? '0x';
     if (code === '0x') throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId}`);
     ok(`${k} ${v} : ${(code.length - 2) / 2} octets de code`);
   }
   const frameOps = needed.frameOpsV2 as Address;
-  const relayVerifier = needed.shrincs_7913 as Address;
-  const proofVerifier = needed.shrincsProof as Address;
+  const relayVerifier = needed[KEYS.relayVerifier] as Address;
+  const proofVerifier = needed[KEYS.proofVerifier] as Address;
   const artifact = resolve(root, 'contracts/out/PQAccount.sol/PQAccount.json');
   if (!existsSync(artifact)) throw new Error(`${artifact} introuvable : lance \`forge build\` dans contracts/`);
   const art = JSON.parse(readFileSync(artifact, 'utf8'));
-  if (!art.abi.some((x: { name?: string }) => x.name === 'SCHEME_ETHSHRINCS'))
-    throw new Error(`${artifact} ne connaît pas le scheme 3 : relance \`forge build\``);
+  if (!art.abi.some((x: { name?: string }) => x.name === (scheme === 'ethshrincs' ? 'SCHEME_ETHSHRINCS' : 'SCHEME_SHRINCS')))
+    throw new Error(`${artifact} ne connaît pas le scheme ${SCHEME_ID[scheme]} : relance \`forge build\``);
 
   // ---- clé SHRINCS de A
-  const keysFile = env.KEYS_FILE ?? resolve(root, 'e2e-out/8141-direct-ethshrincs-keys.json');
+  const keysFile = env.KEYS_FILE ?? resolve(root, `e2e-out/8141-direct-${scheme}-keys.json`);
   const stateFile = keysFile.replace(/\.json$/, '-state.json');
-  type Keys = { chainId: string; frameOps: Address; seed: Hex; depth: number; account?: Address; pkHash?: Hex };
+  type Keys = { chainId: string; frameOps: Address; seed: Hex; depth: number; account?: Address; pkHash?: Hex; eoaKey?: Hex };
   let keys: Keys | undefined = existsSync(keysFile) ? (JSON.parse(readFileSync(keysFile, 'utf8')) as Keys) : undefined;
   if (keys && (keys.chainId !== chainId.toString() || keys.frameOps.toLowerCase() !== frameOps.toLowerCase())) {
     console.log(`${keysFile} concerne une autre chaîne ou un autre PQFrameOps : nouveau compte (la graine est gardée)`);
@@ -143,27 +148,42 @@ async function main() {
     writeFileSync(keysFile, `${JSON.stringify(keys, null, 2)}\n`);
   };
   save();
-  const device = await shrincsDevice();
-  const k: ShrincsMaterial = device ?? (await shrincsSoftware(keys.seed, stateFile, keys.depth));
-  console.log(`clé SHRINCS : ${k.label}, pkHash ${k.pkHash}`);
-  if (keys.pkHash && keys.pkHash.toLowerCase() !== k.pkHash.toLowerCase()) keys.account = undefined; // autre clé : autre compte
+  const device = await shrincsDevice(scheme);
+  const k: ShrincsMaterial = device ?? (await shrincsSoftware(keys.seed, stateFile, keys.depth, scheme));
+  console.log(`clé ${NAME} : ${k.label}, pkHash ${k.pkHash}`);
+  if (keys.pkHash && keys.pkHash.toLowerCase() !== k.pkHash.toLowerCase()) keys.account = undefined; // autre clé : autre compte (et nouvelle EOA)
   keys.pkHash = k.pkHash;
 
   // ---- 1. compte A
-  step('1. Compte PQAccount A (scheme 3 SHRINCS), destinataire B');
-  if (keys.account && ((await pub.getCode({ address: keys.account })) ?? '0x') !== '0x') {
-    console.log(`A existe déjà : ${keys.account}`);
-  } else {
-    const hash = await wallet.deployContract({
-      abi: art.abi,
-      bytecode: art.bytecode.object as Hex,
-      args: [frameOps, SCHEME_ID.ethshrincs, k.pkHash, relayVerifier, proofVerifier],
+  const mode = accountMode();
+  if (mode === 'delegated') {
+    const impl = delegatedImplementation(dep, scheme);
+    step(`1. Compte PQ délégué A (scheme ${SCHEME_ID[scheme]} ${NAME}) : EOA neuve, financée, activée en une tx 0x06 (0xef0101 → ${impl}), destinataire B`);
+    if (!keys.eoaKey || !keys.account || keys.account.toLowerCase() !== privateKeyToAddress(keys.eoaKey).toLowerCase()) {
+      keys.eoaKey = generatePrivateKey();
+      keys.account = privateKeyToAddress(keys.eoaKey);
+    }
+    save();
+    keys.account = await onboardDelegated({
+      rpcUrl, pub, wallet, chainId, name: 'A', eoaKey: keys.eoaKey, implementation: impl, scheme, pkHash: k.pkHash,
+      relayVerifier, proofVerifier, fund, tip, gas,
     });
-    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
-    if (r.status !== 'success' || !r.contractAddress) throw new Error(`déploiement de A échoué (${hash})`);
-    keys.account = r.contractAddress;
-    console.log(`A = ${keys.account} (tx ${hash}, gas ${r.gasUsed})`);
-    await gas.classic('déploiement PQAccount A', hash, { role: 'déploiement' });
+  } else {
+    step(`1. Compte PQAccount A (scheme ${SCHEME_ID[scheme]} ${NAME}), destinataire B`);
+    if (keys.account && ((await pub.getCode({ address: keys.account })) ?? '0x') !== '0x') {
+      console.log(`A existe déjà : ${keys.account}`);
+    } else {
+      const hash = await wallet.deployContract({
+        abi: art.abi,
+        bytecode: art.bytecode.object as Hex,
+        args: [frameOps, SCHEME_ID[scheme], k.pkHash, relayVerifier, proofVerifier],
+      });
+      const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+      if (r.status !== 'success' || !r.contractAddress) throw new Error(`déploiement de A échoué (${hash})`);
+      keys.account = r.contractAddress;
+      console.log(`A = ${keys.account} (tx ${hash}, gas ${r.gasUsed})`);
+      await gas.classic('déploiement PQAccount A', hash, { role: 'déploiement' });
+    }
   }
   save();
   const A = keys.account!;
@@ -183,7 +203,7 @@ async function main() {
   const b0 = await pub.getBalance({ address: B });
 
   // ---- 3. tx 0x06 signée SHRINCS
-  step(`3. Envoi de ${eth(amount)} de A vers B en tx 0x06 auto-vérifiée SHRINCS (A paie le gas)`);
+  step(`3. Envoi de ${eth(amount)} de A vers B en tx 0x06 auto-vérifiée ${NAME} (A paie le gas)`);
   // La longueur de la preuve entre dans le sig hash : il faut connaître la feuille avant de construire la tx.
   let nextCtr: number | undefined;
   let structure = { shape: 0 as 0 | 1, depth: keys.depth };
@@ -213,6 +233,7 @@ async function main() {
     verifierPk: k.verifierPk,
     sigLength,
     calls,
+    scheme,
   });
   const prefix = validationPrefixGas(tx).execution;
   console.log(`limites : ${tx.frames.map((f, i) => `frame ${i} [${f.gasLimit}, ${f.stateGasLimit}]`).join(', ')}`);
@@ -220,7 +241,7 @@ async function main() {
   if (prefix > MAX_VERIFY_GAS && env.FORCE !== '1') {
     throw new Error(
       `préfixe ${prefix} > ${MAX_VERIFY_GAS} : le mempool public refusera la tx (feuille trop profonde ou signature sans état). ` +
-        `Utilise SCHEME=ethshrincs npm run e2e:8141 (route sponsorisée), ou FORCE=1 pour un nœud local sans plafond. Aucune signature consommée.`,
+        `Utilise SCHEME=${scheme} npm run e2e:8141 (route sponsorisée), ou FORCE=1 pour un nœud local sans plafond. Aucune signature consommée.`,
     );
   }
   const sigHash = computeSigHash(tx);
@@ -228,7 +249,7 @@ async function main() {
   if ((sig.length - 2) / 2 !== sigLength)
     throw new Error(`la signature fait ${(sig.length - 2) / 2} o, ${sigLength} attendus (compteur modifié entre-temps ?) : relance`);
   tx = attachProof(tx, concat([k.verifierPk, sig]));
-  console.log(`signature SHRINCS ${describeShrincsSig(sig)} du sigHash ${sigHash}`);
+  console.log(`signature ${NAME} ${describeShrincsSig(sig)} du sigHash ${sigHash}`);
   const raw = serialize(tx);
   console.log(`nonce protocolaire de A ${nonce}, txHash ${computeTxHash(tx)}, ${(raw.length - 2) / 2} o, max_fee ${eth(tx.fees.maxFee)} (réservé sur A)`);
   let got: Hex;
@@ -243,13 +264,13 @@ async function main() {
   await gas.frame(frameLabel, got, {
     role: '8141 directe',
     tx,
-    labels: ['PROOF SHRINCS (ZKNOX_shrincs_proof)', 'VERIFY verify() (A)', 'SENDER execute (A)'],
-    verification: [{ label: 'signature SHRINCS (frame PROOF)', verifier: proofVerifier, input: GasReport.proofInput(tx, 0), kind: 'PROOF' }],
+    labels: [`PROOF ${NAME} (ZKNOX_${scheme}_proof)`, 'VERIFY verify() (A)', 'SENDER execute (A)'],
+    verification: [{ label: `signature ${NAME} (frame PROOF)`, verifier: proofVerifier, input: GasReport.proofInput(tx, 0), kind: 'PROOF' }],
   });
 
   // ---- 4. reçu, soldes
   step('4. Reçu par frame, payer, soldes');
-  console.log(describeFrameReceipt(r, ['PROOF SHRINCS (ZKNOX_shrincs_proof)', 'VERIFY verify() (A)', 'SENDER execute (A)']));
+  console.log(describeFrameReceipt(r, [`PROOF ${NAME} (ZKNOX_${scheme}_proof)`, 'VERIFY verify() (A)', 'SENDER execute (A)']));
   const frameStatus = (r.frameReceipts ?? []).map((f) => frameGas(f as never).status ?? -1);
   const a1 = await pub.getBalance({ address: A });
   const b1 = await pub.getBalance({ address: B });
@@ -278,7 +299,7 @@ async function main() {
     const dl = (await pub.getBlock()).timestamp + 3600n;
     const digest2 = relayedExecutionDigest({ chainId, account: A, calls: calls2, nonce: n2, deadline: dl });
     const sig2 = bytesToHex(await k.signer.signHash(hexToBytes(digest2)));
-    console.log(`signature SHRINCS ${describeShrincsSig(sig2)}, nonce de relais ${n2}`);
+    console.log(`signature ${NAME} ${describeShrincsSig(sig2)}, nonce de relais ${n2}`);
     const hash = await sendRelayed(wallet as never, { account: A, calls: calls2, nonce: n2, deadline: dl, verifierPk: k.verifierPk, verifierSig: sig2 });
     const rr = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (rr.status !== 'success') throw new Error(`relayed A -> B2 échoué (${hash})`);
@@ -286,7 +307,7 @@ async function main() {
     await gas.classic('relayed A → B2 (type 2)', hash, {
       role: 'relayed',
       call: { to: A, data: encodeExecuteRelayed(calls2, n2, dl, k.verifierPk, sig2) },
-      verification: [{ label: 'signature SHRINCS (ERC-7913)', verifier: relayVerifier, input: erc7913Input(k.verifierPk, digest2, sig2), kind: 'ERC-7913' }],
+      verification: [{ label: `signature ${NAME} (ERC-7913)`, verifier: relayVerifier, input: erc7913Input(k.verifierPk, digest2, sig2), kind: 'ERC-7913' }],
     });
     gas.compare(
       'surcoût de la route 8141 directe',

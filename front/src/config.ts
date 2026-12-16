@@ -45,11 +45,12 @@ export const DEFAULT_CONFIG: AppConfig = {
   verifiers: {
     mldsa65: { relayVerifier: "", proofVerifier: "" },
     falcon1024: { relayVerifier: "", proofVerifier: "" },
-    ethshrincs: { relayVerifier: "", proofVerifier: "" },
+    shrincs: { relayVerifier: "", proofVerifier: "" },
     hss: { relayVerifier: "", proofVerifier: "" },
     mldsa65p: { relayVerifier: "", proofVerifier: "" },
+    ethshrincs: { relayVerifier: "", proofVerifier: "" },
   },
-  schemeIds: { mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4, mldsa65p: 5 },
+  schemeIds: { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 },
   keyDataFactory: "",
 };
 
@@ -63,8 +64,15 @@ function addr(v: unknown): Address | "" {
 /** Fusionne une valeur stockée (éventuellement partielle ou ancienne) avec les défauts. */
 export function normalizeConfig(raw: unknown): AppConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Partial<AppConfig>;
-  const v = (r.verifiers ?? {}) as Partial<Record<Scheme, Partial<SchemeAddresses>>>;
-  const ids = (r.schemeIds ?? {}) as Partial<Record<Scheme, number>>;
+  let v = (r.verifiers ?? {}) as Partial<Record<Scheme, Partial<SchemeAddresses>>>;
+  let ids = (r.schemeIds ?? {}) as Partial<Record<Scheme, number>>;
+  // before v17, SHRINCS (SHA-256, scheme 3) was stored as "ethshrincs": move it to "shrincs"
+  if (!("shrincs" in v) && !("shrincs" in ids) && ("ethshrincs" in v || "ethshrincs" in ids)) {
+    const { ethshrincs: oldV, ...restV } = v;
+    const { ethshrincs: oldId, ...restIds } = ids;
+    v = { ...restV, shrincs: oldV };
+    ids = { ...restIds, shrincs: oldId };
+  }
   const num = (x: unknown, d: number) => (Number.isInteger(x) && (x as number) >= 0 && (x as number) < 256 ? (x as number) : d);
   return {
     // the old default (direct upstream URL) fails in browsers (CORS): migrate it to the proxy

@@ -28,7 +28,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   const [nonce, setNonce] = useState("");
   const r = useRunner();
   const direct = info ? DIRECT_8141[info.scheme] : "over-cap";
-  // SHRINCS fits the direct route; HSS has no PROOF verifier
+  // SHRINCS / ETHSHRINCS fit the direct route; HSS has no PROOF verifier
   useEffect(() => {
     if (direct === "ok") setRoute("8141");
     else if (direct === "none") setRoute((x) => (x === "8141" ? (sponsoredAvailable ? "8141s" : "relayer") : x));
@@ -120,10 +120,12 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
         </>
       ) : route === "8141" && direct === "ok" ? (
         <Warn level="info">
-          Direct 8141: PROOF frame <code>ZKNOX_shrincs_proof</code> (pk ‖ SHRINCS signature) · VERIFY <code>verify()</code> · SENDER{" "}
-          <code>execute</code>. A stateful SHRINCS signature verifies in about 70,000 gas, so the validation prefix stays under the{" "}
-          {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool: no sponsor, no relayer, the account pays its own gas.
-          Once the stateful signatures are used up (stateless, about 410,000 gas), use the sponsored route or the relayer.
+          Direct 8141: PROOF frame <code>{info?.scheme === "ethshrincs" ? "ZKNOX_ethshrincs_proof" : "ZKNOX_shrincs_proof"}</code> (pk ‖{" "}
+          {info ? SIZES[info.scheme].label : "SHRINCS"} signature) · VERIFY <code>verify()</code> · SENDER <code>execute</code>. A stateful
+          signature verifies in about {info?.scheme === "ethshrincs" ? "27,000 (Keccak-256)" : "70,000 (SHA-256 precompile)"} gas, so the
+          validation prefix stays under the {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool: no sponsor, no
+          relayer, the account pays its own gas. Once the stateful signatures are used up (stateless, about{" "}
+          {info?.scheme === "ethshrincs" ? "170,000" : "410,000"} gas), use the sponsored route or the relayer.
         </Warn>
       ) : route === "8141" ? (
         <Warn>

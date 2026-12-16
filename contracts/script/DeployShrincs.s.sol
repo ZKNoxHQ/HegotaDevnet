@@ -42,7 +42,7 @@ contract DeployShrincs is Script {
             : vm.parseJsonAddress(json, ".pqAccountImplementationV3");
         vm.stopBroadcast();
         require(impl.code.length > 0, "pqAccountImplementationV3: no code");
-        require(PQAccount(payable(impl)).SCHEME_ETHSHRINCS() == 3, "implementation V3 does not know scheme 3");
+        require(PQAccount(payable(impl)).SCHEME_HSS() == 4, "implementation V3 does not know schemes 3 and 4");
 
         console.log("chain id                       ", block.chainid);
         console.log("ZKNOX_shrincs (ERC-7913)       ", v7913);

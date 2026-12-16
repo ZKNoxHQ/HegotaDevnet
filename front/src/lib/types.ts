@@ -5,7 +5,7 @@
 import type { Address, Hex } from "viem";
 
 /** mldsa65p: ML-DSA-65 with the expanded key deposited on chain (scheme 5); same keys and signers as mldsa65. */
-export type Scheme = "mldsa65" | "falcon1024" | "ethshrincs" | "hss" | "mldsa65p";
+export type Scheme = "mldsa65" | "falcon1024" | "shrincs" | "hss" | "mldsa65p" | "ethshrincs";
 /** noble: ML-DSA-65 / Falcon-1024 in software; software: SHRINCS / HSS in software (stateful, counter in IndexedDB). */
 export type SignerKind = "noble" | "ledger" | "software";
 
@@ -27,16 +27,41 @@ export interface SdkApi {
   ledgerFalconSigner(transport: LedgerTransport): PQSigner;
   /** SHRINCS (stateful then stateless). `state` holds the next stateful counter (undefined = stateless only). */
   shrincsSigner?(seed: Uint8Array, opts: { state: ShrincsStateStore; stateless?: boolean }): PQSigner & { structure: ShrincsStructure };
+  /** ETHSHRINCS (SHRINCS with Keccak-256), software signer on the noble fork: same options as shrincsSigner. */
+  ethshrincsSigner?(seed: Uint8Array, opts: { state: ShrincsStateStore; stateless?: boolean }): PQSigner & { structure: ShrincsStructure };
   ledgerShrincsSigner?(transport: LedgerTransport, opts: { slot?: number; stateless?: boolean; onConfirmationRequest?: (what: "keygen" | "sign") => void }): PQSigner & { info(): Promise<ShrincsDeviceInfo> };
   shrincsLeafSelect?(s: ShrincsStructure, ctr: number): { index: number; height: number } | undefined;
   shrincsSfSigBytes?(p: number): number;
   /** HSS (1024 signatures). The counter is written before each signature. */
   softHssSigner?(seed: Uint8Array, store: HssStateStore): PQSigner & { remaining(): Promise<number> };
   ledgerHssSigner?(transport: LedgerTransport, opts?: { onStep?: (done: number, total: number, job: "keygen" | "renew") => void; onConfirmationRequest?: (hash: Uint8Array) => void }): HssDeviceSigner;
+  /** HybridSigner Ledger app (one app for every scheme; replaces the four single-scheme apps). */
+  ledgerHybridSigner?(transport: LedgerTransport, scheme: Scheme, opts?: HybridLedgerOptions): HybridDeviceSigner;
   toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array;
   toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array;
   pkHash(verifierPk: Uint8Array): Hex;
 }
+
+export interface HybridLedgerOptions {
+  path?: string;
+  depth?: number;
+  stateless?: boolean;
+  onConfirmationRequest?: (what: "keygen" | "sign") => void;
+  onStep?: (done: number, total: number, job: "keygen" | "renew") => void;
+}
+/** PQ_GET_INFO of HybridSigner. */
+export interface HybridInfo {
+  keyState: number;
+  flags: number;
+  exhausted: boolean;
+  next: number;
+  capacity: number;
+  done: number;
+  total: number;
+  pkLen: number;
+  sigMax: number;
+}
+export type HybridDeviceSigner = PQSigner & { info(): Promise<HybridInfo>; remaining(): Promise<number> };
 
 export interface ShrincsStructure {
   shape: 0 | 1;
@@ -98,6 +123,8 @@ export interface BuildPqFrameTxParams {
   verifierPk: Uint8Array;
   sigLength: number;
   calls: Call[];
+  /** 48-byte keys: "shrincs" (default) or "ethshrincs" (the PROOF gas limit differs) */
+  scheme?: Scheme;
 }
 
 /**
@@ -133,6 +160,22 @@ export interface FrameTxApi {
   buildSponsoredPqFrameTx?(p: BuildSponsoredPqFrameTxParams): FrameTx;
   /** Signs compute_sig_hash(tx) with the sponsor's secp256k1 key and attaches v ‖ r ‖ s to the PROOF frame. */
   signSponsoredFrameTx?(tx: FrameTx, sponsorPrivateKey: Hex): Promise<{ tx: FrameTx; sigHash: Hex }>;
+  /** Delegated 8141 account: onboarding of a fresh EOA (PROOF secp256k1 · VERIFY default code · SENDER set-delegate · SENDER initialize). */
+  buildOnboardFrameTx?(p: BuildOnboardFrameTxParams): FrameTx;
+  /** The EOA's secp256k1 signature of the sig hash (its only use: the key is disabled by the set-delegate). */
+  signOnboardFrameTx?(tx: FrameTx, eoaPrivateKey: Hex): Promise<{ tx: FrameTx; sigHash: Hex }>;
+}
+
+export interface BuildOnboardFrameTxParams {
+  chainId: bigint;
+  account: Address;
+  nonce: bigint;
+  implementation: Address;
+  scheme: Scheme;
+  pkHash: Hex;
+  relayVerifier: Address;
+  proofVerifier: Address;
+  fees: { maxPriorityFeePerGas: bigint; baseFeePerGas: bigint };
 }
 
 export interface Backend {

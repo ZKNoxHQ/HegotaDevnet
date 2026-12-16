@@ -86,6 +86,13 @@ Déploiement complet mesuré sur ethrex `hegota-devnet-0` local (`--dev`, EIP-80
 vérifieurs PROOF 35,34 M / 34,60 M, PQAccount 10,41 M, enveloppe 2,69 M, PQFrameOps 0,75 M). Un compte PQAccount
 déployé (constructeur) : 10,85 M. Prévoir un gas limit de bloc ≥ 40 M.
 
+## Comptes 8141 délégués (v16)
+
+Les comptes 8141 ne déploient plus de PQAccount : une EOA neuve se délègue à `pqAccountImplementationV5` par le
+« set delegate » du code par défaut EIP-8141 (code `0xef0101 ‖ impl`, ECDSA désactivé), puis appelle `initialize`
+dans la même tx 0x06 (≈ 512 k gas au lieu de ≈ 12,2 M). Aucun changement de contrat : `frametx` (`buildOnboardFrameTx`)
+et `scripts/lib/delegated-8141.ts`. Voir le README racine.
+
 ## Interface de PQAccount
 
 - Stockage ERC-7201, espace `pqh.storage.PQAccount`, slot `0x8262e130f365101acfd968434b06f1fdc59fd099f549196b1ed085efeeec8000` :
@@ -325,6 +332,13 @@ interroge par `HASCLAIM(proofVerifier, pkHash, sigHash)`.
   `msg(32)`, `pk(48) ‖ sig`. Gas : 67 343 (feuille de profondeur 1) à 78 503 (profondeur 32), sans état 408 446.
 - `PQAccount` : `SCHEME_ETHSHRINCS = 3`, `SCHEME_HSS = 4` acceptés par `initialize` (implémentation V3).
 - `script/DeployShrincs.s.sol` : `shrincs_7913`, `shrincsProof`, `pqAccountImplementationV3` si absent (`FORCE=1`).
+- `src/vendor/ethshrincs/ZKNOX_ethshrincs.sol` : ETHSHRINCS, même vérifieur avec Keccak-256 (opcode, aucun appel
+  externe ; patch amont `patches/ethshrincs-keccak.patch`). `src/proof/ZKNOX_ethshrincs_proof.sol` : vérifieur PROOF
+  (26 560 gas à profondeur 1, 32 735 à 32, 169 237 sans état ; SHRINCS : 67 343 / 78 503 / 408 446).
+- `script/DeployEthShrincs.s.sol` : `ethshrincs_7913`, `ethshrincsProof`, `pqAccountImplementationV6` (PQAccount qui
+  accepte les schemes 1 à 6 ; `SCHEME_SHRINCS` = 3, `SCHEME_ETHSHRINCS` = 6 ; `FORCE=1`). Nécessite `frameOpsV2`.
+- `test/EthShrincs.t.sol` : vecteurs `test/vectors/ethshrincs_vectors.json` (`test/gen/ethshrincs_vectors.ts`),
+  contexte pur du vérifieur PROOF (aucun opcode d'appel), formule de gas 35 000 + 250p.
 - `test/Shrincs.t.sol` : 7 tests (vecteurs `test/vectors/shrincs_vectors.json`, régénérables par `test/gen/shrincs_vectors.ts`).
 
 ## HSS (scheme 4)

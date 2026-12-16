@@ -201,7 +201,7 @@ contract ShrincsTest is Test {
         assertEq(a.isValidSignature(digest, abi.encode(pk, sl)), bytes4(0xffffffff));
         string memory e = vm.readFile("test/vectors/erc1271_vectors.json");
         bytes32 h = vm.parseJsonBytes32(e, ".hash");
-        bytes memory ms = vm.parseJsonBytes(e, ".ethshrincs.verifierSig");
+        bytes memory ms = vm.parseJsonBytes(e, ".shrincs.verifierSig");
         assertEq(a.isValidSignature(h, abi.encode(pk, ms)), bytes4(0x1626ba7e));
         assertEq(a.isValidSignature(h, abi.encode(pk, _flip(ms, 77))), bytes4(0xffffffff));
     }
@@ -214,10 +214,10 @@ contract ShrincsTest is Test {
         vm.expectRevert(PQAccount.BadInit.selector);
         a.initialize(0, keccak256(pk), address(v7913), address(vproof));
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.initialize(6, keccak256(pk), address(v7913), address(vproof));
+        a.initialize(7, keccak256(pk), address(v7913), address(vproof));
         a.initialize(4, keccak256(pk), address(v7913), address(vproof)); // 4 = HSS, accepted
         vm.stopPrank();
-        assertEq(impl.SCHEME_ETHSHRINCS(), 3);
+        assertEq(impl.SCHEME_SHRINCS(), 3);
         assertEq(impl.SCHEME_HSS(), 4);
     }
 }

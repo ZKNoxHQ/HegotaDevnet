@@ -1,148 +1,40 @@
 {
   "apps": [
     {
-      "id": "falcon1024",
-      "label": "ZKNOX-HW-FALCON",
-      "description": "Falcon-1024 signer (v2.4.0 with on-device review + Blind signing setting, ledger-falcon/ patch)",
-      "appName": "FALCON1024",
+      "id": "hybridsigner",
+      "label": "HybridSigner",
+      "description": "ZKNOX HybridSigner 0.1.0 (github.com/ZKNoxHQ/HybridSigner @ ccdac19): ML-DSA-65, Falcon-1024 (not on Nano X), HSS, SHRINCS in one app",
+      "appName": "HybridSigner",
       "builds": {
         "nanosp": {
-          "hex": "apps/falcon1024/nanosp/app.hex",
-          "map": "apps/falcon1024/nanosp/app.map",
-          "params": "apps/falcon1024/nanosp/app_load_params.json",
-          "sha256": "f94305aafc902ef08b6210040dc4bdd6c4fcbc723cd2dfc79c670db9ecd7bc80"
-        },
-        "stax": {
-          "hex": "apps/falcon1024/stax/app.hex",
-          "map": "apps/falcon1024/stax/app.map",
-          "params": "apps/falcon1024/stax/app_load_params.json",
-          "sha256": "a260f821995464d075eab755ae7f06c107617539f0f5424decd83fc59b5586f6"
-        },
-        "flex": {
-          "hex": "apps/falcon1024/flex/app.hex",
-          "map": "apps/falcon1024/flex/app.map",
-          "params": "apps/falcon1024/flex/app_load_params.json",
-          "sha256": "05da03b57179a751f7fa46399bee99a71944bd4a641a21f4ded4da50b824c2a5"
-        },
-        "apexp": {
-          "hex": "apps/falcon1024/apexp/app.hex",
-          "map": "apps/falcon1024/apexp/app.map",
-          "params": "apps/falcon1024/apexp/app_load_params.json",
-          "sha256": "e4331d67354e3e45a20526bfebdf71bce33c04fd5aacb001649abe523a0fdba5"
-        }
-      }
-    },
-    {
-      "id": "ecml",
-      "label": "ECML-Signer",
-      "description": "ML-DSA-65 signer (ecml-signer)",
-      "appName": "ECML-Signer",
-      "builds": {
-        "nanosp": {
-          "hex": "apps/ecml/nanosp/app.hex",
-          "map": "apps/ecml/nanosp/app.map",
-          "params": "apps/ecml/nanosp/app_load_params.json",
-          "sha256": "14a8ce537f816cd55c7a868a47df24b75af026d1d9e07bee247c969bd58392cf"
+          "hex": "apps/hybridsigner/nanosp/app.hex",
+          "map": "apps/hybridsigner/nanosp/app.map",
+          "params": "apps/hybridsigner/nanosp/app_load_params.json",
+          "sha256": "000105934c380ee42777d01366558d8d3a09311ba03b86dbbdb538cf47e36f73"
         },
         "nanox": {
-          "hex": "apps/ecml/nanox/app.hex",
-          "map": "apps/ecml/nanox/app.map",
-          "params": "apps/ecml/nanox/app_load_params.json",
-          "sha256": "0fd24933cbd265e6e530dfc53af4cd73fbd758f596e71b2ec7b7622def7260d5"
+          "hex": "apps/hybridsigner/nanox/app.hex",
+          "map": "apps/hybridsigner/nanox/app.map",
+          "params": "apps/hybridsigner/nanox/app_load_params.json",
+          "sha256": "608f4783ccf04f1d30a2453efff3cb9478ce4279d3a8095895ab95015c45111a"
         },
         "stax": {
-          "hex": "apps/ecml/stax/app.hex",
-          "map": "apps/ecml/stax/app.map",
-          "params": "apps/ecml/stax/app_load_params.json",
-          "sha256": "4e84170cc112704abcbaecc53195793ed1f96d5d2e141850a8896f1e2045f266"
+          "hex": "apps/hybridsigner/stax/app.hex",
+          "map": "apps/hybridsigner/stax/app.map",
+          "params": "apps/hybridsigner/stax/app_load_params.json",
+          "sha256": "b0bfb684b06e11c9e1512bc6fa0241e5db4353f704369de2aad0fc3119e3f0e0"
         },
         "flex": {
-          "hex": "apps/ecml/flex/app.hex",
-          "map": "apps/ecml/flex/app.map",
-          "params": "apps/ecml/flex/app_load_params.json",
-          "sha256": "8f38320b89d124af25d8b68897ef208b8e1760d03f39ea83534504cf7861012d"
+          "hex": "apps/hybridsigner/flex/app.hex",
+          "map": "apps/hybridsigner/flex/app.map",
+          "params": "apps/hybridsigner/flex/app_load_params.json",
+          "sha256": "8a5c0eeba596a8ed160f00a6e0abc88c0a5dd50f392f63cc3e567c14e53111b8"
         },
         "apexp": {
-          "hex": "apps/ecml/apexp/app.hex",
-          "map": "apps/ecml/apexp/app.map",
-          "params": "apps/ecml/apexp/app_load_params.json",
-          "sha256": "113993d7a9c540639e9808169d392ce9361396ea06fc80bcae5a15cccd38abce"
-        }
-      }
-    },
-    {
-      "id": "shrincs",
-      "label": "ZKNOX SHRINCS",
-      "description": "SHRINCS signer (ledger-shrincs 0.1.0): 4 key slots, device counter, 33 stateful signatures then stateless",
-      "appName": "SHRINCS",
-      "builds": {
-        "nanosp": {
-          "hex": "apps/shrincs/nanosp/app.hex",
-          "map": "apps/shrincs/nanosp/app.map",
-          "params": "apps/shrincs/nanosp/app_load_params.json",
-          "sha256": "c96fbdc0fedbf0f47493c14fa3ebd463c6d83ec476d579313f3556e390dd4dc0"
-        },
-        "nanox": {
-          "hex": "apps/shrincs/nanox/app.hex",
-          "map": "apps/shrincs/nanox/app.map",
-          "params": "apps/shrincs/nanox/app_load_params.json",
-          "sha256": "718acdf0602cd71e3058c20ea2d80c447bacec8f159ebd64dda77d633a9acafd"
-        },
-        "stax": {
-          "hex": "apps/shrincs/stax/app.hex",
-          "map": "apps/shrincs/stax/app.map",
-          "params": "apps/shrincs/stax/app_load_params.json",
-          "sha256": "1f702bda9f1ec5cadbf929a65564483c2c503c7a336e063aa1affa417aea33d9"
-        },
-        "flex": {
-          "hex": "apps/shrincs/flex/app.hex",
-          "map": "apps/shrincs/flex/app.map",
-          "params": "apps/shrincs/flex/app_load_params.json",
-          "sha256": "0969e04efa048148327973d2e58077ad8c88e1013a80c003628ffd7113e44f6e"
-        },
-        "apexp": {
-          "hex": "apps/shrincs/apexp/app.hex",
-          "map": "apps/shrincs/apexp/app.map",
-          "params": "apps/shrincs/apexp/app_load_params.json",
-          "sha256": "71d00d6ef342dab03c420481c59cbe277a114d70bea9ed9e8bd73f300615dc42"
-        }
-      }
-    },
-    {
-      "id": "hss",
-      "label": "ZKNOX HSS",
-      "description": "HSS signer (ledger-hss 0.1.0, Keycard-compatible APDUs): key generated on the device, 1,024 signatures",
-      "appName": "ZKNOX HSS",
-      "builds": {
-        "nanosp": {
-          "hex": "apps/hss/nanosp/app.hex",
-          "map": "apps/hss/nanosp/app.map",
-          "params": "apps/hss/nanosp/app_load_params.json",
-          "sha256": "653b4b153aceed9c57d298fffc14d91e0b379ee2c9846ddbd113cf9dbeb18396"
-        },
-        "nanox": {
-          "hex": "apps/hss/nanox/app.hex",
-          "map": "apps/hss/nanox/app.map",
-          "params": "apps/hss/nanox/app_load_params.json",
-          "sha256": "0ad9c075c1d97322fc07e06e9aed1256cc74e80b3b78ff57cbad25a8503f1741"
-        },
-        "stax": {
-          "hex": "apps/hss/stax/app.hex",
-          "map": "apps/hss/stax/app.map",
-          "params": "apps/hss/stax/app_load_params.json",
-          "sha256": "645766297bd2b032bc677c101773c01723891ce5649525dbde3f62816a045cbc"
-        },
-        "flex": {
-          "hex": "apps/hss/flex/app.hex",
-          "map": "apps/hss/flex/app.map",
-          "params": "apps/hss/flex/app_load_params.json",
-          "sha256": "50ed25bf8bda64aa930eee42fcdfc85a371a8eb64e47d029f4c0dca9f1396f4c"
-        },
-        "apexp": {
-          "hex": "apps/hss/apexp/app.hex",
-          "map": "apps/hss/apexp/app.map",
-          "params": "apps/hss/apexp/app_load_params.json",
-          "sha256": "8b1cbc83803cd30941d788cd8b4d464edb32d2e611286b1b9b21edc1b2268606"
+          "hex": "apps/hybridsigner/apexp/app.hex",
+          "map": "apps/hybridsigner/apexp/app.map",
+          "params": "apps/hybridsigner/apexp/app_load_params.json",
+          "sha256": "e1a4657057fea7ead2ed934b54a5bee261634ae97edf79e2e2e3721bd2f08436"
         }
       }
     }

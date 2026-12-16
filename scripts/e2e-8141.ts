@@ -19,7 +19,8 @@
  *   npm run e2e:8141                      # ML-DSA-65
  *   SCHEME=falcon1024 npm run e2e:8141    # Falcon-1024
  *   SCHEME=hss npm run e2e:8141           # HSS (Keycard set) : HSS_SIGNER=soft | ledger | keycard (scripts/lib/hss-signer.ts)
- *   SCHEME=ethshrincs npm run e2e:8141    # SHRINCS (DeployShrincs.s.sol ; SIGNER=software|speculos|ledger, voir scripts/lib/shrincs-e2e.ts)
+ *   SCHEME=shrincs npm run e2e:8141    # SHRINCS (DeployShrincs.s.sol ; SIGNER=software|speculos|ledger, voir scripts/lib/shrincs-e2e.ts)
+ *   SCHEME=ethshrincs npm run e2e:8141 # ETHSHRINCS = SHRINCS avec Keccak-256 (DeployEthShrincs.s.sol ; signer logiciel, fork noble)
  *
  * Variables (`.env` à la racine ou environnement) : RPC_URL, PRIVATE_KEY (le sponsor = EOA de déploiement, sans
  * code : finance A et B, signe le sig hash, paie le gas), ADDRESS (facultatif, contrôle), SCHEME
@@ -45,7 +46,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { nobleSigner, toVerifierPk, toVerifierSig, pkHash, type PQSigner, type Scheme } from '../sdk/src/index.ts';
 import { hssSigner } from './lib/hss-signer.ts';
 import {
@@ -70,9 +71,11 @@ import {
   SCHEME_ID,
   SPONSORED_REJECT_REASON,
 } from '../frametx/src/index.ts';
-import { shrincsDevice, shrincsSoftware, SHRINCS_DEPLOYMENT_KEYS, describeShrincsSig } from './lib/shrincs-e2e.ts';
+import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsDeployScript } from './lib/shrincs-e2e.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
+import { accountMode, delegatedImplementation, onboardDelegated } from './lib/delegated-8141.ts';
+import { deviceKind, hybridDevice, closeDevice } from './lib/hybrid-device.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -89,7 +92,7 @@ let gas = undefined as unknown as GasReport; // assigned at the start of main()
 
 async function main() {
   const scheme = (env.SCHEME ?? 'mldsa65') as Scheme;
-  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
+  if (scheme !== 'mldsa65' && scheme !== 'mldsa65p' && scheme !== 'falcon1024' && scheme !== 'shrincs' && scheme !== 'ethshrincs' && scheme !== 'hss') throw new Error(`SCHEME inconnu : ${scheme}`);
   const rpcUrl = need('RPC_URL');
   const sponsorKey = need('PRIVATE_KEY') as Hex;
   const sponsor = privateKeyToAccount(sponsorKey);
@@ -121,15 +124,15 @@ async function main() {
   const isHss = scheme === 'hss';
   // ML-DSA-65p (scheme 5) : vérifieur ERC-7913 à clé stockée et KeyDataFactory, pas de vérifieur PROOF
   const isP = scheme === 'mldsa65p';
-  const relayKey = isP ? MLDSA65P_DEPLOYMENT_KEYS.relayVerifier : isHss ? 'hss_7913' : scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
-  const proofKey = scheme === 'ethshrincs' ? SHRINCS_DEPLOYMENT_KEYS.proofVerifier : scheme === 'mldsa65' ? 'mldsa65Proof' : 'falcon1024Proof';
+  const relayKey = isP ? MLDSA65P_DEPLOYMENT_KEYS.relayVerifier : isHss ? 'hss_7913' : isShrincsFamily(scheme) ? shrincsKeys(scheme).relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
+  const proofKey = isShrincsFamily(scheme) ? shrincsKeys(scheme).proofVerifier : scheme === 'mldsa65' ? 'mldsa65Proof' : 'falcon1024Proof';
   const need8141: Record<string, string> = isP
     ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey], keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
     : isHss
     ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey] }
     : { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV2: dep.pqAccountImplementationV2, [relayKey]: dep[relayKey], [proofKey]: dep[proofKey] };
   for (const [k, v] of Object.entries(need8141)) {
-    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${scheme === 'ethshrincs' ? 'DeployShrincs' : isHss ? 'DeployHss' : isP ? 'DeployMldsa65p' : 'DeploySponsored'}.s.sol`);
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${isShrincsFamily(scheme) ? shrincsDeployScript(scheme) : isHss ? 'DeployHss' : isP ? 'DeployMldsa65p' : 'DeploySponsored'}.s.sol`);
     const code = (await pub.getCode({ address: v as Address })) ?? '0x';
     if (code === '0x') throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : déploiement incomplet (relance avec --skip-simulation)`);
     ok(`${k} ${v} : ${(code.length - 2) / 2} octets de code`);
@@ -153,7 +156,7 @@ async function main() {
 
   // ---- clés PQ de A et B
   const keysFile = env.KEYS_FILE ?? resolve(root, isHss ? `e2e-out/8141-hss-${env.HSS_SIGNER ?? 'soft'}-keys.json` : `e2e-out/8141-${scheme}-keys.json`);
-  type Keys = { chainId: string; frameOps: Address; A: { seed: Hex; account?: Address }; B: { seed: Hex; account?: Address } };
+  type Keys = { chainId: string; frameOps: Address; A: { seed: Hex; account?: Address; eoaKey?: Hex }; B: { seed: Hex; account?: Address; eoaKey?: Hex } };
   let keys: Keys | undefined;
   if (existsSync(keysFile)) {
     keys = JSON.parse(readFileSync(keysFile, 'utf8')) as Keys;
@@ -169,12 +172,12 @@ async function main() {
     writeFileSync(keysFile, `${JSON.stringify(keys, null, 2)}\n`);
   };
   save();
-  const device = scheme === 'ethshrincs' ? await shrincsDevice() : undefined; // SIGNER=speculos|ledger : A signe sur le Ledger
+  const device = isShrincsFamily(scheme) ? await shrincsDevice(scheme) : undefined; // SIGNER=speculos|ledger : A signe sur le Ledger
   if (device) console.log(`A signe avec ${device.label}`);
   const material = async (seed: Hex, name: 'A' | 'B') => {
-    if (scheme === 'ethshrincs') {
+    if (isShrincsFamily(scheme)) {
       if (name === 'A' && device) return device;
-      return shrincsSoftware(seed, keysFile.replace(/\.json$/, `-${name}-state.json`));
+      return shrincsSoftware(seed, keysFile.replace(/\.json$/, `-${name}-state.json`), undefined, scheme);
     }
     let signer: PQSigner;
     if (isHss) {
@@ -182,6 +185,11 @@ async function main() {
       const h = await hssSigner(root, `8141-${chainId}-${frameOps.toLowerCase()}-${keys!.A.seed.slice(2, 10)}-${name}`, name === 'B' ? 'soft' : undefined);
       console.log(`signer HSS de ${name} : ${h.where}`);
       signer = h.signer;
+    } else if (name === 'A' && deviceKind()) {
+      // SIGNER=speculos | ledger : A signe sur HybridSigner (clé dérivée de la phrase de l'appareil)
+      const d = await hybridDevice(scheme);
+      console.log(`A signe avec ${d.label}`);
+      signer = d.signer;
     } else signer = nobleSigner(scheme, hexToBytes(seed));
     if (isP) {
       // clé étendue déposée on-chain (une fois par clé : un compte déjà créé la retrouve sans rien payer)
@@ -201,24 +209,45 @@ async function main() {
   }
 
   // ---- 1. comptes
-  step(`1. Comptes PQAccount V2 ${scheme} A et B (PQFrameOps V2 ${frameOps})`);
-  for (const [name, k] of [['A', kA], ['B', kB]] as const) {
-    const slot = keys[name];
-    if (slot.account && ((await pub.getCode({ address: slot.account })) ?? '0x') !== '0x') {
-      console.log(`${name} existe déjà : ${slot.account}`);
-      continue;
+  const mode = accountMode();
+  if (mode === 'delegated') {
+    // EOA neuve -> une tx 0x06 : set-delegate (0xef0101 -> PQAccount V5, ECDSA désactivé) + initialize
+    const impl = delegatedImplementation(dep, scheme);
+    step(`1. Comptes PQ délégués ${scheme} A et B : EOA neuves, financées, puis activées en une tx 0x06 (0xef0101 → ${impl})`);
+    for (const [name, k] of [['A', kA], ['B', kB]] as const) {
+      const slot = keys[name];
+      // compte inconnu (premier lancement, autre clé PQ, compte déployé d'avant) : nouvelle EOA
+      if (!slot.eoaKey || !slot.account || slot.account.toLowerCase() !== privateKeyToAddress(slot.eoaKey).toLowerCase()) {
+        slot.eoaKey = generatePrivateKey();
+        slot.account = privateKeyToAddress(slot.eoaKey);
+      }
+      save();
+      slot.account = await onboardDelegated({
+        rpcUrl, pub, wallet, chainId, name, eoaKey: slot.eoaKey, implementation: impl, scheme, pkHash: k.pkHash,
+        relayVerifier, proofVerifier, fund, tip, gas,
+      });
+      save();
     }
-    const hash = await wallet.deployContract({
-      abi: art.abi,
-      bytecode: art.bytecode.object as Hex,
-      args: [frameOps, SCHEME_ID[scheme], k.pkHash, relayVerifier, proofVerifier],
-    });
-    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
-    if (r.status !== 'success' || !r.contractAddress) throw new Error(`déploiement de ${name} échoué (${hash})`);
-    slot.account = r.contractAddress;
-    save();
-    console.log(`${name} = ${slot.account} (pkHash ${k.pkHash}, tx ${hash}, gas ${r.gasUsed})`);
-    await gas.classic(`déploiement PQAccount ${name}`, hash, { role: 'déploiement' });
+  } else {
+    step(`1. Comptes PQAccount V2 ${scheme} A et B (PQFrameOps V2 ${frameOps})`);
+    for (const [name, k] of [['A', kA], ['B', kB]] as const) {
+      const slot = keys[name];
+      if (slot.account && ((await pub.getCode({ address: slot.account })) ?? '0x') !== '0x') {
+        console.log(`${name} existe déjà : ${slot.account}`);
+        continue;
+      }
+      const hash = await wallet.deployContract({
+        abi: art.abi,
+        bytecode: art.bytecode.object as Hex,
+        args: [frameOps, SCHEME_ID[scheme], k.pkHash, relayVerifier, proofVerifier],
+      });
+      const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+      if (r.status !== 'success' || !r.contractAddress) throw new Error(`déploiement de ${name} échoué (${hash})`);
+      slot.account = r.contractAddress;
+      save();
+      console.log(`${name} = ${slot.account} (pkHash ${k.pkHash}, tx ${hash}, gas ${r.gasUsed})`);
+      await gas.classic(`déploiement PQAccount ${name}`, hash, { role: 'déploiement' });
+    }
   }
   const A = keys.A.account!;
   const B = keys.B.account!;
@@ -229,8 +258,8 @@ async function main() {
   };
 
   // ---- 2. financement
-  step(`2. Envoi de ${eth(fund)} du sponsor vers A et vers B`);
-  for (const [name, to] of [['A', A], ['B', B]] as const) {
+  step(mode === 'delegated' ? '2. Financement : fait avant l\'activation (étape 1)' : `2. Envoi de ${eth(fund)} du sponsor vers A et vers B`);
+  for (const [name, to] of mode === 'delegated' ? [] : ([['A', A], ['B', B]] as const)) {
     const hash = await wallet.sendTransaction({ to, value: fund });
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (r.status !== 'success') throw new Error(`financement de ${name} échoué (${hash})`);
@@ -247,7 +276,7 @@ async function main() {
   const deadline = latest.timestamp + 3600n;
   const digest = relayedExecutionDigest({ chainId, account: A, calls, nonce: relayNonce, deadline });
   const verifierSig = bytesToHex(toVerifierSig(scheme, await kA.signer.signHash(hexToBytes(digest))));
-  console.log(`signature PQ (${scheme}) du digest EIP-712 ${digest} : ${(verifierSig.length - 2) / 2} o, nonce de relais ${relayNonce}${scheme === 'ethshrincs' ? ` (${describeShrincsSig(verifierSig)})` : ''}`);
+  console.log(`signature PQ (${scheme}) du digest EIP-712 ${digest} : ${(verifierSig.length - 2) / 2} o, nonce de relais ${relayNonce}${isShrincsFamily(scheme) ? ` (${describeShrincsSig(verifierSig)})` : ''}`);
   const nonce = BigInt(await rpc<Hex>(rpcUrl, 'eth_getTransactionCount', [A, 'pending']));
   const unsigned = buildSponsoredPqFrameTx({
     chainId,
@@ -338,6 +367,7 @@ async function main() {
   }
   gas.finish();
   await device?.close();
+  await closeDevice();
   console.log('\nOK');
 }
 

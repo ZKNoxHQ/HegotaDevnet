@@ -26,14 +26,15 @@ export interface Deployment {
  * DeploySponsored.s.sol or a full Deploy.s.sol) is preferred: new accounts then support the sponsored 8141 route.
  */
 const KEYS = {
+  pqAccountImplV6: "pqAccountImplementationV6",
   pqAccountImplV5: "pqAccountImplementationV5",
   pqAccountImplV4: "pqAccountImplementationV4",
   pqAccountImplV3: "pqAccountImplementationV3",
   pqAccountImplV2: "pqAccountImplementationV2",
   pqAccountImpl: "pqAccountImplementation",
-  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", ethshrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65p_7913" },
+  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", shrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65p_7913", ethshrincs: "ethshrincs_7913" },
   // HSS and ML-DSA-65p have no PROOF verifier (relayed / sponsored routes only)
-  proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof", ethshrincs: "shrincsProof" },
+  proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof", shrincs: "shrincsProof", ethshrincs: "ethshrincsProof" },
 } as const;
 
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -53,8 +54,8 @@ export function deploymentFor(all: Record<string, unknown>, chainId: number | nu
   if (o.chainId !== undefined && Number(o.chainId) !== chainId) return null;
   return {
     chainId,
-    // V4 (DeployMldsa65p) accepts schemes 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
-    pqAccountImpl: addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
+    // V6 (DeployEthShrincs) accepts schemes 1 to 6, V5 (DeployAccountV5) 1 to 5 (audit fixes), V4 (DeployMldsa65p) 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
+    pqAccountImpl: addr(o, KEYS.pqAccountImplV6) ?? addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
     frameOpsV2: addr(o, "frameOpsV2"),
     keyDataFactory: addr(o, "keyDataFactory"),
     relayVerifier: Object.fromEntries(SCHEMES.map((s) => [s, addr(o, KEYS.relayVerifier[s])])),

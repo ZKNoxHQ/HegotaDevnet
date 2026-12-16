@@ -89,7 +89,7 @@ export function ledgerShrincsSigner(transport: LedgerTransport, opts: ShrincsLed
   }
 
   return {
-    scheme: "ethshrincs",
+    scheme: "shrincs",
     kind: "ledger",
     info: () => shrincsLedgerInfo(transport, slot),
     async getPublicKey() {

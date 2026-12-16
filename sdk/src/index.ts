@@ -7,10 +7,31 @@ import type { Scheme } from "./types.js";
 
 export type { LedgerTransport, PQSigner, Scheme } from "./types.js";
 export { nobleSigner, NOBLE_SEED_BYTES, type NobleSignerOptions } from "./noble.js";
+export {
+  ledgerHybridSigner,
+  hybridAppName,
+  hybridListSigners,
+  HS_INS,
+  HS_PQ_ID,
+  HS_DEFAULT_PATH,
+  HS_KEY_STATE,
+  HS_FLAGS,
+  HS_SW_NO_KEY,
+  HS_SW_EXHAUSTED,
+  HS_SW_SIGNER_UNAVAILABLE,
+  HS_SW_STATE,
+  type HybridSignerOptions,
+  type HybridDeviceSigner,
+  type HybridInfo,
+} from "./ledger/hybrid.js";
+/** Legacy single-scheme apps (ecml-signer, ZKNOX-HW-FALCON, ledger-shrincs, ledger-hss): superseded by HybridSigner. */
 export { ledgerEcmlSigner, packDerivationPath, ECML_DEFAULT_PATH, ECML_INS, type EcmlSignerOptions } from "./ledger/ecml.js";
 export { ledgerFalconSigner, FALCON_INS, FALCON_SIGN_P1, type FalconSignerOptions } from "./ledger/falcon.js";
 export {
   SHRINCS,
+  SHRINCS_SHA256,
+  SHRINCS_KECCAK,
+  type ShrincsHash,
   shrincsKeygen,
   shrincsSignStateful,
   shrincsSignStateless,
@@ -26,6 +47,7 @@ export {
   type ShrincsSignerOptions,
   type ShrincsStructure,
 } from "./shrincs.js";
+export { ethshrincsSigner, ethshrincsVerify, ethshrincsKeygen, nobleEthshrincs } from "./ethshrincs.js";
 export {
   ledgerShrincsSigner,
   shrincsLedgerInfo,
@@ -74,9 +96,9 @@ export {
 } from "./falcon1024.js";
 
 /** mldsa65p: 0 = variable, 20 x n bytes (addresses of the key-data contracts, 1 <= n <= 8). */
-export const VERIFIER_PK_BYTES: Record<Scheme, number> = { mldsa65: 38112, falcon1024: 2048, ethshrincs: 48, hss: 52, mldsa65p: 0 };
+export const VERIFIER_PK_BYTES: Record<Scheme, number> = { mldsa65: 38112, falcon1024: 2048, shrincs: 48, hss: 52, mldsa65p: 0, ethshrincs: 48 };
 /** SHRINCS signatures have a variable length: this is the maximum (stateless, 5777 B). */
-export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falcon1024: 2088, ethshrincs: 5777, hss: 5212, mldsa65p: 3309 };
+export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falcon1024: 2088, shrincs: 5777, hss: 5212, mldsa65p: 3309, ethshrincs: 5777 };
 
 /**
  * Raw signer public key -> `pk` of the on-chain verifier (SPEC §1).
@@ -86,9 +108,9 @@ export const VERIFIER_SIG_BYTES: Record<Scheme, number> = { mldsa65: 3309, falco
 export function toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array {
   if (scheme === "mldsa65") return mldsa65VerifierPk(rawPk);
   if (scheme === "falcon1024") return falconVerifierPk(rawPk);
-  if (scheme === "ethshrincs") {
-    if (rawPk.length !== 48) throw new Error(`SHRINCS public key: ${rawPk.length} bytes, expected 48`);
-    return Uint8Array.from(rawPk); // the ethshrincs verifier takes the 48-byte key as is
+  if (scheme === "shrincs" || scheme === "ethshrincs") {
+    if (rawPk.length !== 48) throw new Error(`${scheme} public key: ${rawPk.length} bytes, expected 48`);
+    return Uint8Array.from(rawPk); // the SHRINCS verifiers takes the 48-byte key as is
   }
   if (scheme === "hss") return hssVerifierPk(rawPk); // raw RFC 8554 key (52 B, Keycard set)
   if (scheme === "mldsa65p")
@@ -106,7 +128,7 @@ export function toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array {
 export function toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array {
   if (scheme === "mldsa65" || scheme === "mldsa65p") return mldsa65VerifierSig(rawSig);
   if (scheme === "falcon1024") return falconVerifierSig(rawSig);
-  if (scheme === "ethshrincs") return Uint8Array.from(rawSig); // raw SHRINCS signature
+  if (scheme === "shrincs" || scheme === "ethshrincs") return Uint8Array.from(rawSig); // raw SHRINCS / ETHSHRINCS signature
   if (scheme === "hss") return hssVerifierSig(rawSig); // raw RFC 8554 signature (5212 B, Keycard set)
   throw new Error(`unknown scheme ${scheme as string}`);
 }

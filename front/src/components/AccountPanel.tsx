@@ -3,10 +3,13 @@ import { pqAccountArtifactPath, pqAccountBytecode } from "virtual:pqaccount-arti
 import { formatEther, isAddress, parseEther, type Address } from "viem";
 import { explorerAddress, type AppConfig } from "../config";
 import { evmAddressSync, type AccountState, type Chain, type EvmSigner } from "../lib/chain";
-import { delegate7702, deployAccount8141, disableEcdsa, type AccountInfo, type SignerInfo } from "../lib/flows";
+import { delegate7702, deployAccount8141, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
+import type { Backend } from "../lib/types";
 import { EcdsaPicker, Field, Section, StepsView, useRunner, Warn } from "./common";
 
 interface Props {
+  backend: Backend;
+  chainId: number | null;
   config: AppConfig;
   chain: Chain | null;
   info: SignerInfo | null;
@@ -14,7 +17,7 @@ interface Props {
   onAccount: (a: AccountInfo | null) => void;
 }
 
-export function AccountPanel({ config, chain, info, account, onAccount }: Props) {
+export function AccountPanel({ backend, chainId, config, chain, info, account, onAccount }: Props) {
   const [route, setRoute] = useState<"8141" | "7702">("7702");
   return (
     <Section n={3} title="Account" disabled={!info ? "Pick a signer first (step 2)." : !chain ? "RPC unavailable." : undefined}>
@@ -22,7 +25,7 @@ export function AccountPanel({ config, chain, info, account, onAccount }: Props)
         <strong>Account type</strong>
         <label>
           <input type="radio" name="route" checked={route === "8141"} onChange={() => setRoute("8141")} />
-          (a) Dedicated 8141 account
+          (a) 8141 account (new EOA delegated to PQAccount, ECDSA disabled)
         </label>
         <label>
           <input type="radio" name="route" checked={route === "7702"} onChange={() => setRoute("7702")} />
@@ -30,7 +33,7 @@ export function AccountPanel({ config, chain, info, account, onAccount }: Props)
         </label>
       </div>
       {chain && info && (route === "8141" ? (
-        <Deploy8141 config={config} chain={chain} info={info} onAccount={onAccount} />
+        <Onboard8141 backend={backend} chainId={chainId} config={config} chain={chain} info={info} onAccount={onAccount} />
       ) : (
         <Delegate7702 config={config} chain={chain} info={info} onAccount={onAccount} />
       ))}
@@ -46,6 +49,53 @@ export function AccountPanel({ config, chain, info, account, onAccount }: Props)
         </div>
       )}
     </Section>
+  );
+}
+
+function Onboard8141(props: { backend: Backend; chainId: number | null; config: AppConfig; chain: Chain; info: SignerInfo; onAccount: (a: AccountInfo) => void }) {
+  const [funder, setFunder] = useState<EvmSigner | null>(null);
+  const [fund, setFund] = useState("0.05");
+  const r = useRunner();
+  let fundWei: bigint | null = null;
+  try {
+    fundWei = parseEther(fund || "0");
+  } catch {
+    fundWei = null;
+  }
+  return (
+    <>
+      <p>
+        A fresh EOA is generated in this browser, funded by a regular ECDSA key (funder), then turned into the PQ account by ONE 8141
+        frame transaction that it signs once: <code>VERIFY</code> (default code) · <code>SENDER</code> set-delegate, its code becomes{" "}
+        <code>0xef0101 ‖ PQAccount</code> (EIP-7851: its ECDSA key is disabled) · <code>SENDER</code> <code>initialize(scheme, pkHash, …)</code>.
+        About 0.5 M gas, paid by the new account, instead of about 12 M to deploy a PQAccount per user.
+      </p>
+      <EcdsaPicker id="funder" value={funder} onChange={setFunder} allowInjected />
+      <Field label="ETH sent to the new account (it pays its onboarding tx, at least 0.01)">
+        <input className={fundWei === null ? "invalid" : ""} value={fund} onChange={(e) => setFund(e.target.value)} />
+      </Field>
+      <div className="row">
+        <button
+          type="button"
+          disabled={!funder || fundWei === null || props.chainId === null || r.running}
+          onClick={() =>
+            void r.run(async (onStep) => {
+              const a = await onboardAccount8141({
+                backend: props.backend, chain: props.chain, cfg: props.config, chainId: props.chainId!, info: props.info, funder: funder!, fund: fundWei!, onStep,
+              });
+              props.onAccount(a);
+            })
+          }
+        >
+          Create & onboard
+        </button>
+      </div>
+      <StepsView {...r} />
+      <details>
+        <summary>Former method: deploy a PQAccount contract (about 12 M gas)</summary>
+        <Deploy8141 config={props.config} chain={props.chain} info={props.info} onAccount={props.onAccount} />
+      </details>
+    </>
   );
 }
 

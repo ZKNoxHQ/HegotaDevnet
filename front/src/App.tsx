@@ -105,7 +105,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         deployment={deployment}
       />
       <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} keyDataFactory={effective.keyDataFactory} />
-      <AccountPanel config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
+      <AccountPanel backend={backend} chainId={chainId} config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
       <SendPanel backend={backend} config={effective} chain={chain} chainId={chainId} info={info} account={account} />
       <SideloadPanel />
       <footer className="muted">

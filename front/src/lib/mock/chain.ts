@@ -54,6 +54,27 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
       if (!raw.startsWith("0x06")) throw new Error("mock: only type 0x06 is accepted by eth_sendRawTransaction");
       const hash = keccak256(raw);
       const len = (raw.length - 2) / 2;
+      if (raw.slice(4, 10) === "0b0a4d") {
+        // onboarding (mock/frametx.ts): 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme ‖ pkHash ‖ proof
+        const account = `0x${raw.slice(10, 50)}`.toLowerCase();
+        const impl = `0x${raw.slice(50, 90)}`;
+        bump(account as Address);
+        code.set(account, `0xef0101${impl.slice(2)}` as Hex);
+        accounts.set(account, { scheme: parseInt(raw.slice(90, 92), 16), pkHash: `0x${raw.slice(92, 156)}` as Hex });
+        const g = [4_000n, 100n, 9_100n, 54_722n];
+        const st = [0n, 0n, 35_190n, 391_680n];
+        const frames = g.map((x, i) => ({ status: "0x1" as Hex, gasUsed: hex(x + st[i]), executionGasUsed: hex(x), stateGasUsed: hex(st[i]), logs: [] }));
+        receipts.set(hash, {
+          transactionHash: hash,
+          blockNumber: hex(++block),
+          status: "0x1",
+          gasUsed: hex(512_040n),
+          effectiveGasPrice: hex(1_500_000_000n),
+          payer: account as Address,
+          frameReceipts: frames,
+        });
+        return hash;
+      }
       if (raw.slice(4, 10) === "5b0b50") {
         // sponsored tx (mock/frametx.ts): 0x06 ‖ 5b0b50 ‖ sponsor ‖ account ‖ …
         const sponsor = `0x${raw.slice(10, 50)}` as Address;

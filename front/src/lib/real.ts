@@ -10,7 +10,7 @@ import * as frametx from "@pqh/frametx";
 import { bytesToHex } from "viem";
 import type { FrameTxApi, SdkApi } from "./types";
 
-const REQUIRED_SDK = ["nobleSigner", "ledgerEcmlSigner", "ledgerFalconSigner", "toVerifierPk", "toVerifierSig", "pkHash"];
+const REQUIRED_SDK = ["nobleSigner", "ledgerHybridSigner", "toVerifierPk", "toVerifierSig", "pkHash"];
 const REQUIRED_FRAMETX = ["buildPqFrameTx", "attachProof", "computeSigHash", "computeTxHash", "serialize"];
 
 type AnyFn = (...a: unknown[]) => unknown;
@@ -51,6 +51,11 @@ export function loadReal(): { sdk: SdkApi; frametx: FrameTxApi; problems: string
     signSponsoredFrameTx:
       typeof f.signSponsoredFrameTx === "function"
         ? (tx, key) => f.signSponsoredFrameTx(tx, key) as Promise<{ tx: unknown; sigHash: `0x${string}` }>
+        : undefined,
+    buildOnboardFrameTx: typeof f.buildOnboardFrameTx === "function" ? (p) => f.buildOnboardFrameTx(p) : undefined,
+    signOnboardFrameTx:
+      typeof f.signOnboardFrameTx === "function"
+        ? (tx, key) => f.signOnboardFrameTx(tx, key) as Promise<{ tx: unknown; sigHash: `0x${string}` }>
         : undefined,
     validationPrefixGas:
       typeof f.validationPrefixGas === "function"

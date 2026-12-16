@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type AppConfig } from "../config";
-import { ensureKeyData, delegate7702, deployAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
+import { ensureKeyData, delegate7702, deployAccount8141, onboardAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
 import { createMockChain, MOCK_CHAIN_ID } from "../lib/mock/chain";
 import { mockFrametx } from "../lib/mock/frametx";
 import { mockSdk } from "../lib/mock/sdk";
@@ -13,7 +13,8 @@ const cfg: AppConfig = {
   verifiers: {
     mldsa65: { relayVerifier: "0x00000000000000000000000000000000000000a1", proofVerifier: "0x00000000000000000000000000000000000000a2" },
     falcon1024: { relayVerifier: "0x00000000000000000000000000000000000000b1", proofVerifier: "" },
-    ethshrincs: { relayVerifier: "0x00000000000000000000000000000000000000c1", proofVerifier: "0x00000000000000000000000000000000000000c2" },
+    shrincs: { relayVerifier: "0x00000000000000000000000000000000000000c1", proofVerifier: "0x00000000000000000000000000000000000000c2" },
+    ethshrincs: { relayVerifier: "0x00000000000000000000000000000000000000f1", proofVerifier: "0x00000000000000000000000000000000000000f2" },
     hss: { relayVerifier: "0x00000000000000000000000000000000000000d1", proofVerifier: "" },
     mldsa65p: { relayVerifier: "0x00000000000000000000000000000000000000e1", proofVerifier: "" },
   },
@@ -66,6 +67,18 @@ describe("parcours en mode mock", () => {
     await expect(
       sendFrameTx({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], onStep: () => {} }),
     ).rejects.toThrow(/PROOF verifier/);
+  });
+
+  it("8141 délégué : une tx d'activation pose 0xef0101||impl et initialise", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65", new Uint8Array(32)));
+    const steps: Step[] = [];
+    const a = await onboardAccount8141({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, funder: { kind: "local", privateKey: RELAYER_KEY }, onStep: (s) => steps.push(s) });
+    expect(a.route).toBe("8141");
+    expect((await chain.getCode(a.address)).toLowerCase()).toBe(`0xef0101${cfg.pqAccountImpl.slice(2)}`.toLowerCase());
+    const st = await chain.readAccountState(a.address);
+    expect(st.pkHash).toBe(info.pkHash);
+    expect(steps.some((s) => s.kind === "error")).toBe(false);
   });
 
   it("déploiement 8141 : constructeur PQAccount avec pkHash", async () => {

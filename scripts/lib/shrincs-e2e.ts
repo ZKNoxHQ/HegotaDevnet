@@ -1,33 +1,45 @@
 /**
- * SHRINCS (scheme 3, ethshrincs) in the e2e scripts: deployment keys and signer.
+ * SHRINCS (scheme 3, shrincs, SHA-256) and ETHSHRINCS (scheme 6, ethshrincs, Keccak-256) in the e2e scripts: deployment keys and signer.
  *
  * SHRINCS is STATEFUL: each stateful signature uses a new leaf of the key's tree, and a leaf used twice allows
  * forgeries. The software signer keeps its counter in a JSON file next to the keys (committed before signing);
  * the Ledger app keeps it in the device's NVM.
  *
  *   SIGNER=software (default)  seed in the keys file, counter in <stateFile>
- *   SIGNER=speculos            ZKNOX SHRINCS app under Speculos: SPECULOS_APDU_PORT (9999), SPECULOS_API
- *                              (http://127.0.0.1:5055, used to approve the reviews automatically), SHRINCS_SLOT (0)
- *   SIGNER=ledger              real device over USB (npm i -w sdk @ledgerhq/hw-transport-node-hid): approve on the
- *                              device; Blind signing must be ON in the app settings; SHRINCS_SLOT (0)
+ *   SIGNER=speculos | ledger   HybridSigner app (scripts/lib/hybrid-device.ts), slot SHRINCS_SLOT (0) =
+ *                              path m/44'/9005'/0'/0'/slot'
  *   SHRINCS_DEPTH              tree of a NEW key (unbalanced, default 32 = 33 stateful signatures)
  */
 import { existsSync, readFileSync, renameSync, writeFileSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { bytesToHex, hexToBytes, type Hex } from 'viem';
 import {
   shrincsSigner,
-  ledgerShrincsSigner,
+  ethshrincsSigner,
   shrincsLeafDepth,
   pkHash,
   type PQSigner,
   type ShrincsStateStore,
 } from '../../sdk/src/index.ts';
+import { deviceKind, hybridDevice } from './hybrid-device.ts';
 
 export const SHRINCS_DEPLOYMENT_KEYS = {
   relayVerifier: 'shrincs_7913',
   proofVerifier: 'shrincsProof',
   implementation: 'pqAccountImplementationV3',
 } as const;
+
+/** ETHSHRINCS (scheme 6, SHRINCS with Keccak-256): contracts/script/DeployEthShrincs.s.sol */
+export const ETHSHRINCS_DEPLOYMENT_KEYS = {
+  relayVerifier: 'ethshrincs_7913',
+  proofVerifier: 'ethshrincsProof',
+  implementation: 'pqAccountImplementationV6',
+} as const;
+
+export type ShrincsFamily = 'shrincs' | 'ethshrincs';
+export const isShrincsFamily = (s: string | undefined): s is ShrincsFamily => s === 'shrincs' || s === 'ethshrincs';
+export const shrincsKeys = (s: ShrincsFamily) => (s === 'ethshrincs' ? ETHSHRINCS_DEPLOYMENT_KEYS : SHRINCS_DEPLOYMENT_KEYS);
+export const shrincsName = (s: ShrincsFamily) => (s === 'ethshrincs' ? 'ETHSHRINCS' : 'SHRINCS');
+export const shrincsDeployScript = (s: ShrincsFamily) => (s === 'ethshrincs' ? 'DeployEthShrincs' : 'DeployShrincs');
 
 /** Counter file: {"next": n}; written to a temp file, fsynced, then renamed over the old one. */
 export function fileShrincsState(path: string): ShrincsStateStore {
@@ -51,69 +63,56 @@ export function fileShrincsState(path: string): ShrincsStateStore {
 export type ShrincsMaterial = { signer: PQSigner; verifierPk: Hex; pkHash: Hex; label: string; close(): Promise<void> };
 
 /** Software signer (seed 48 B) with its counter file. */
-export async function shrincsSoftware(seed: Hex, stateFile: string, depth = Number(process.env.SHRINCS_DEPTH ?? 32)): Promise<ShrincsMaterial> {
+export async function shrincsSoftware(
+  seed: Hex,
+  stateFile: string,
+  depth = Number(process.env.SHRINCS_DEPTH ?? 32),
+  scheme: ShrincsFamily = 'shrincs',
+): Promise<ShrincsMaterial> {
   const state = fileShrincsState(stateFile);
-  const signer = shrincsSigner(hexToBytes(seed), {
+  const name = shrincsName(scheme);
+  const opts = {
     depth,
     state,
-    onSign: (ctr) =>
-      console.log(ctr === undefined ? '  SHRINCS : signature sans état (5 777 o)' : `  SHRINCS : signature avec état n° ${ctr + 1}/${depth + 1}`),
-  });
+    onSign: (ctr: number | undefined) =>
+      console.log(ctr === undefined ? `  ${name} : signature sans état (5 777 o)` : `  ${name} : signature avec état n° ${ctr + 1}/${depth + 1}`),
+  };
+  // ETHSHRINCS : signer logiciel du fork noble (sdk/src/vendor/noble-ethshrincs)
+  const signer = scheme === 'ethshrincs' ? ethshrincsSigner(hexToBytes(seed), opts) : shrincsSigner(hexToBytes(seed), opts);
   const pk = await signer.getPublicKey();
-  return { signer, verifierPk: bytesToHex(pk), pkHash: pkHash(pk) as Hex, label: `logiciel, compteur ${stateFile}`, close: async () => {} };
+  const label = `logiciel${scheme === 'ethshrincs' ? ' (fork noble, Keccak)' : ''}, compteur ${stateFile}`;
+  return { signer, verifierPk: bytesToHex(pk), pkHash: pkHash(pk) as Hex, label, close: async () => {} };
 }
 
-/** SIGNER=speculos | ledger: the ZKNOX SHRINCS app; undefined for SIGNER=software. */
-export async function shrincsDevice(): Promise<ShrincsMaterial | undefined> {
-  const kind = process.env.SIGNER ?? 'software';
-  if (kind === 'software') return undefined;
+/**
+ * SIGNER=speculos | ledger: a SHRINCS slot of the HybridSigner app (path m/44'/9005'/0'/0'/SHRINCS_SLOT', the
+ * ledger-shrincs derivation: same key for the same seed); undefined for SIGNER=software. `signer.info()` keeps the
+ * former shape {shape, depth, exhausted, nextCounter, capacity}.
+ */
+export async function shrincsDevice(scheme: ShrincsFamily = 'shrincs'): Promise<ShrincsMaterial | undefined> {
+  if (!deviceKind()) return undefined;
+  if (scheme === 'ethshrincs') {
+    console.warn('⚠ ETHSHRINCS : pas encore de signer matériel (HybridSigner ne connaît que SHRINCS SHA-256) : signer logiciel');
+    return undefined;
+  }
   const slot = Number(process.env.SHRINCS_SLOT ?? 0);
   const depth = Number(process.env.SHRINCS_DEPTH ?? 32);
-  let transport: any;
-  let approveLoop: (() => void) | undefined;
-  if (kind === 'speculos') {
-    const lib = await import('../../sdk/scripts/speculos-lib.ts');
-    transport = await lib.SpeculosTransport.connect(Number(process.env.SPECULOS_APDU_PORT ?? 9999));
-    await transport.send(0xe0, 0x0d, 0x00, 0x01, Buffer.alloc(0), [0x9000, 0x6d00]); // Blind signing ON (TEST_INS build)
-    // approves every review as it appears (Nano S+ / X screens)
-    let stop = false;
-    approveLoop = () => (stop = true);
-    (async () => {
-      while (!stop) {
-        const s = await lib.screen().catch(() => '');
-        if (/accept risk|^(Sign hash with|Create this)/i.test(s)) await lib.press('both');
-        else if (/Review|Key|Signature|Hash|Tree|Stateful|Fingerprint|Slot/i.test(s) && !/app is ready/i.test(s)) await lib.press('right');
-        await new Promise((r) => setTimeout(r, 300));
-      }
-    })();
-  } else if (kind === 'ledger') {
-    const mod = 'hw-transport-node-hid';
-    const { default: TransportNodeHid } = await import(`@ledgerhq/${mod}`);
-    transport = await TransportNodeHid.create();
-  } else {
-    throw new Error(`SIGNER inconnu : ${kind} (software | speculos | ledger)`);
-  }
-  const signer = ledgerShrincsSigner(transport, {
-    slot,
-    depth,
-    onConfirmationRequest: (what, d) =>
-      console.log(
-        what === 'keygen'
-          ? `  Ledger : validez la création de la clé SHRINCS (slot ${slot}, ${depth + 1} signatures avec état) sur l'appareil`
-          : `  Ledger : validez la signature sur l'appareil (${d.info.exhausted ? 'sans état' : `avec état n° ${d.info.nextCounter + 1}/${d.info.capacity}`}, hash ${bytesToHex(d.hash!)})`,
-      ),
-  });
+  const path = `m/44'/9005'/0'/0'/${slot}'`;
+  const d = await hybridDevice('shrincs', { path, depth });
+  const hybridInfo = d.signer.info.bind(d.signer);
+  const info = async () => {
+    const i = await hybridInfo();
+    return { shape: 0, depth, exhausted: i.exhausted || i.capacity === 0, nextCounter: i.next, capacity: i.capacity };
+  };
+  const signer = Object.assign(d.signer, { info });
   const pk = await signer.getPublicKey();
-  const info = await signer.info();
+  const i = await info();
   return {
     signer,
     verifierPk: bytesToHex(pk),
     pkHash: pkHash(pk) as Hex,
-    label: `Ledger ZKNOX SHRINCS (${kind}), slot ${slot}, empreinte ${info.fingerprint}, prochain compteur ${info.nextCounter}/${info.capacity}`,
-    close: async () => {
-      approveLoop?.();
-      await transport.close?.();
-    },
+    label: `${d.label}, slot ${slot}, prochain compteur ${i.nextCounter}/${i.capacity}`,
+    close: d.close,
   };
 }
 

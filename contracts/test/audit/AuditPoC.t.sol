@@ -100,7 +100,7 @@ contract AuditPoC is Test {
         // same checks as initialize
         vm.prank(address(a));
         vm.expectRevert(PQAccount.BadInit.selector);
-        a.rotateKey(6, next, address(falcon), address(0));
+        a.rotateKey(7, next, address(falcon), address(0));
         vm.prank(address(a));
         vm.expectRevert(PQAccount.BadInit.selector);
         a.rotateKey(4, bytes32(0), address(falcon), address(0));

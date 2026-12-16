@@ -17,7 +17,7 @@ describe("config", () => {
     expect(resolveRpcUrl("/rpc", "https://x.netlify.app")).toBe("https://x.netlify.app/rpc");
     expect(resolveRpcUrl("http://localhost:8545", "https://x.netlify.app")).toBe("http://localhost:8545");
     expect(c.explorerUrl).toBe("https://dora.hegota-devnet-0.ethpandaops.io");
-    expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2, ethshrincs: 3, hss: 4, mldsa65p: 5 });
+    expect(c.schemeIds).toEqual({ mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 });
   });
 
   it("rejette les adresses invalides et garde les valides", () => {
@@ -37,5 +37,17 @@ describe("config", () => {
     expect(loadConfig(s)).toEqual(c);
     s.setItem(STORAGE_KEY, "{pas du json");
     expect(loadConfig(s)).toEqual(DEFAULT_CONFIG);
+  });
+});
+
+describe("v17 migration", () => {
+  it("a v16 config (SHRINCS stored as ethshrincs) becomes shrincs, ETHSHRINCS starts empty", async () => {
+    const { normalizeConfig } = await import("../config");
+    const a = "0x00000000000000000000000000000000000000c1";
+    const c = normalizeConfig({ verifiers: { ethshrincs: { relayVerifier: a, proofVerifier: "" } }, schemeIds: { ethshrincs: 3 } });
+    expect(c.verifiers.shrincs.relayVerifier).toBe(a);
+    expect(c.schemeIds.shrincs).toBe(3);
+    expect(c.verifiers.ethshrincs.relayVerifier).toBe("");
+    expect(c.schemeIds.ethshrincs).toBe(6);
   });
 });

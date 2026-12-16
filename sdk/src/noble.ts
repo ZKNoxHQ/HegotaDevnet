@@ -12,7 +12,7 @@ export interface NobleSignerOptions {
 }
 
 /** Key seed sizes: ML-DSA-65 xi = 32 bytes, Falcon-1024 = 48 bytes (noble keygen seed). */
-export const NOBLE_SEED_BYTES: Record<Exclude<Scheme, "hss">, number> = { mldsa65: 32, falcon1024: 48, ethshrincs: 48, mldsa65p: 32 };
+export const NOBLE_SEED_BYTES: Record<Exclude<Scheme, "hss">, number> = { mldsa65: 32, falcon1024: 48, shrincs: 48, mldsa65p: 32, ethshrincs: 48 };
 
 /**
  * Software signer on @noble/post-quantum 0.8.0. `seed` gives a reproducible key (32 B for ML-DSA-65,
@@ -53,7 +53,9 @@ export function nobleSigner(scheme: Scheme, seed?: Uint8Array, opts: NobleSigner
       },
     };
   }
+  if (scheme === "shrincs")
+    throw new Error("SHRINCS is stateful: use shrincsSigner(seed, { state }) with a persistent state store");
   if (scheme === "ethshrincs")
-    throw new Error("ethshrincs is stateful: use shrincsSigner(seed, { state }) with a persistent state store");
+    throw new Error("ETHSHRINCS is stateful: use ethshrincsSigner(seed, { state }) with a persistent state store");
   throw new Error(`unknown scheme ${scheme as string}`);
 }

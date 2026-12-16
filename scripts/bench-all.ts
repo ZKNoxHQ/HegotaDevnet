@@ -9,10 +9,10 @@
  * Options :
  *   --dry-run             affiche le plan, le coût estimé et le solde du sponsor, puis s'arrête (aucune tx)
  *   --yes, -y             pas de confirmation
- *   --schemes a,b         mldsa65, falcon1024, ethshrincs, hss (alias : mldsa, falcon, shrincs, 1..4)
+ *   --schemes a,b         mldsa65, mldsa65p, falcon1024, shrincs, ethshrincs, hss (alias : mldsa, falcon, keccak, 1..6)
  *   --routes x,y          mldsa, 7702, 8141, 8141-direct, rejects (ou e2e:8141:direct, …)
  *   --with-rejects        ajoute e2e:8141:rejects (un cas par schéma, après les e2e:8141)
- *   --only id,id          seulement ces cas, par identifiant (ex. 7702-ethshrincs,8141-ethshrincs,8141-direct-ethshrincs ;
+ *   --only id,id          seulement ces cas, par identifiant (ex. 7702-shrincs,8141-shrincs,8141-direct-shrincs ;
  *                         les identifiants sont ceux du plan et de summary.md)
  *   --skip-missing        lance quand même les cas dont tous les déploiements sont présents, et saute les autres
  *                         (par défaut, un déploiement manquant ou sans code arrête tout avant la première tx)
@@ -274,7 +274,7 @@ async function plan(cases: BenchCase[], o: Opts, ctx: { rpcUrl: string; chainId:
     const defaultKeys: Partial<Record<Route, string>> = {
       mldsa: 'e2e-out/mldsa-keys.json',
       '8141': c.scheme === 'hss' ? 'e2e-out/8141-hss-soft-keys.json' : `e2e-out/8141-${c.scheme}-keys.json`,
-      '8141-direct': 'e2e-out/8141-direct-ethshrincs-keys.json',
+      '8141-direct': `e2e-out/8141-direct-${c.scheme}-keys.json`,
       rejects: c.scheme === 'hss' ? 'e2e-out/8141-hss-soft-keys.json' : `e2e-out/8141-${c.scheme}-keys.json`,
     };
     let keysFile = defaultKeys[c.route] ? resolve(root, defaultKeys[c.route]!) : undefined;

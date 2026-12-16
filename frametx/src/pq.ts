@@ -45,7 +45,7 @@ import { CPSB, checkTxGasCap, gasBreakdown, suggestMaxFee } from './gas.ts';
  * Falcon-1024: 13 signatures (6 noble, 1 relay, 6 SDK cross vectors), 982,398-990,372 (hash-to-point rejection
  * sampling makes it vary by a few thousand).
  */
-export const PROOF_VERIFIER_GAS_MEASURED = { mldsa65: 1_109_561n, falcon1024: 990_372n, ethshrincs: 78_503n } as Record<Scheme, bigint>;
+export const PROOF_VERIFIER_GAS_MEASURED = { mldsa65: 1_109_561n, falcon1024: 990_372n, shrincs: 78_503n, ethshrincs: 32_735n } as Record<Scheme, bigint>;
 
 /**
  * SHRINCS (ZKNOX_shrincs_proof, SHA-256 precompile): 67,343 + 360 (p - 1) execution gas for a stateful signature
@@ -58,6 +58,18 @@ export function shrincsProofGas(sigLength: number): bigint {
   for (let p = 1; p <= 255; p++)
     if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === sigLength) return 70_000n + 400n * BigInt(p);
   throw new Error(`not a SHRINCS signature length: ${sigLength}`);
+}
+
+/**
+ * ETHSHRINCS (ZKNOX_ethshrincs_proof, KECCAK256 opcode): 26,560 + ~200 (p - 1) execution gas for a stateful
+ * signature at leaf depth p (forge, contracts/test/EthShrincs.t.sol: 26,560 at p = 1 ... 32,735 at p = 32), 169,237
+ * stateless. PROOF limit = 35,000 + 250 p (margin >= 3,000 for the cold access at entry), 200,000 stateless.
+ */
+export function ethshrincsProofGas(sigLength: number): bigint {
+  if (sigLength === 5_777) return 200_000n;
+  for (let p = 1; p <= 255; p++)
+    if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === sigLength) return 35_000n + 250n * BigInt(p);
+  throw new Error(`not an ETHSHRINCS signature length: ${sigLength}`);
 }
 
 /**
@@ -77,7 +89,9 @@ export const DEFAULT_GAS = {
     mldsa65: (PROOF_VERIFIER_GAS_MEASURED.mldsa65 * 110n) / 100n + 10_000n,
     falcon1024: (PROOF_VERIFIER_GAS_MEASURED.falcon1024 * 110n) / 100n + 10_000n,
     /** first stateful signature (leaf depth 1); buildPqFrameTx uses shrincsProofGas(sigLength) */
-    ethshrincs: 70_400n,
+    shrincs: 70_400n,
+    /** first stateful signature (leaf depth 1); buildPqFrameTx uses ethshrincsProofGas(sigLength) */
+    ethshrincs: 35_250n,
   } as Record<Scheme, bigint>,
   /** verify(): delegation resolution + 3-4 cold SLOADs + HASCLAIM + APPROVE ~ 15k; x4 margin. */
   verify: 60_000n,
@@ -105,6 +119,8 @@ export type BuildPqFrameTxParams = {
   verifierPk: Hex;
   /** Byte length of verifierSig (fixed per scheme: 3309 ML-DSA-65, 2088 Falcon-1024). */
   sigLength: number;
+  /** Scheme of the key; default: from the length of verifierPk (48 bytes = SHRINCS: pass 'ethshrincs' for ETHSHRINCS). */
+  scheme?: Scheme;
   calls: readonly Call[];
   gas?: { proof?: bigint; verify?: bigint; sender?: bigint; senderState?: bigint; verifyState?: bigint };
   /** Encode the sender explicitly in VERIFY/SENDER targets (default null: same semantics, 40 bytes less). */
@@ -112,12 +128,18 @@ export type BuildPqFrameTxParams = {
 };
 
 export function buildPqFrameTx(p: BuildPqFrameTxParams): FrameTx {
-  const scheme = schemeOfVerifierPk(p.verifierPk);
+  const scheme = p.scheme ?? schemeOfVerifierPk(p.verifierPk);
   if (scheme && !sigLengthOk(scheme, p.sigLength))
     throw new Error(`${scheme}: sigLength ${p.sigLength} != ${SCHEME_SIZES[scheme].verifierSig}`);
   const proofGas =
     p.gas?.proof ??
-    (scheme === 'ethshrincs' ? shrincsProofGas(p.sigLength) : scheme ? DEFAULT_GAS.proof[scheme] : undefined);
+    (scheme === 'shrincs'
+      ? shrincsProofGas(p.sigLength)
+      : scheme === 'ethshrincs'
+        ? ethshrincsProofGas(p.sigLength)
+        : scheme
+          ? DEFAULT_GAS.proof[scheme]
+          : undefined);
   if (proofGas === undefined) throw new Error('unknown verifierPk length: pass gas.proof explicitly');
 
   const key = keccak256(p.verifierPk); // pkHash
@@ -142,7 +164,7 @@ export function buildPqFrameTx(p: BuildPqFrameTxParams): FrameTx {
         mode: Mode.VERIFY,
         flags: Scope.EXECUTION_AND_PAYMENT,
         target,
-        gasLimit: p.gas?.verify ?? (scheme === 'ethshrincs' ? SHRINCS_VERIFY_GAS : DEFAULT_GAS.verify),
+        gasLimit: p.gas?.verify ?? (scheme === 'shrincs' || scheme === 'ethshrincs' ? SHRINCS_VERIFY_GAS : DEFAULT_GAS.verify),
         stateGasLimit: p.gas?.verifyState ?? 0n,
         value: 0n,
         data: encodeVerify(),

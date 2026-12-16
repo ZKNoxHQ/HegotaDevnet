@@ -251,8 +251,8 @@ export function SideloadPanel() {
       </div>
       {catalog.every((a) => !Object.keys(a.builds).length) && (
         <p className="hint">
-          No binary is bundled in this build. Add them with <code>npm run import-ledger-app -w front -- &lt;app repo&gt; falcon1024</code> (or{" "}
-          <code>ecml</code>) after <code>make TARGET=…</code>, then commit <code>front/public/apps/</code>. Or load your own files below.
+          No binary is bundled in this build. Add them with <code>npm run import-ledger-app -w front -- &lt;HybridSigner repo&gt; hybridsigner HybridSigner</code> (or{" "}
+          another app id) after <code>make TARGET=…</code>, then commit <code>front/public/apps/</code>. Or load your own files below.
         </p>
       )}
 

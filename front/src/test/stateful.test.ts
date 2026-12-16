@@ -15,7 +15,8 @@ const cfg: AppConfig = {
   pqAccountImpl: "0x00000000000000000000000000000000000000a0",
   verifiers: {
     ...DEFAULT_CONFIG.verifiers,
-    ethshrincs: { relayVerifier: "0x00000000000000000000000000000000000000c1", proofVerifier: "0x00000000000000000000000000000000000000c2" },
+    shrincs: { relayVerifier: "0x00000000000000000000000000000000000000c1", proofVerifier: "0x00000000000000000000000000000000000000c2" },
+    ethshrincs: { relayVerifier: "0x00000000000000000000000000000000000000f1", proofVerifier: "0x00000000000000000000000000000000000000f2" },
     hss: { relayVerifier: "0x00000000000000000000000000000000000000d1", proofVerifier: "" },
   },
 };
@@ -35,7 +36,7 @@ describe("browser keystore (stateful keys)", () => {
 
   it("SHRINCS key without counter: stateless only", async () => {
     const b = memoryBackend();
-    const k = await createKey(b, { scheme: "ethshrincs", seed: new Uint8Array(48).fill(2), next: null });
+    const k = await createKey(b, { scheme: "shrincs", seed: new Uint8Array(48).fill(2), next: null });
     expect(await shrincsStore(b, k.id).load()).toBeUndefined();
   });
 
@@ -53,7 +54,7 @@ describe("SHRINCS / HSS flows (mock)", () => {
   it("SHRINCS: direct 8141 frame tx with a stateful signature", async () => {
     const b = memoryBackend();
     const seed = new Uint8Array(48).fill(4);
-    const k = await createKey(b, { scheme: "ethshrincs", seed, next: 0 });
+    const k = await createKey(b, { scheme: "shrincs", seed, next: 0 });
     const signer = mockSdk.shrincsSigner!(seed, { state: shrincsStore(b, k.id) });
     const info = await describeSigner(backend, signer, { nextSigLength: async () => shrincsSfSigBytes(1) });
     expect(info.rawPk.length).toBe(48);
@@ -66,6 +67,22 @@ describe("SHRINCS / HSS flows (mock)", () => {
     expect((await b.get(k.id))!.next).toBe(1);
   });
 
+  it("ETHSHRINCS: direct 8141 frame tx with the ETHSHRINCS PROOF verifier", async () => {
+    const b = memoryBackend();
+    const seed = new Uint8Array(48).fill(6);
+    const k = await createKey(b, { scheme: "ethshrincs", seed, next: 0 });
+    const signer = mockSdk.ethshrincsSigner!(seed, { state: shrincsStore(b, k.id) });
+    const info = await describeSigner(backend, signer, { nextSigLength: async () => shrincsSfSigBytes(1) });
+    expect(info.scheme).toBe("ethshrincs");
+    const steps: Step[] = [];
+    await sendFrameTx({
+      backend, chain: createMockChain(), cfg, chainId: MOCK_CHAIN_ID, info,
+      account: { address: to, route: "8141" }, calls: [{ to, value: 0n, data: "0x" }], onStep: (s) => steps.push(s),
+    });
+    expect(steps.find((s) => s.label === "Frames")!.value).toContain(cfg.verifiers.ethshrincs.proofVerifier);
+    expect((await b.get(k.id))!.next).toBe(1);
+  });
+
   it("HSS: direct 8141 refused (relayed / sponsored only)", async () => {
     const signer = mockSdk.softHssSigner!(new Uint8Array(32).fill(5), { read: async () => 0, write: async () => {} });
     const info = await describeSigner(backend, signer);
@@ -73,5 +90,17 @@ describe("SHRINCS / HSS flows (mock)", () => {
     await expect(
       sendFrameTx({ backend, chain: createMockChain(), cfg, chainId: MOCK_CHAIN_ID, info, account: { address: to, route: "8141" }, calls: [{ to, value: 0n, data: "0x" }], onStep: () => {} }),
     ).rejects.toThrow();
+  });
+});
+
+describe("keystore v17 migration", () => {
+  it("a pre-v17 'ethshrincs' record is a SHRINCS (SHA-256) key; new ETHSHRINCS keys keep their scheme", async () => {
+    const { memoryBackend, createKey } = await import("../lib/keystore");
+    const b = memoryBackend();
+    await b.put({ id: "old", scheme: "ethshrincs", seed: "00".repeat(48), next: 3, label: "old", created: 0 });
+    expect((await b.get("old"))!.scheme).toBe("shrincs");
+    const k = await createKey(b, { scheme: "ethshrincs", seed: new Uint8Array(48).fill(1), next: 0 });
+    expect((await b.get(k.id))!.scheme).toBe("ethshrincs");
+    expect((await b.list()).map((x) => x.scheme).sort()).toEqual(["ethshrincs", "shrincs"]);
   });
 });

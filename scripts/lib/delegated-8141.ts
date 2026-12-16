@@ -1,0 +1,119 @@
+/**
+ * Delegated 8141 accounts in the e2e scripts (ACCOUNT=delegated, the default): instead of deploying a PQAccount per
+ * user (≈ 12.2 M gas, 7.1 KB of code at 1,530 gas per byte), a fresh EOA is funded, then onboarded by ONE frame
+ * transaction signed once with its secp256k1 key (frametx/src/onboard.ts):
+ *   PROOF secp256k1 · VERIFY default code (approve) · SENDER set-delegate -> 0xef0101 || PQAccount V5 · SENDER initialize
+ * Its code is then the EIP-7851 ECDSA-disabled delegation: the secp256k1 key can no longer send anything, and every
+ * frame targeting the account runs PQAccount (verify, verifySponsored, execute, executeRelayed).
+ * ACCOUNT=deployed keeps the former PQAccount deployment.
+ */
+import { parseAbi, type Address, type Hex } from 'viem';
+import { privateKeyToAddress } from 'viem/accounts';
+import {
+  buildOnboardFrameTx,
+  signOnboardFrameTx,
+  ecdsaDisabledDelegation,
+  serialize,
+  sendRawFrameTx,
+  waitForFrameReceipt,
+  describeFrameReceipt,
+  frameGas,
+  rpc,
+  type Scheme,
+} from '../../frametx/src/index.ts';
+import type { GasReport } from './gas-report.ts';
+
+const viewAbi = parseAbi(['function pkHash() view returns (bytes32)']);
+
+export type AccountMode = 'delegated' | 'deployed';
+
+export function accountMode(): AccountMode {
+  const m = process.env.ACCOUNT ?? 'delegated';
+  if (m !== 'delegated' && m !== 'deployed') throw new Error(`ACCOUNT inconnu : ${m} (delegated | deployed)`);
+  return m;
+}
+
+/**
+ * Delegated accounts need the fixed implementation: V6 (DeployEthShrincs.s.sol, schemes 1 to 6) when present, else
+ * V5 (DeployAccountV5.s.sol, schemes 1 to 5). ETHSHRINCS (scheme 6) requires V6.
+ */
+export function delegatedImplementation(dep: Record<string, string>, scheme?: string): Address {
+  const v6 = dep.pqAccountImplementationV6 as Address | undefined;
+  if (scheme === 'ethshrincs' && !v6) throw new Error('pqAccountImplementationV6 absent : lance contracts/script/DeployEthShrincs.s.sol');
+  const impl = v6 ?? (dep.pqAccountImplementationV5 as Address | undefined);
+  if (!impl) throw new Error('pqAccountImplementationV5/V6 absent : lance contracts/script/DeployAccountV5.s.sol (ou ACCOUNT=deployed)');
+  return impl;
+}
+
+export const onboardLabels = ['PROOF secp256k1 (EOA)', 'VERIFY code par défaut (EOA)', 'SENDER set-delegate (0xef0101)', 'SENDER initialize'];
+
+/**
+ * Funds `eoaKey`'s address with `fund` if it has less than half of it, then onboards it if its code is not yet the
+ * delegation to `implementation`. Returns the account address.
+ */
+export async function onboardDelegated(o: {
+  rpcUrl: string;
+  pub: any;
+  wallet: any;
+  chainId: bigint;
+  name: string;
+  eoaKey: Hex;
+  implementation: Address;
+  scheme: Scheme;
+  pkHash: Hex;
+  relayVerifier: Address;
+  proofVerifier: Address;
+  fund: bigint;
+  tip: bigint;
+  gas?: GasReport;
+  log?: (s: string) => void;
+}): Promise<Address> {
+  const log = o.log ?? console.log;
+  const account = privateKeyToAddress(o.eoaKey);
+  const want = ecdsaDisabledDelegation(o.implementation);
+  const code = ((await o.pub.getCode({ address: account })) ?? '0x').toLowerCase();
+  if (code === want) {
+    const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' })) as Hex;
+    if (onChain.toLowerCase() !== o.pkHash.toLowerCase()) throw new Error(`${o.name} ${account} : déjà délégué avec un autre pkHash (${onChain})`);
+    log(`${o.name} = ${account} : déjà délégué (0xef0101 → ${o.implementation})`);
+    return account;
+  }
+  if (code !== '0x') throw new Error(`${o.name} ${account} a déjà du code (${code.slice(0, 50)}…) : nouvelle clé EOA nécessaire`);
+
+  if ((await o.pub.getBalance({ address: account })) < o.fund / 2n) {
+    const hash = await o.wallet.sendTransaction({ to: account, value: o.fund });
+    const r = await o.pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
+    if (r.status !== 'success') throw new Error(`financement de ${o.name} échoué (${hash})`);
+    log(`${o.name} (EOA ${account}) financé : tx ${hash}`);
+    await o.gas?.classic(`financement ${o.name}`, hash, { role: 'financement' });
+  }
+
+  const nonce = await o.pub.getTransactionCount({ address: account });
+  const block = await o.pub.getBlock();
+  const unsigned = buildOnboardFrameTx({
+    chainId: o.chainId,
+    account,
+    nonce,
+    implementation: o.implementation,
+    scheme: o.scheme,
+    pkHash: o.pkHash,
+    relayVerifier: o.relayVerifier,
+    proofVerifier: o.proofVerifier,
+    fees: { maxPriorityFeePerGas: o.tip, baseFeePerGas: block.baseFeePerGas ?? 1_000_000_000n },
+  });
+  const { tx } = await signOnboardFrameTx(unsigned, o.eoaKey);
+  const hash = await sendRawFrameTx(o.rpcUrl, serialize(tx)).catch((e: Error) => {
+    throw new Error(`la RPC refuse la tx 0x06 d'activation de ${o.name} : ${e.message}`);
+  });
+  const r = await waitForFrameReceipt(o.rpcUrl, hash, { timeoutMs: 300_000 });
+  log(describeFrameReceipt(r, onboardLabels));
+  const st = (r.frameReceipts ?? []).map((f) => frameGas(f as never).status ?? -1);
+  if (st.length !== 4 || st.some((s) => s !== 1)) throw new Error(`activation de ${o.name} : frames ${st.join(', ')} (tx ${hash})`);
+  const after = ((await rpc<Hex>(o.rpcUrl, 'eth_getCode', [account, 'latest'])) ?? '0x').toLowerCase();
+  if (after !== want) throw new Error(`activation de ${o.name} : code ${after}, attendu ${want}`);
+  const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' })) as Hex;
+  if (onChain.toLowerCase() !== o.pkHash.toLowerCase()) throw new Error(`activation de ${o.name} : pkHash ${onChain}`);
+  log(`${o.name} = ${account} : délégué en une tx 0x06 ${hash} (code ${want}, ECDSA désactivé, pkHash ${o.pkHash})`);
+  await o.gas?.frame(`activation 8141 déléguée ${o.name}`, hash, { role: 'déploiement', tx, labels: onboardLabels });
+  return account;
+}

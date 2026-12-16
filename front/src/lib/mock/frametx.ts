@@ -2,8 +2,8 @@
  * Implémentation factice de @pqh/frametx. L'encodage N'EST PAS celui d'EIP-8141 : il sert uniquement à
  * faire tourner l'UI (tailles réalistes, hash stables, preuve élidée dans le sig hash).
  */
-import { bytesToHex, concat, encodeAbiParameters, keccak256, toBytes, type Hex } from "viem";
-import type { BuildPqFrameTxParams, BuildSponsoredPqFrameTxParams, FrameTxApi } from "../types";
+import { bytesToHex, concat, encodeAbiParameters, keccak256, toBytes, toHex, type Hex } from "viem";
+import type { BuildOnboardFrameTxParams, BuildPqFrameTxParams, BuildSponsoredPqFrameTxParams, FrameTxApi } from "../types";
 
 /** Mock marker of a sponsored tx: 0x06 ‖ 5b0b50 ‖ sponsor (20 B) ‖ account (20 B) ‖ … (read by mock/chain.ts). */
 export const MOCK_SPONSORED_MARKER = "5b0b50";
@@ -23,6 +23,18 @@ function sponsoredBody(tx: MockSponsoredTx, elide: boolean): Hex {
   return elide ? core : concat([core, bytesToHex(tx.proof)]);
 }
 const isSponsored = (tx: unknown): tx is MockSponsoredTx => !!(tx as MockSponsoredTx).sponsored;
+
+/** Mock onboarding tx: 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme id (1 B) ‖ pkHash ‖ proof (65 B). */
+interface MockOnboardTx {
+  onboard: BuildOnboardFrameTxParams;
+  proof: Uint8Array;
+}
+const isOnboard = (tx: unknown): tx is MockOnboardTx => !!(tx as MockOnboardTx).onboard;
+const MOCK_SCHEME_ID: Record<string, number> = { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 };
+function onboardBody(tx: MockOnboardTx, elide: boolean): Hex {
+  const o = tx.onboard;
+  return concat(["0x0b0a4d", o.account, o.implementation, toHex(MOCK_SCHEME_ID[o.scheme] ?? 0, { size: 1 }), o.pkHash, elide ? "0x" : toHex(tx.proof)]);
+}
 
 interface MockFrameTx {
   params: BuildPqFrameTxParams;
@@ -54,19 +66,32 @@ export const mockFrametx: FrameTxApi = {
     return { ...t, proof };
   },
   computeSigHash(tx) {
+    if (isOnboard(tx)) return keccak256(concat([toBytes("mock-sighash"), onboardBody(tx, true)]));
     if (isSponsored(tx)) return keccak256(concat([toBytes("mock-sighash"), sponsoredBody(tx, true)]));
     return keccak256(concat([toBytes("mock-sighash"), body(tx as MockFrameTx, true)]));
   },
   serialize(tx) {
+    if (isOnboard(tx)) return concat(["0x06", onboardBody(tx, false)]);
     if (isSponsored(tx)) return concat(["0x06", sponsoredBody(tx, false)]);
     return concat(["0x06", body(tx as MockFrameTx, false)]);
   },
   validationPrefixGas(tx) {
+    if (isOnboard(tx)) return { execution: 14_000n, state: 0n };
     if (isSponsored(tx)) return { execution: 50_000n, state: 0n };
     const p = (tx as MockFrameTx).params;
     // SHRINCS stateful (48-byte key, short signature): PROOF ~70k + VERIFY, under MAX_VERIFY_GAS
     if (p.verifierPk.length === 48 && p.sigLength < 5_777) return { execution: 88_000n + 400n * BigInt((p.sigLength - 548) / 16), state: 0n };
     return { execution: 1_290_517n, state: 0n };
+  },
+  buildOnboardFrameTx(onboard) {
+    const tx: MockOnboardTx = { onboard, proof: new Uint8Array(65) };
+    return tx;
+  },
+  async signOnboardFrameTx(tx, key) {
+    const t = tx as MockOnboardTx;
+    const sigHash = mockFrametx.computeSigHash(t) as Hex;
+    const proof = keccak256(concat([key, sigHash]), "bytes"); // NOT a signature: mock only
+    return { tx: { ...t, proof: new Uint8Array([0, ...proof, ...proof]) }, sigHash };
   },
   buildSponsoredPqFrameTx(sponsored) {
     const tx: MockSponsoredTx = { sponsored, proof: new Uint8Array(65) };

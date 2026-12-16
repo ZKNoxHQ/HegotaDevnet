@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { bytesToHex, hexToBytes, isHex } from "viem";
 import { describeSigner, type SignerInfo } from "../lib/flows";
-import { connectLedger, LEDGER_APPS } from "../lib/ledger";
+import { connectLedger, LEDGER_APPS, LEDGER_SHRINCS_DEPTH, shrincsSlotPath } from "../lib/ledger";
 import { createKey, defaultBackend, hssStore, shrincsStore, type KeyBackend, type StoredKey } from "../lib/keystore";
 import { loadSecret, storeSecret } from "../lib/secrets";
-import { SCHEMES, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES, STATEFUL } from "../lib/sizes";
-import type { Backend, HssDeviceSigner, PQSigner, Scheme, ShrincsDeviceInfo, SignerKind } from "../lib/types";
+import { HAS_LEDGER, isShrincsFamily, SCHEMES, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES, STATEFUL } from "../lib/sizes";
+import type { Backend, PQSigner, Scheme, SignerKind } from "../lib/types";
 import { Field, Mono, Section, Warn } from "./common";
 
 interface Props {
@@ -72,12 +72,13 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       } else if (kind === "software") {
         if (!selected) throw new Error("select or create a key in the browser keystore first");
         const s = hexToBytes(`0x${selected.seed}`);
-        if (scheme === "ethshrincs") {
-          if (!backend.sdk.shrincsSigner) throw new Error("this @pqh/sdk build has no shrincsSigner");
-          setNote("Computing the SHRINCS key (about a second)…");
+        if (isShrincsFamily(scheme)) {
+          const make = scheme === "ethshrincs" ? backend.sdk.ethshrincsSigner : backend.sdk.shrincsSigner;
+          if (!make) throw new Error(`this @pqh/sdk build has no ${scheme}Signer`);
+          setNote(`Computing the ${SIZES[scheme].label} key (about a second)…`);
           await new Promise((r) => setTimeout(r, 30));
           const store = shrincsStore(ks, selected.id);
-          const sh = backend.sdk.shrincsSigner(s, { state: store });
+          const sh = make(s, { state: store });
           signer = sh;
           extras = {
             nextSigLength: async () => {
@@ -108,27 +109,26 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         });
         signer = l.signer;
         setCloseLedger(() => l.close);
-        if (scheme === "ethshrincs") {
-          const dev = signer as PQSigner & { info(): Promise<ShrincsDeviceInfo> };
+        const dev = l.signer;
+        if (scheme === "shrincs") {
+          setNote("If this slot has no key yet, review the key creation on the device (choose \"Allow, key is new\" only for a new key)");
+          await dev.getPublicKey();
           extras = {
             nextSigLength: async () => {
               const i = await dev.info();
-              const pos = i.exhausted ? undefined : backend.sdk.shrincsLeafSelect?.({ shape: i.shape as 0 | 1, depth: i.depth }, i.nextCounter);
+              const pos = i.exhausted ? undefined : backend.sdk.shrincsLeafSelect?.({ shape: 0, depth: LEDGER_SHRINCS_DEPTH }, i.next);
               return pos ? shrincsSfSigBytes(255 - pos.height) : SHRINCS_SL_SIG_BYTES;
             },
             stateNote: async () => {
               const i = await dev.info();
-              return `${Math.min(i.nextCounter, i.capacity)} of ${i.capacity} stateful signatures used on the device (slot ${slot}, key ${i.fingerprint})`;
+              return i.capacity === 0 || i.exhausted
+                ? `stateless signatures only on the device (slot ${slot})`
+                : `${Math.min(i.next, i.capacity)} of ${i.capacity} stateful signatures used on the device (slot ${slot}, ${shrincsSlotPath(slot)})`;
             },
           };
-          setNote("If the slot has no key yet, review and approve the key creation on the device");
         } else if (scheme === "hss") {
-          const dev = signer as HssDeviceSigner;
-          const st = await dev.status();
-          if (st.stateName === "EMPTY") {
-            setNote("No HSS key on the device: generating one (approve on the device, about a minute)…");
-            await dev.keygen();
-          }
+          setNote("If the device has no HSS key yet, approve its creation on the device (then about a minute of computation)…");
+          await dev.getPublicKey();
           extras = { stateNote: async () => `${HSS_MAX - (await dev.remaining())} of ${HSS_MAX} signatures used on the device` };
         }
       }
@@ -149,7 +149,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
     try {
       if (!ks.durable) throw new Error("no IndexedDB in this browser: stateful software keys would lose their counter, refused");
       const k = await createKey(ks, {
-        scheme: scheme as "ethshrincs" | "hss",
+        scheme: scheme as "shrincs" | "ethshrincs" | "hss",
         seed: fromSeed ?? crypto.getRandomValues(new Uint8Array(seedLen)),
         next: next === undefined ? 0 : next,
       });
@@ -194,7 +194,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
               type="radio"
               name="scheme"
               checked={scheme === s}
-              onChange={() => pick(s, kind === "ledger" ? "ledger" : STATEFUL[s] ? "software" : "noble")}
+              onChange={() => pick(s, kind === "ledger" && HAS_LEDGER[s] ? "ledger" : STATEFUL[s] ? "software" : "noble")}
             />
             {SIZES[s].label}
           </label>
@@ -213,11 +213,19 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
           <input type="radio" name="kind" checked={kind !== "ledger"} onChange={() => pick(scheme, softKind)} />
           {stateful ? "Software (browser keystore)" : "Software (noble)"}
         </label>
-        <label>
-          <input type="radio" name="kind" checked={kind === "ledger"} onChange={() => pick(scheme, "ledger")} />
-          Hardware (Ledger)
+        <label className={HAS_LEDGER[scheme] ? undefined : "disabled"} title={HAS_LEDGER[scheme] ? undefined : "No hardware signer for this scheme yet"}>
+          <input type="radio" name="kind" disabled={!HAS_LEDGER[scheme]} checked={kind === "ledger"} onChange={() => pick(scheme, "ledger")} />
+          Hardware (Ledger){HAS_LEDGER[scheme] ? "" : " (not available yet)"}
         </label>
       </div>
+      {scheme === "ethshrincs" && (
+        <Warn level="info">
+          ETHSHRINCS is SHRINCS with Keccak-256 instead of SHA-256: same sizes and the same stateful / stateless behaviour, but the
+          EVM hashes with its KECCAK256 opcode instead of calling the SHA-256 precompile, so verification costs ≈ 27k gas instead
+          of ≈ 67k (stateless ≈ 169k instead of ≈ 408k). An ETHSHRINCS key is not a SHRINCS key. Software signer only for now
+          (noble fork); the Ledger app does not support it yet.
+        </Warn>
+      )}
 
       {kind === "noble" && (
         <>
@@ -319,19 +327,21 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
             Expected app: <strong>{LEDGER_APPS[scheme]}</strong> (install it from the &quot;Ledger apps&quot; section below). Chrome or Edge,
             page served over https or on localhost.
           </p>
-          {(scheme === "mldsa65" || scheme === "mldsa65p") && (
-            <Field label="Derivation path (optional)" hint="empty: SDK default path">
-              <input value={path} placeholder="ex. m/44'/60'/0'/0/0" onChange={(e) => setPath(e.target.value.trim())} />
+          {(scheme === "mldsa65" || scheme === "mldsa65p" || scheme === "falcon1024") && (
+            <Field label="Derivation path (optional)" hint="empty: the path of the former single-scheme app, so the key does not change">
+              <input value={path} placeholder={scheme === "falcon1024" ? "m/44'/9004'/0'/0/0" : "m/44'/60'/0'/0/0"} onChange={(e) => setPath(e.target.value.trim())} />
             </Field>
           )}
-          {scheme === "ethshrincs" && (
+          {scheme === "shrincs" && (
             <Field label="Key slot (0-3)" hint="m/44'/9005'/0'/0'/slot'; the device keeps the counter of each slot">
               <input type="number" min={0} max={3} value={slot} onChange={(e) => setSlot(Math.max(0, Math.min(3, Number(e.target.value) || 0)))} />
             </Field>
           )}
           {scheme === "hss" && (
             <Warn level="info">
-              The HSS key is generated on the device (not derived from the recovery phrase): deleting or updating the app loses it. The
+              The HSS key is generated on the device (not derived from the recovery phrase): deleting the app loses it, and HybridSigner
+              retires every stateful key after an app update (HSS stops signing, SHRINCS slots become stateless only): rotate the
+              account key before updating the app. The
               ZKNOX Keycard (same protocol) cannot be reached from a browser: browsers expose no smart-card reader (PC/SC) and Web NFC
               only reads NDEF tags. Use the SDK&apos;s keycardHssSigner from Node for the Keycard.
             </Warn>
@@ -357,7 +367,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
             <tr>
               <th>Signature (verifier)</th>
               <td>
-                {info.scheme === "ethshrincs"
+                {isShrincsFamily(info.scheme)
                   ? `548 + 16 (p - 1) bytes stateful, ${SHRINCS_SL_SIG_BYTES.toLocaleString("en-US")} bytes stateless`
                   : `${SIZES[info.scheme].verifierSig.toLocaleString("en-US")} bytes`}
               </td>

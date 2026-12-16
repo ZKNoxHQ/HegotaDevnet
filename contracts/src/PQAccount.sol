@@ -31,7 +31,7 @@ contract PQAccount {
 
     /// @custom:storage-location erc7201:pqh.storage.PQAccount
     struct AccountStorage {
-        uint8 scheme; // 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (ethshrincs), 4 = HSS (informative: the verifiers fix the scheme)
+        uint8 scheme; // 1 = ML-DSA-65, 2 = Falcon-1024, 3 = SHRINCS (SHA-256), 4 = HSS, 5 = ML-DSA-65p, 6 = ETHSHRINCS (SHRINCS with Keccak-256) (informative: the verifiers fix the scheme)
         bytes32 pkHash; // keccak256(verifierPk); zero = not initialized
         address relayVerifier; // ERC-7913 verifier for executeRelayed / isValidSignature
         address proofVerifier; // EIP-8141 PROOF frame verifier, the `verifier` operand of HASCLAIM
@@ -43,10 +43,13 @@ contract PQAccount {
 
     uint8 public constant SCHEME_MLDSA65 = 1;
     uint8 public constant SCHEME_FALCON1024 = 2;
-    uint8 public constant SCHEME_ETHSHRINCS = 3;
+    /// @notice SHRINCS draft BIP (SHA-256), verifier ZKNOX_shrincs
+    uint8 public constant SCHEME_SHRINCS = 3;
     uint8 public constant SCHEME_HSS = 4;
     /// @notice ML-DSA-65 with the expanded key stored on chain (key-data contracts), verifierPk = their addresses
     uint8 public constant SCHEME_MLDSA65P = 5;
+    /// @notice ETHSHRINCS: SHRINCS with Keccak-256 instead of SHA-256 (verifier ZKNOX_ethshrincs)
+    uint8 public constant SCHEME_ETHSHRINCS = 6;
 
     bytes4 internal constant ERC7913_SUCCESS = 0x024ad318; // IERC7913SignatureVerifier.verify.selector
     bytes4 internal constant ERC1271_MAGIC = 0x1626ba7e;
@@ -147,7 +150,7 @@ contract PQAccount {
     }
 
     function _setKey(uint8 scheme_, bytes32 pkHash_, address relayVerifier_, address proofVerifier_) internal {
-        if (pkHash_ == bytes32(0) || scheme_ == 0 || scheme_ > SCHEME_MLDSA65P) revert BadInit();
+        if (pkHash_ == bytes32(0) || scheme_ == 0 || scheme_ > SCHEME_ETHSHRINCS) revert BadInit();
         if (relayVerifier_ == address(0) && proofVerifier_ == address(0)) revert BadInit();
         AccountStorage storage s = _s();
         s.scheme = scheme_;

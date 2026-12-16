@@ -1,13 +1,13 @@
 // contracts/test/vectors/erc1271_vectors.json: ERC-1271 signatures over PQAccount.messageDigest(hash) (audit
 // 2026-12-16: isValidSignature checks a digest bound to the account and the chain, never the raw hash), for the
 // 7702 test account of contracts/test (vm.addr(0xA11CE)) on chain 31337, with the keys of relay_vectors.json,
-// hss_vectors.json and shrincs_vectors.json. The digest is computed here with @noble/hashes, independently of the
+// hss_vectors.json, shrincs_vectors.json and ethshrincs_vectors.json. The digest is computed here with @noble/hashes, independently of the
 // contract. Run: npx tsx scripts/gen-erc1271-vectors.ts
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { HssKey, bytesToHex, hexToBytes, nobleSigner, shrincsSigner, toVerifierPk, toVerifierSig } from "../src/index.js";
+import { HssKey, bytesToHex, ethshrincsSigner, hexToBytes, nobleSigner, shrincsSigner, toVerifierPk, toVerifierSig } from "../src/index.js";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const vec = (n: string) => JSON.parse(readFileSync(here(`../../contracts/test/vectors/${n}`), "utf8"));
@@ -49,6 +49,11 @@ const sseed = cat(sha("pqh shrincs a"), sha("pqh shrincs b").slice(0, 16));
 const shr = shrincsSigner(sseed, { stateless: true });
 if (bytesToHex(await shr.getPublicKey()) !== shrVec.verifierPk) throw new Error("SHRINCS key differs from shrincs_vectors.json");
 
+const eshVec = vec("ethshrincs_vectors.json");
+const eseed = cat(sha("pqh ethshrincs a"), sha("pqh ethshrincs b").slice(0, 16));
+const esh = ethshrincsSigner(eseed, { stateless: true });
+if (bytesToHex(await esh.getPublicKey()) !== eshVec.verifierPk) throw new Error("ETHSHRINCS key differs from ethshrincs_vectors.json");
+
 const out = {
   chainId: chainId.toString(),
   account,
@@ -57,7 +62,8 @@ const out = {
   mldsa65: { verifierPk: bytesToHex(mlPk), verifierSig: bytesToHex(toVerifierSig("mldsa65", await ml.signHash(md))) },
   falcon1024: { verifierPk: bytesToHex(faPk), verifierSig: bytesToHex(toVerifierSig("falcon1024", await fa.signHash(md))) },
   hss: { verifierPk: hssVec.pk, verifierSig: bytesToHex(hss.sign(8, md)) },
-  ethshrincs: { verifierPk: shrVec.verifierPk, verifierSig: bytesToHex(await shr.signHash(md)) },
+  shrincs: { verifierPk: shrVec.verifierPk, verifierSig: bytesToHex(await shr.signHash(md)) },
+  ethshrincs: { verifierPk: eshVec.verifierPk, verifierSig: bytesToHex(await esh.signHash(md)) },
 };
 writeFileSync(here("../../contracts/test/vectors/erc1271_vectors.json"), `${JSON.stringify(out, null, 1)}\n`);
 console.log(`messageDigest ${out.messageDigest} for ${account} on chain ${chainId}`);

@@ -5,10 +5,10 @@
  */
 import { concat, keccak256 } from "viem";
 import { rawPkSize, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES } from "../sizes";
-import type { HssDeviceSigner, HssStateStore, PQSigner, Scheme, SdkApi, ShrincsStateStore, ShrincsStructure, SignerKind } from "../types";
+import type { HssDeviceSigner, HssStateStore, HybridDeviceSigner, PQSigner, Scheme, SdkApi, ShrincsStateStore, ShrincsStructure, SignerKind } from "../types";
 import { expand } from "./bytes";
 
-const RAW_SIG: Record<Scheme, number> = { mldsa65: 3_309, falcon1024: 1_280, ethshrincs: SHRINCS_SL_SIG_BYTES, hss: 5_212, mldsa65p: 3_309 };
+const RAW_SIG: Record<Scheme, number> = { mldsa65: 3_309, falcon1024: 1_280, shrincs: SHRINCS_SL_SIG_BYTES, hss: 5_212, mldsa65p: 3_309, ethshrincs: SHRINCS_SL_SIG_BYTES };
 
 function fakeSigner(scheme: Scheme, kind: SignerKind, seed: Uint8Array, sigLen: () => Promise<number> = async () => RAW_SIG[scheme]): PQSigner {
   const pk = expand(seed, `mock-pk-${scheme}-${kind}`, rawPkSize(scheme, kind));
@@ -31,8 +31,8 @@ function leafSelect(s: ShrincsStructure, ctr: number) {
   return ctr >= 0 && ctr <= s.depth ? { index: ctr, height: 255 - Math.min(ctr + 1, s.depth) } : undefined;
 }
 
-function mockShrincs(seed: Uint8Array, kind: SignerKind, state: ShrincsStateStore, stateless?: boolean) {
-  const base = fakeSigner("ethshrincs", kind, seed);
+function mockShrincs(seed: Uint8Array, kind: SignerKind, state: ShrincsStateStore, stateless?: boolean, scheme: "shrincs" | "ethshrincs" = "shrincs") {
+  const base = fakeSigner(scheme, kind, seed);
   return {
     ...base,
     structure: STRUCT,
@@ -41,7 +41,7 @@ function mockShrincs(seed: Uint8Array, kind: SignerKind, state: ShrincsStateStor
       const pos = ctr === undefined ? undefined : leafSelect(STRUCT, ctr);
       if (pos) await state.save(ctr! + 1);
       const len = pos ? shrincsSfSigBytes(255 - pos.height) : SHRINCS_SL_SIG_BYTES;
-      return expand(concat([seed, hash]), "mock-sig-shrincs", len);
+      return expand(concat([seed, hash]), `mock-sig-${scheme}`, len);
     },
   };
 }
@@ -76,6 +76,9 @@ export const mockSdk: SdkApi = {
   shrincsSigner(seed, opts) {
     return mockShrincs(seed, "software", opts.state, opts.stateless);
   },
+  ethshrincsSigner(seed, opts) {
+    return mockShrincs(seed, "software", opts.state, opts.stateless, "ethshrincs");
+  },
   ledgerShrincsSigner(_t, opts) {
     const state: ShrincsStateStore = { load: () => ledgerShrincsCtr, save: (n) => void (ledgerShrincsCtr = n) };
     const s = mockShrincs(new TextEncoder().encode(`mock-ledger-shrincs-${opts.slot ?? 0}`), "ledger", state, opts.stateless);
@@ -102,12 +105,29 @@ export const mockSdk: SdkApi = {
       finishJob: async () => {},
     };
   },
+  ledgerHybridSigner(_t, scheme, opts = {}): HybridDeviceSigner {
+    const stateful = scheme === "shrincs" || scheme === "hss";
+    const base: PQSigner =
+      scheme === "shrincs"
+        ? mockShrincs(new TextEncoder().encode(`mock-hybrid-shrincs-${opts.path ?? ""}`), "ledger", { load: () => ledgerShrincsCtr, save: (n) => void (ledgerShrincsCtr = n) }, opts.stateless)
+        : scheme === "hss"
+          ? mockHss(new TextEncoder().encode("mock-hybrid-hss"), "ledger", { read: async () => ledgerHssQ, write: async (n) => void (ledgerHssQ = n) })
+          : fakeSigner(scheme, "ledger", new TextEncoder().encode(`mock-hybrid-${scheme === "mldsa65p" ? "mldsa65" : scheme}`));
+    const capacity = scheme === "hss" ? 1024 : scheme === "shrincs" ? 33 : 0;
+    const next = () => (scheme === "hss" ? ledgerHssQ : scheme === "shrincs" ? ledgerShrincsCtr : 0);
+    return {
+      ...base,
+      scheme,
+      info: async () => ({ keyState: 1, flags: stateful ? 1 : 0, exhausted: capacity > 0 && next() >= capacity, next: next(), capacity, done: 0, total: 0, pkLen: 0, sigMax: 0 }),
+      remaining: async () => (stateful ? Math.max(0, capacity - next()) : Infinity),
+    };
+  },
   toVerifierPk(scheme, rawPk) {
-    if (scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawPk);
+    if (scheme === "shrincs" || scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawPk);
     return expand(rawPk, `mock-vpk-${scheme}`, SIZES[scheme].verifierPk);
   },
   toVerifierSig(scheme, rawSig) {
-    if (scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawSig);
+    if (scheme === "shrincs" || scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawSig);
     return expand(rawSig, `mock-vsig-${scheme}`, SIZES[scheme].verifierSig);
   },
   pkHash(verifierPk) {

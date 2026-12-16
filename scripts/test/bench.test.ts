@@ -38,13 +38,16 @@ describe('matrice', () => {
       '7702-mldsa65',
       '7702-mldsa65p',
       '7702-falcon1024',
+      '7702-shrincs',
       '7702-ethshrincs',
       '7702-hss',
       '8141-mldsa65',
       '8141-mldsa65p',
       '8141-falcon1024',
+      '8141-shrincs',
       '8141-ethshrincs',
       '8141-hss',
+      '8141-direct-shrincs',
       '8141-direct-ethshrincs',
     ]);
     expect(buildMatrix({ withRejects: true }).filter((c) => c.route === 'rejects')).toHaveLength(4);
@@ -54,12 +57,12 @@ describe('matrice', () => {
     expect(all.indexOf('rejects-mldsa65')).toBeGreaterThan(all.indexOf('8141-hss'));
   });
   it('filtres', () => {
-    expect(buildMatrix({ schemes: ['ethshrincs'] }).map((c) => c.id)).toEqual(['7702-ethshrincs', '8141-ethshrincs', '8141-direct-ethshrincs']);
+    expect(buildMatrix({ schemes: ['shrincs'] }).map((c) => c.id)).toEqual(['7702-shrincs', '8141-shrincs', '8141-direct-shrincs']);
     expect(buildMatrix({ routes: ['8141'], schemes: ['hss', 'falcon1024'] }).map((c) => c.id)).toEqual(['8141-falcon1024', '8141-hss']);
     expect(buildMatrix({ routes: ['rejects'], schemes: ['mldsa65'] }).map((c) => c.id)).toEqual(['rejects-mldsa65']);
     expect(parseRoute('e2e:8141:direct')).toBe('8141-direct');
     expect(parseRoute('e2e:8141:rejects')).toBe('rejects');
-    expect(parseScheme('shrincs')).toBe('ethshrincs');
+    expect(parseScheme('shrincs')).toBe('shrincs');
     expect(parseScheme('2')).toBe('falcon1024');
     expect(() => parseScheme('rsa')).toThrow();
   });
@@ -67,10 +70,11 @@ describe('matrice', () => {
 
 describe('estimation du coût', () => {
   const prices = { classicWei: 2n * GWEI, frameWei: 2n * GWEI, source: 'test' };
-  it('8141 sponsorisée ML-DSA-65 : deux déploiements, deux financements, 0x06, relayed', () => {
+  it('8141 sponsorisée ML-DSA-65 : deux EOA financées puis activées (comptes délégués), 0x06, relayed', () => {
     const [c] = buildMatrix({ routes: ['8141'], schemes: ['mldsa65'] });
     const e = estimateCase(c);
-    const gas = GAS_V10.deployPQAccount * 2 + GAS_V10.fundExisting * 2 + GAS_V10.sponsored.mldsa65 + GAS_V10.sponsoredCompare.mldsa65;
+    const gas = GAS_V10.fundNewAccount * 2 + GAS_V10.sponsored.mldsa65 + GAS_V10.sponsoredCompare.mldsa65;
+    expect(costOf(e, prices, 0).gasAccount).toBe(2 * GAS_V10.onboardDelegated); // l'activation est payée par le compte
     const l = costOf(e, prices, 0);
     expect(l.gasSponsor).toBe(gas);
     expect(l.sponsorWei).toBe(BigInt(gas) * 2n * GWEI);
@@ -81,8 +85,9 @@ describe('estimation du coût', () => {
   });
   it('comptes réutilisés : pas de déploiement ; 7702 : la tx type 4 et disableEcdsa sont payées par l’EOA', () => {
     const [c] = buildMatrix({ routes: ['8141'], schemes: ['falcon1024'] });
-    expect(estimateCase(c, { existing: { accountsDeployed: 2 } }).txs.some((t) => t.label.startsWith('déploiement'))).toBe(false);
-    expect(estimateCase(c, { existing: { accountsDeployed: 1 } }).txs.filter((t) => t.label.startsWith('déploiement')).map((t) => t.label)).toEqual(['déploiement PQAccount B']);
+    expect(estimateCase(c, { existing: { accountsDeployed: 2 } }).txs.some((t) => t.label.startsWith('activation'))).toBe(false);
+    expect(estimateCase(c, { existing: { accountsDeployed: 1 } }).txs.filter((t) => /^(activation|financement EOA)/.test(t.label)).map((t) => t.label)).toEqual(['financement EOA B', 'activation 8141 déléguée B']);
+    expect(estimateCase(c).txs.some((t) => t.label.startsWith('déploiement PQAccount'))).toBe(false);
     const [d] = buildMatrix({ routes: ['7702'], schemes: ['hss'] });
     const l = costOf(estimateCase(d), prices, 0);
     expect(l.gasAccount).toBe(GAS_V10.type4Init.hss + GAS_V10.disableEcdsa);
@@ -92,11 +97,13 @@ describe('estimation du coût', () => {
   });
   it('matrice complète à 2 gwei : ordre de grandeur', () => {
     const t = sumCosts(buildMatrix().map((c) => costOf(estimateCase(c), prices, 0)));
-    // 12 cas, 13 déploiements de PQAccount à 11,07 M gas + 3 dépôts de clé ML-DSA-65p à ≈ 59,5 M : ≈ 0,65 ETH à 2 gwei sans marge
-    expect(t.gasSponsor).toBeGreaterThan(13 * GAS_V10.deployPQAccount + 3 * MLDSA65P_GAS.keyDeposit);
-    expect(Number(t.sponsorWei) / 1e18).toBeGreaterThan(0.6);
-    expect(Number(t.sponsorWei) / 1e18).toBeLessThan(0.7);
-    expect(t.immobilizedWei).toBe(2n * ETH + 5n * (2n * ETH) / 10n + 10n * ETH + ETH);
+    // 15 cas (ETHSHRINCS compris) : comptes 8141 délégués (0,51 M payés par le compte) au lieu de 11 PQAccount à 11,07 M ; restent 2 PQAccount
+    // (e2e:mldsa) + 3 dépôts de clé ML-DSA-65p à ≈ 59,3 M : ≈ 0,46 ETH à 2 gwei sans marge
+    expect(t.gasSponsor).toBeGreaterThan(2 * GAS_V10.deployPQAccount + 3 * MLDSA65P_GAS.keyDeposit);
+    expect(t.gasAccount).toBeGreaterThan(11 * GAS_V10.onboardDelegated);
+    expect(Number(t.sponsorWei) / 1e18).toBeGreaterThan(0.4);
+    expect(Number(t.sponsorWei) / 1e18).toBeLessThan(0.5);
+    expect(t.immobilizedWei).toBe(2n * ETH + 6n * (2n * ETH) / 10n + 12n * ETH + 2n * ETH);
   });
   it('prix : tx 0x06 au baseFee + tip, override pour tout', () => {
     const p = pickPrices({ gasPrice: 1330n, baseFee: 1330n, maxPriorityFee: 1n });
@@ -257,7 +264,7 @@ describe('secrets', () => {
     expect(scanSecrets(r.text, [pk, seed48])).toEqual([]);
   });
   it('fichiers de clés exclus de l’archive', () => {
-    for (const f of ['mldsa-keys.json', '8141-hss-soft-keys.json', '7702-hss-0xabc.json', '8141-direct-ethshrincs-keys-state.json', 'hss/8141-a.json', '.env'])
+    for (const f of ['mldsa-keys.json', '8141-hss-soft-keys.json', '7702-hss-0xabc.json', '8141-direct-shrincs-keys-state.json', 'hss/8141-a.json', '.env'])
       expect(SECRET_FILE.test(f), f).toBe(true);
     for (const f of ['summary.json', 'gas/7702-hss/gas-7702-hss-2026.json', 'logs/7702-hss.log', 'deployments.json', 'plan.json', 'gas/8141-hss/gas-8141-hss-x.json'])
       expect(SECRET_FILE.test(f), f).toBe(false);
@@ -274,10 +281,10 @@ describe('GasReport', () => {
 
 describe('requiredDeployments', () => {
   it('7702 SHRINCS lit shrincs_7913, shrincsProof et l’implémentation V3', () => {
-    expect(requiredDeployments('7702', 'ethshrincs')).toEqual(['pqAccountImplementationV3', 'shrincs_7913', 'shrincsProof']);
+    expect(requiredDeployments('7702', 'shrincs')).toEqual(['pqAccountImplementationV3', 'shrincs_7913', 'shrincsProof']);
     expect(requiredDeployments('7702', 'hss')).toEqual(['pqAccountImplementationV3', 'hss_7913']);
-    expect(requiredDeployments('8141', 'hss')).toEqual(['frameOpsV2', 'hss_7913']);
-    expect(requiredDeployments('8141-direct', 'ethshrincs')).toEqual(['frameOpsV2', 'shrincs_7913', 'shrincsProof']);
+    expect(requiredDeployments('8141', 'hss')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'hss_7913']);
+    expect(requiredDeployments('8141-direct', 'shrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'shrincs_7913', 'shrincsProof']);
   });
   it('deployCommands : un forge script par fichier, dans l’ordre', () => {
     const c = deployCommands(['shrincsProof', 'shrincs_7913', 'frameOpsV2']);
@@ -310,5 +317,16 @@ describe('coûts de déploiement', () => {
       c('8141', [tx('8141 sponsorisée A → B', '8141 sponsorisée', 1_125_343n, 97_920n)]),
     ] as any);
     expect(per.mldsa65p).toMatchObject({ keyDeposit: 59_284_146n, keyChunks: 2, relayed: 1_017_324n, sponsored: 1_027_423n });
+  });
+});
+
+describe('ETHSHRINCS (scheme 6)', () => {
+  it('alias, déploiements V6, matrice', () => {
+    expect(parseScheme('keccak')).toBe('ethshrincs');
+    expect(parseScheme('6')).toBe('ethshrincs');
+    expect(requiredDeployments('7702', 'ethshrincs')).toEqual(['pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof']);
+    expect(requiredDeployments('8141-direct', 'ethshrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof']);
+    expect(buildMatrix({ schemes: ['ethshrincs'] }).map((c) => c.id)).toEqual(['7702-ethshrincs', '8141-ethshrincs', '8141-direct-ethshrincs']);
+    expect(deployCommands(['ethshrincs_7913']).join('\n')).toContain('DeployEthShrincs.s.sol');
   });
 });

@@ -89,7 +89,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       ) : (
         <p className="hint">No <code>contracts/deployments/&lt;chain id&gt;.json</code> for this network in this build: enter the addresses.</p>
       )}
-      <Field label="PQAccount implementation (8141 account and 7702 delegate; V3 for SHRINCS / HSS, V4 for ML-DSA-65p)">
+      <Field label="PQAccount implementation (8141 account and 7702 delegate; V6 accepts every scheme, ETHSHRINCS included; V5 all but ETHSHRINCS)">
         <AddrInput
           value={draft.pqAccountImpl}
           placeholder={fromDeployment(deployment?.pqAccountImpl)}

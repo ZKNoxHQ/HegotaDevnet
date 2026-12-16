@@ -6,7 +6,8 @@ import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 
 /// Audit 2026-12-16: deploys the fixed PQAccount implementation (ERC-1271 over messageDigest, rotateKey,
-/// schemes 1 to 5, PQFrameOps V2) -> `pqAccountImplementationV5`. Every e2e script and the front prefer V5.
+/// PQFrameOps V2) -> `pqAccountImplementationV5`. The e2e scripts and the front prefer V6 (DeployEthShrincs.s.sol,
+/// same code, also accepts scheme 6), then V5.
 /// Accounts already delegated to V1..V4 keep the old code: re-delegate them (7702) or create new ones (8141).
 /// Needs `frameOpsV2` (DeploySponsored.s.sol). Keeps every other key of deployments/<chainid>.json.
 ///

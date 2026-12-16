@@ -10,6 +10,7 @@
 // counter BEFORE it computes the signature that uses the current one; when the tree is exhausted (or the store
 // says the state is lost) it signs on the stateless path.
 import { sha256 } from "@noble/hashes/sha2.js";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { assertLen, concatBytes } from "./bytes.js";
 import type { PQSigner } from "./types.js";
@@ -93,17 +94,43 @@ export interface ShrincsSecretKey {
   depth: number;
 }
 
+/**
+ * Hash family of a SHRINCS variant.
+ *  - SHRINCS (SHA-256, the draft BIP): T(pk_seed, ADRS, M) = SHA-256(pk_seed || 0^48 || ADRS || M)[:16],
+ *    H_msg / H_grind with SHA-256, PRF_msg = HMAC-SHA-256.
+ *  - ETHSHRINCS (Keccak-256, for the EVM): T = Keccak-256(pk_seed || ADRS || M)[:16] (no 48-byte pad: it only
+ *    served the SHA-256 midstate), H_msg / H_grind with Keccak-256, PRF_msg = HMAC-Keccak-256. Same structure,
+ *    same parameters, same sizes, same signature and key layouts.
+ */
+export interface ShrincsHash {
+  readonly name: "SHRINCS" | "ETHSHRINCS";
+  /** byte length of the zero pad after pk_seed in the tweaked hashes */
+  readonly pad: number;
+  h(data: Uint8Array): Uint8Array;
+  mac(key: Uint8Array, data: Uint8Array): Uint8Array;
+}
+export const SHRINCS_SHA256: ShrincsHash = { name: "SHRINCS", pad: 48, h: (d) => sha256(d), mac: (k, d) => hmac(sha256, k, d) };
+export const SHRINCS_KECCAK: ShrincsHash = { name: "ETHSHRINCS", pad: 0, h: (d) => keccak_256(d), mac: (k, d) => hmac(keccak_256, k, d) };
+
 class Ctx {
-  private mid: ReturnType<typeof sha256.create>;
-  constructor(readonly k: { skSeed: Uint8Array; pkSeed: Uint8Array; shape: number; depth: number }) {
-    const first = new Uint8Array(64);
-    first.set(k.pkSeed);
-    this.mid = sha256.create().update(first);
+  private mid: ReturnType<typeof sha256.create> | undefined;
+  private prefix: Uint8Array;
+  constructor(
+    readonly k: { skSeed: Uint8Array; pkSeed: Uint8Array; shape: number; depth: number },
+    readonly H: ShrincsHash = SHRINCS_SHA256,
+  ) {
+    this.prefix = new Uint8Array(16 + H.pad);
+    this.prefix.set(k.pkSeed);
+    // SHA-256: the first 64-byte block pk_seed || 0^48 is hashed once
+    if (H === SHRINCS_SHA256) this.mid = sha256.create().update(this.prefix);
   }
   th(a: Uint8Array, ...m: Uint8Array[]): Uint8Array {
-    const h = this.mid.clone().update(a);
-    for (const x of m) h.update(x);
-    return h.digest().subarray(0, 16);
+    if (this.mid) {
+      const h = this.mid.clone().update(a);
+      for (const x of m) h.update(x);
+      return h.digest().subarray(0, 16);
+    }
+    return this.H.h(concatBytes(this.prefix, a, ...m)).subarray(0, 16);
   }
   /** WOTS+C public key of the FXMSS leaf (height, index) */
   wcSk(height: number, index: bigint, chain: number): Uint8Array {
@@ -187,11 +214,11 @@ export function shrincsLeafSelect({ shape, depth }: ShrincsStructure, ctr: numbe
 }
 
 /** shrincs_keygen(seed, sf_structure): seed = sk_seed || sk_prf || pk_seed (48 bytes). */
-export function shrincsKeygen(seed: Uint8Array, structure: ShrincsStructure): { publicKey: Uint8Array; secretKey: ShrincsSecretKey } {
+export function shrincsKeygen(seed: Uint8Array, structure: ShrincsStructure, H: ShrincsHash = SHRINCS_SHA256): { publicKey: Uint8Array; secretKey: ShrincsSecretKey } {
   assertLen(seed, 48, "SHRINCS seed");
   checkStructure(structure);
   const base = { skSeed: seed.slice(0, 16), skPrf: seed.slice(16, 32), pkSeed: seed.slice(32, 48), ...structure };
-  const c = new Ctx(base);
+  const c = new Ctx(base, H);
   const slRoot = treehash(9, (kp) => c.xmssLeaf(4, 0n, kp), (h, idx, l, r) => c.th(adrs(4, 0n, A.SL_XMSS_TREE, 0, h, idx), l, r)).root;
   const sfRoot =
     structure.shape === 0
@@ -214,17 +241,17 @@ const leaf9 = (height: number, index: number) => {
 };
 
 /** Stateful signature with counter `ctr` (the caller guarantees ctr was never used before). */
-export function shrincsSignStateful(sk: ShrincsSecretKey, ctr: number, msg: Uint8Array, ctx: Uint8Array = new Uint8Array(0)): Uint8Array {
+export function shrincsSignStateful(sk: ShrincsSecretKey, ctr: number, msg: Uint8Array, ctx: Uint8Array = new Uint8Array(0), H: ShrincsHash = SHRINCS_SHA256): Uint8Array {
   const pos = shrincsLeafSelect(sk, ctr);
   if (!pos) throw new Error(`SHRINCS: counter ${ctr} is past the stateful tree`);
   const { index, height } = pos;
   const p = 255 - height;
-  const c = new Ctx(sk);
+  const c = new Ctx(sk, H);
   const bound = concatBytes(ctxPrefix(ctx), sk.slRoot, msg);
   const l9 = leaf9(height, index);
   const prfKey = concatBytes(sk.skPrf, new Uint8Array(48).fill(0xff));
-  const R = hmac(sha256, prfKey, concatBytes(sk.pkSeed, l9, bound)).subarray(0, 16);
-  const digest = sha256(concatBytes(R, sk.pkSeed, sha256(concatBytes(R, sk.pkSeed, sk.sfRoot, l9, bound)), l9));
+  const R = H.mac(prfKey, concatBytes(sk.pkSeed, l9, bound)).subarray(0, 16);
+  const digest = H.h(concatBytes(R, sk.pkSeed, H.h(concatBytes(R, sk.pkSeed, sk.sfRoot, l9, bound)), l9));
   const g = concatBytes(adrs(height, BigInt(index), A.SF_WOTS_C_GRIND).subarray(0, 10), digest, new Uint8Array(10));
   let counter = 0,
     idx: number[] = [];
@@ -251,11 +278,11 @@ export function shrincsSignStateful(sk: ShrincsSecretKey, ctr: number, msg: Uint
 }
 
 /** Stateless signature (deterministic when optRand is omitted: opt_rand = pk_seed). */
-export function shrincsSignStateless(sk: ShrincsSecretKey, msg: Uint8Array, ctx: Uint8Array = new Uint8Array(0), optRand?: Uint8Array): Uint8Array {
-  const c = new Ctx(sk);
+export function shrincsSignStateless(sk: ShrincsSecretKey, msg: Uint8Array, ctx: Uint8Array = new Uint8Array(0), optRand?: Uint8Array, H: ShrincsHash = SHRINCS_SHA256): Uint8Array {
+  const c = new Ctx(sk, H);
   const M = concatBytes(ctxPrefix(ctx), sk.sfRoot, msg);
-  const R = hmac(sha256, sk.skPrf, concatBytes(optRand ?? sk.pkSeed, M)).subarray(0, 16);
-  const digest = sha256(concatBytes(R, sk.pkSeed, sha256(concatBytes(R, sk.pkSeed, sk.slRoot, M)), new Uint8Array(4)));
+  const R = H.mac(sk.skPrf, concatBytes(optRand ?? sk.pkSeed, M)).subarray(0, 16);
+  const digest = H.h(concatBytes(R, sk.pkSeed, H.h(concatBytes(R, sk.pkSeed, sk.slRoot, M)), new Uint8Array(4)));
   let tree = 0n;
   for (let i = 17; i < 22; i++) tree = (tree << 8n) | BigInt(digest[i]);
   tree &= (1n << 36n) - 1n;
@@ -296,17 +323,17 @@ export function shrincsSignStateless(sk: ShrincsSecretKey, msg: Uint8Array, ctx:
 const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** shrincs_verify(message, signature, ctx, pk). */
-export function shrincsVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ctx: Uint8Array = new Uint8Array(0)): boolean {
+export function shrincsVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, ctx: Uint8Array = new Uint8Array(0), H: ShrincsHash = SHRINCS_SHA256): boolean {
   if (pk.length !== 48 || ctx.length > 255 || sig.length === 0) return false;
   const pkSeed = pk.subarray(0, 16),
     slRoot = pk.subarray(16, 32),
     sfRoot = pk.subarray(32, 48);
-  const c = new Ctx({ skSeed: new Uint8Array(16), pkSeed, shape: 0, depth: 1 });
+  const c = new Ctx({ skSeed: new Uint8Array(16), pkSeed, shape: 0, depth: 1 }, H);
   if (sig[0] === 0xff) {
     if (sig.length !== SHRINCS.SL_SIG_BYTES) return false;
     const R = sig.subarray(1, 17);
     const M = concatBytes(ctxPrefix(ctx), sfRoot, msg);
-    const digest = sha256(concatBytes(R, pkSeed, sha256(concatBytes(R, pkSeed, slRoot, M)), new Uint8Array(4)));
+    const digest = H.h(concatBytes(R, pkSeed, H.h(concatBytes(R, pkSeed, slRoot, M)), new Uint8Array(4)));
     let tree = 0n;
     for (let i = 17; i < 22; i++) tree = (tree << 8n) | BigInt(digest[i]);
     tree &= (1n << 36n) - 1n;
@@ -364,7 +391,7 @@ export function shrincsVerify(pk: Uint8Array, msg: Uint8Array, sig: Uint8Array, 
   l9[0] = height;
   new DataView(l9.buffer).setBigUint64(1, index);
   const bound = concatBytes(ctxPrefix(ctx), slRoot, msg);
-  const digest = sha256(concatBytes(R, pkSeed, sha256(concatBytes(R, pkSeed, sfRoot, l9, bound)), l9));
+  const digest = H.h(concatBytes(R, pkSeed, H.h(concatBytes(R, pkSeed, sfRoot, l9, bound)), l9));
   let off = 17 + ib;
   const counter = (sig[off] << 8) | sig[off + 1];
   off += 2;
@@ -437,7 +464,7 @@ export function shrincsSigner(seed: Uint8Array, opts: ShrincsSignerOptions = {})
   const state = opts.state;
   let queue: Promise<unknown> = Promise.resolve();
   return {
-    scheme: "ethshrincs",
+    scheme: "shrincs",
     kind: "software",
     structure,
     secretKey,
