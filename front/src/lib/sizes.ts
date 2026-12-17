@@ -41,7 +41,7 @@ export const SCHEMES: Scheme[] = ["mldsa65", "mldsa65p", "falcon1024", "shrincs"
 export const isShrincsFamily = (s: Scheme): s is "shrincs" | "ethshrincs" => s === "shrincs" || s === "ethshrincs";
 
 /** Schemes the Ledger HybridSigner app can sign (ETHSHRINCS: software only for now). */
-export const HAS_LEDGER: Record<Scheme, boolean> = { mldsa65: true, mldsa65p: true, falcon1024: true, shrincs: true, hss: true, ethshrincs: false };
+export const HAS_LEDGER: Record<Scheme, boolean> = { mldsa65: true, mldsa65p: true, falcon1024: true, shrincs: true, hss: true, ethshrincs: true };
 
 /** Stateful schemes: every signature consumes a counter that must never go back. */
 export const STATEFUL: Record<Scheme, boolean> = { mldsa65: false, falcon1024: false, shrincs: true, hss: true, mldsa65p: false, ethshrincs: true };

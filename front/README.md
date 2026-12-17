@@ -101,7 +101,7 @@ les scheme ids éditables (valeurs fixes 1 à 6).
 
 ## SHRINCS, ETHSHRINCS et HSS (schémas 3, 6 et 4, signatures à état)
 
-- ETHSHRINCS (6, `ethshrincs`, Keccak-256) : signer logiciel seulement (Ledger grisé), implémentation
+- ETHSHRINCS (6, `ethshrincs`, Keccak-256) : signer logiciel ou Ledger (HybridSigner 0.2.0, slot 0 à 3), implémentation
   `pqAccountImplementationV6` et vérifieurs `ethshrincs_7913` / `ethshrincsProof`, 8141 direct à ~27 000 gas (PROOF).
   Une config ou des clés SHRINCS enregistrées avant v17 sous `ethshrincs` sont migrées vers `shrincs`.
 - Choix du schéma : ML-DSA-65 (1), Falcon-1024 (2), SHRINCS (3, `shrincs`), HSS (4). Il faut l'implémentation

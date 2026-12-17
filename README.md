@@ -23,6 +23,20 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v21 : ETHSHRINCS sur Ledger (HybridSigner 0.2.0)
+
+- App : `patches/hybridsigner-ethshrincs.patch` pour ZKNoxHQ/HybridSigner (base ccdac19, `git am`). ETHSHRINCS = PQ id
+  `0x31`, même cœur que SHRINCS avec le hash choisi par clé (Keccak-256 portable), mêmes chemins
+  `m/44'/9005'/0'/0'/slot'`, mêmes 4 slots et mêmes écrans ; graine dérivée avec le label `ZKNOX-ETHSHRINCS`, donc
+  une clé différente de SHRINCS sur le même chemin. Un slot enregistre son hash dans un ancien octet de padding (0 =
+  SHA-256) : layout du stockage inchangé, les clés SHRINCS existantes sont gardées. Version 0.2.0.
+- Vérifié : clés et signatures (avec et sans état, SHA-256 et Keccak) identiques octet pour octet au SDK ;
+  `sdk/test/speculos-hybrid.test.ts` sous Speculos (Nano S+) ; `SIGNER=speculos SCHEME=ethshrincs npm run
+  e2e:8141:direct` sur ethrex local (PROOF 29 554 gas, tx 269 387).
+- Front : Ledger dégrisé pour ETHSHRINCS ; builds 0.2.0 signés des 5 modèles dans `front/public/apps/hybridsigner`
+  (à installer depuis l'onglet Ledger apps : une mise à jour d'app retire les clés à état, voir v16).
+- SDK : `ledgerHybridSigner(transport, "ethshrincs", …)`, `shrincsLedgerSeed(bip39, slot, "ethshrincs")`.
+
 ## v19 : front, Quick start
 
 Quick start (clé logicielle + compte 8141 en un clic), clé ECDSA payeuse saisie une fois pour la session, route d'envoi
@@ -60,7 +74,7 @@ Mesuré sur ethrex local (gasUsed de la tx) : 8141 directe 269 387 (SHRINCS 304 
   PQAccount accepte 1..6 → nouvelle implémentation **V6** (`script/DeployEthShrincs.s.sol` : clés `ethshrincs_7913`,
   `ethshrincsProof`, `pqAccountImplementationV6`). Les scripts et le front préfèrent V6, puis V5.
 - Signer logiciel : fork de noble-post-quantum (`sdk/src/vendor/noble-ethshrincs/`), `ethshrincsSigner(seed, opts)`.
-  Pas de Ledger pour l'instant : grisé dans le front, `SIGNER=speculos|ledger` retombe sur le logiciel.
+  Ledger : HybridSigner 0.2.0 (v21, voir plus haut).
 - Tests : `SCHEME=ethshrincs npm run e2e:8141:direct` / `e2e:8141` / `e2e:7702` ; `bench:all` passe à 15 cas.
 - Patchs pour les dépôts amont : `patches/` (`ZKNoxHQ/ethshrincs` 0.3.0 et `noble-post-quantum`, voir `patches/README.md`).
 
@@ -126,8 +140,7 @@ cd .. && npm run bench:all -- --dry-run && npm run bench:all
 SIGNER=speculos SCHEME=falcon1024 npm run e2e:8141
 SIGNER=speculos SCHEME=mldsa65 npm run e2e:7702
 SIGNER=speculos SCHEME=shrincs npm run e2e:8141:direct
-# ETHSHRINCS : logiciel uniquement
-SCHEME=ethshrincs npm run e2e:8141:direct
+SIGNER=speculos SCHEME=ethshrincs npm run e2e:8141:direct   # HybridSigner 0.2.0 (patch)
 SIGNER=speculos SCHEME=hss npm run e2e:8141
 ```
 

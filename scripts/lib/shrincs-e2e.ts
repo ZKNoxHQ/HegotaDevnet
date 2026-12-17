@@ -91,14 +91,11 @@ export async function shrincsSoftware(
  */
 export async function shrincsDevice(scheme: ShrincsFamily = 'shrincs'): Promise<ShrincsMaterial | undefined> {
   if (!deviceKind()) return undefined;
-  if (scheme === 'ethshrincs') {
-    console.warn('⚠ ETHSHRINCS : pas encore de signer matériel (HybridSigner ne connaît que SHRINCS SHA-256) : signer logiciel');
-    return undefined;
-  }
+  // ETHSHRINCS : HybridSigner 0.2.0+ (PQ 0x31), mêmes slots que SHRINCS, autre clé
   const slot = Number(process.env.SHRINCS_SLOT ?? 0);
   const depth = Number(process.env.SHRINCS_DEPTH ?? 32);
   const path = `m/44'/9005'/0'/0'/${slot}'`;
-  const d = await hybridDevice('shrincs', { path, depth });
+  const d = await hybridDevice(scheme, { path, depth });
   const hybridInfo = d.signer.info.bind(d.signer);
   const info = async () => {
     const i = await hybridInfo();

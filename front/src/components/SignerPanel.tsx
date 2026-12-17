@@ -26,7 +26,7 @@ const SCHEME_TAGLINE: Record<Scheme, string> = {
   mldsa65p: "ML-DSA-65 with the key stored on chain once: ≈ 1.0 M gas per transaction after a ≈ 59 M gas deposit.",
   falcon1024: "Falcon-1024 (FN-DSA). ≈ 0.85 M gas per transaction, sponsored 8141 or relayer.",
   shrincs: "Hash-based, stateful (SHA-256). Cheapest PQ route: direct 8141 transaction, no sponsor, ≈ 0.3 M gas.",
-  ethshrincs: "SHRINCS with Keccak-256: same as SHRINCS, 2.5× cheaper verification (≈ 0.27 M gas direct 8141). Software only.",
+  ethshrincs: "SHRINCS with Keccak-256: same as SHRINCS, 2.5× cheaper verification (≈ 0.27 M gas direct 8141).",
   hss: "Hash-based, stateful (LMS/HSS, Keycard-compatible). 1,024 signatures, ≈ 0.5 M gas, sponsored 8141 or relayer.",
 };
 
@@ -110,7 +110,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         signer = l.signer;
         setCloseLedger(() => l.close);
         const dev = l.signer;
-        if (scheme === "shrincs") {
+        if (scheme === "shrincs" || scheme === "ethshrincs") {
           setNote("If this slot has no key yet, review the key creation on the device (choose \"Allow, key is new\" only for a new key)");
           await dev.getPublicKey();
           extras = {
@@ -223,8 +223,8 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         <More summary="About ETHSHRINCS">
           ETHSHRINCS is SHRINCS with Keccak-256 instead of SHA-256: same sizes and the same stateful / stateless behaviour, but the
           EVM hashes with its KECCAK256 opcode instead of calling the SHA-256 precompile, so verification costs ≈ 27k gas instead
-          of ≈ 67k (stateless ≈ 169k instead of ≈ 408k). An ETHSHRINCS key is not a SHRINCS key. Software signer only for now
-          (noble fork); the Ledger app does not support it yet.
+          of ≈ 67k (stateless ≈ 169k instead of ≈ 408k). An ETHSHRINCS key is not a SHRINCS key. Signers: software (noble fork)
+          or Ledger (HybridSigner 0.2.0 or later: update the app from the &quot;Ledger apps&quot; tab).
         </More>
       )}
 
@@ -336,7 +336,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
               <input value={path} placeholder={scheme === "falcon1024" ? "m/44'/9004'/0'/0/0" : "m/44'/60'/0'/0/0"} onChange={(e) => setPath(e.target.value.trim())} />
             </Field>
           )}
-          {scheme === "shrincs" && (
+          {(scheme === "shrincs" || scheme === "ethshrincs") && (
             <Field label="Key slot (0-3)" hint="m/44'/9005'/0'/0'/slot'; the device keeps the counter of each slot">
               <input type="number" min={0} max={3} value={slot} onChange={(e) => setSlot(Math.max(0, Math.min(3, Number(e.target.value) || 0)))} />
             </Field>

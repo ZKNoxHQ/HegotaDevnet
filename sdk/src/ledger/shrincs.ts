@@ -124,14 +124,15 @@ export function ledgerShrincsSigner(transport: LedgerTransport, opts: ShrincsLed
  * SLIP-10 ed25519 with HMAC key "SHRINCS seed" on m/44'/9005'/0'/0'/slot', then
  * seed48 = SHA-256("ZKNOX-SHRINCS" || 0 || k || c) || SHA-256("ZKNOX-SHRINCS" || 1 || k || c)[0:16].
  */
-export function shrincsLedgerSeed(bip39Seed: Uint8Array, slot = 0): Uint8Array {
+export function shrincsLedgerSeed(bip39Seed: Uint8Array, slot = 0, variant: "shrincs" | "ethshrincs" = "shrincs"): Uint8Array {
   let I = hmac(sha512, new TextEncoder().encode("SHRINCS seed"), bip39Seed);
   for (const i of [44, 9005, 0, 0, slot]) {
     const idx = new Uint8Array(4);
     new DataView(idx.buffer).setUint32(0, (i | 0x80000000) >>> 0);
     I = hmac(sha512, I.subarray(32), concatBytes(Uint8Array.of(0), I.subarray(0, 32), idx));
   }
-  const label = new TextEncoder().encode("ZKNOX-SHRINCS");
+  // HybridSigner: ETHSHRINCS keys of the same path use the label "ZKNOX-ETHSHRINCS"
+  const label = new TextEncoder().encode(variant === "ethshrincs" ? "ZKNOX-ETHSHRINCS" : "ZKNOX-SHRINCS");
   const h0 = sha256(concatBytes(label, Uint8Array.of(0), I));
   const h1 = sha256(concatBytes(label, Uint8Array.of(1), I));
   return concatBytes(h0, h1.subarray(0, 16));

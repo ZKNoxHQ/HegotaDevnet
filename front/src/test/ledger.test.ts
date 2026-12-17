@@ -52,12 +52,13 @@ describe("HybridSigner : une seule app Ledger pour tous les schémas", () => {
     const seen: { scheme: string; path?: string; depth?: number }[] = [];
     const sdk = { ...mockSdk, ledgerHybridSigner: (t: unknown, scheme: any, o: any = {}) => (seen.push({ scheme, path: o.path, depth: o.depth }), mockSdk.ledgerHybridSigner!(t, scheme, o)) };
     const b: Backend = { ...backend, sdk };
-    for (const s of ["mldsa65", "mldsa65p", "falcon1024", "shrincs", "hss"] as const) {
+    for (const s of ["mldsa65", "mldsa65p", "falcon1024", "shrincs", "hss", "ethshrincs"] as const) {
       const { signer } = await connectLedger(b, s, { slot: 2, path: "m/44'/60'/1'/0/0" });
       expect(signer.scheme).toBe(s);
       expect(LEDGER_APPS[s]).toMatch(/^HybridSigner/);
     }
-    expect(seen.map((x) => x.scheme)).toEqual(["mldsa65", "mldsa65p", "falcon1024", "shrincs", "hss"]);
+    expect(seen.map((x) => x.scheme)).toEqual(["mldsa65", "mldsa65p", "falcon1024", "shrincs", "hss", "ethshrincs"]);
+    expect(seen[5]).toEqual({ scheme: "ethshrincs", path: shrincsSlotPath(2), depth: 32 }); // ETHSHRINCS: same slots, another key
     expect(seen[3]).toEqual({ scheme: "shrincs", path: shrincsSlotPath(2), depth: 32 });
     expect(seen[3].path).toBe("m/44'/9005'/0'/0'/2'");
     expect(seen[4].path).toBeUndefined(); // HSS: clé de l'appareil, chemin ignoré

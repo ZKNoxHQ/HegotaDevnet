@@ -3,7 +3,7 @@ import type { Backend, HybridDeviceSigner, Scheme } from "./types";
 export interface LedgerOptions {
   /** derivation path (default: the SDK's HS_DEFAULT_PATH, the paths of the old single-scheme apps) */
   path?: string;
-  /** SHRINCS key slot 0..3 = path m/44'/9005'/0'/0'/slot' (as ledger-shrincs) */
+  /** SHRINCS / ETHSHRINCS key slot 0..3 = path m/44'/9005'/0'/0'/slot' (as ledger-shrincs; the two schemes get different keys) */
   slot?: number;
   onConfirmationRequest?: () => void;
   /** HSS key generation / next-tree progress */
@@ -19,10 +19,11 @@ export const shrincsSlotPath = (slot: number) => `m/44'/9005'/0'/0'/${slot}'`;
 export async function connectLedger(backend: Backend, scheme: Scheme, o: LedgerOptions = {}): Promise<{ signer: HybridDeviceSigner; close: () => Promise<void> }> {
   const make = (transport: unknown): HybridDeviceSigner => {
     if (!backend.sdk.ledgerHybridSigner) throw new Error("this @pqh/sdk build has no ledgerHybridSigner (HybridSigner app)");
-    const path = scheme === "shrincs" ? shrincsSlotPath(o.slot ?? 0) : scheme === "hss" ? undefined : o.path || undefined;
+    const sh = scheme === "shrincs" || scheme === "ethshrincs";
+    const path = sh ? shrincsSlotPath(o.slot ?? 0) : scheme === "hss" ? undefined : o.path || undefined;
     return backend.sdk.ledgerHybridSigner(transport, scheme, {
       path,
-      depth: scheme === "shrincs" ? LEDGER_SHRINCS_DEPTH : undefined,
+      depth: sh ? LEDGER_SHRINCS_DEPTH : undefined,
       onConfirmationRequest: () => o.onConfirmationRequest?.(),
       onStep: o.onStep,
     });
@@ -45,7 +46,7 @@ export const LEDGER_APPS: Record<Scheme, string> = {
   shrincs: "HybridSigner (SHRINCS)",
   hss: "HybridSigner (HSS)",
   mldsa65p: "HybridSigner (ML-DSA-65)",
-  ethshrincs: "not available on Ledger yet (software only)",
+  ethshrincs: "HybridSigner 0.2.0 or later (ETHSHRINCS)",
 };
 
 /** Status words of HybridSigner (doc/APDU.md), exposed by the SDK in `statusCode`. */
@@ -55,7 +56,7 @@ export const SW_BLIND_SIGNING_DISABLED = 0xb00a;
 /** Message affiché pendant l'attente de la validation sur l'appareil. */
 export function ledgerConfirmHint(scheme: Scheme): string {
   const what =
-    scheme === "hss" || scheme === "shrincs" ? "the signer, the one-time signature number and the hash" : "the signer, the path and the hash";
+    scheme === "hss" || scheme === "shrincs" || scheme === "ethshrincs" ? "the signer, the one-time signature number and the hash" : "the signer, the path and the hash";
   return `Confirm on the device: check ${what} shown, then approve (${LEDGER_APPS[scheme]}, "Blind signing" enabled in its settings)`;
 }
 
@@ -67,7 +68,7 @@ export function ledgerErrorMessage(e: unknown): string | undefined {
   if (sw === 0x6a88) return "No key for this signer on the device yet: reconnect the Ledger signer to create it";
   if (sw === 0xb00b) return "The stateful key on the device is exhausted (or retired after an app update): rotate the account key";
   if (sw === 0xb00c) return "This HybridSigner build does not contain the signer: install the full build from the \"Ledger apps\" section";
-  if (sw === 0x6a84) return "The 4 SHRINCS slots of the device are used";
+  if (sw === 0x6a84) return "The 4 SHRINCS / ETHSHRINCS slots of the device are used";
   if (sw === SW_BLIND_SIGNING_DISABLED)
     return "\"Blind signing\" is disabled in the Ledger app: enable it in its settings (Settings > Blind signing), then retry";
   return undefined;

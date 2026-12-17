@@ -1,0 +1,852 @@
+From 8e623aa87f654ad2a078a6b501a161c3944a37dc Mon Sep 17 00:00:00 2001
+From: pq-hegota <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 07:28:35 +0000
+Subject: [PATCH] Add ETHSHRINCS (PQ 0x31): SHRINCS with Keccak-256
+
+The SHRINCS core takes its hash per key (SHA-256 or a portable Keccak-256
+with a copyable state); ETHSHRINCS is the same signer with Keccak-256, as
+verified by ZKNOX_ethshrincs.sol (ZKNoxHQ/ethshrincs 0.3.0). Same paths,
+slots, reviews and rules; seed label ZKNOX-ETHSHRINCS. A slot records its
+hash in a former padding byte (0 for existing SHRINCS slots): storage
+layout unchanged. Version 0.2.0.
+
+Checked byte for byte against the pq-hegota SDK (keys, stateful and
+stateless signatures, both hashes) and under Speculos (nanosp).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01XW3nrtPsjnUKmjrbkUk8sT
+---
+ CHANGELOG.md                   |  12 +++
+ Makefile                       |   2 +-
+ README.md                      |   1 +
+ doc/APDU.md                    |  10 ++
+ src/crypto/shrincs/sh_hash.h   |  36 +++++++
+ src/crypto/shrincs/sh_keccak.c |  57 ++++++++++
+ src/crypto/shrincs/sh_keccak.h |  16 +++
+ src/crypto/shrincs/shrincs.c   | 183 +++++++++++++++++----------------
+ src/crypto/shrincs/shrincs.h   |  10 +-
+ src/signers/pq_shrincs.c       | 110 ++++++++++++++------
+ src/signers/pq_signers.h       |   1 +
+ src/signers/registry.c         |   1 +
+ src/signers/signer.h           |   1 +
+ src/storage/hs_storage.h       |   3 +-
+ 14 files changed, 322 insertions(+), 121 deletions(-)
+ create mode 100644 src/crypto/shrincs/sh_hash.h
+ create mode 100644 src/crypto/shrincs/sh_keccak.c
+ create mode 100644 src/crypto/shrincs/sh_keccak.h
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 3974f6d..d381ce0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,17 @@
+ # Changelog
+ 
++## [0.2.0] - unreleased
++
++### Added
++
++- ETHSHRINCS (PQ `0x31`): SHRINCS with Keccak-256 in place of SHA-256, as
++  verified by `ZKNOX_ethshrincs.sol` (ZKNoxHQ/ethshrincs 0.3.0). Same core
++  (`src/crypto/shrincs`, hash chosen per key: portable Keccak-256 with a
++  copyable state), same paths, slots, rules and reviews as SHRINCS. Seed label
++  `ZKNOX-ETHSHRINCS`. A slot records its hash in a former padding byte (0 =
++  SHA-256 for every existing slot): the storage layout and version do not
++  change, existing SHRINCS keys are kept.
++
+ ## [0.1.0] - unreleased
+ 
+ ### Added
+diff --git a/Makefile b/Makefile
+index 3cd86f5..ec746fe 100644
+--- a/Makefile
++++ b/Makefile
+@@ -29,7 +29,7 @@ APPNAME = "HybridSigner"
+ 
+ # Application version
+ APPVERSION_M = 0
+-APPVERSION_N = 1
++APPVERSION_N = 2
+ APPVERSION_P = 0
+ APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
+ 
+diff --git a/README.md b/README.md
+index c6cad00..410c260 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,7 @@ once, behind one on-device review. It is built on
+ | Falcon-512 / 1024 | PQ `0x10` / `0x11` | ZKNOX-HW-FALCON, key cached in NVM per path |
+ | HSS (LMS) | PQ `0x20` | stateful, random device key, ledger-hss core |
+ | SHRINCS | PQ `0x30` | stateful with stateless fallback, shrincs-bip core |
++| ETHSHRINCS | PQ `0x31` | SHRINCS with Keccak-256 (EVM verifier ZKNOX_ethshrincs), same core |
+ 
+ The wire protocol is in [doc/APDU.md](doc/APDU.md). Every signature is
+ two-phase: a request opens the review, then `RUN` computes it and the host
+diff --git a/doc/APDU.md b/doc/APDU.md
+index 11bb5e6..da38a1c 100644
+--- a/doc/APDU.md
++++ b/doc/APDU.md
+@@ -18,6 +18,7 @@ A *path* is always encoded as `len (1) || len × u32 BE`, with `1 ≤ len ≤ 10
+ | PQ `0x11` | Falcon-1024 | stateless, key cached in NVM | 2048 | 2088 |
+ | PQ `0x20` | HSS / LMS (SHA-256/192, 2 levels) | stateful, device key | 52 | 5212 |
+ | PQ `0x30` | SHRINCS | stateful + stateless fallback | 48 | 5777 |
++| PQ `0x31` | ETHSHRINCS (SHRINCS with Keccak-256) | stateful + stateless fallback | 48 | 5777 |
+ 
+ `LIST_SIGNERS` returns what a given build actually contains: a build may leave
+ signers out (Makefile `HS_SIGNERS`), and an id the build lacks answers `B00C`.
+@@ -32,6 +33,9 @@ signers out (Makefile `HS_SIGNERS`), and an id the build lacks answers `B00C`.
+   therefore gets an independent key on the same path. ML-DSA uses the seed as
+   the FIPS 204 `ξ`; Falcon uses it as the keygen seed (ZKNOX-HW-FALCON
+   derivation); SHRINCS expands it to 48 bytes as in ZKNOX shrincs-bip.
++  ETHSHRINCS uses the same SLIP-10 node (`"SHRINCS seed"`) but the label
++  `"ZKNOX-ETHSHRINCS"` instead of `"ZKNOX-SHRINCS"` in that expansion, so the
++  two schemes never share a key, even on the same path.
+ * **HSS**: one random key per device, drawn from the TRNG and kept in
+   App Storage (survives app updates). The path is required on the wire but
+   ignored. It is not recoverable from the seed phrase.
+@@ -43,6 +47,12 @@ signers out (Makefile `HS_SIGNERS`), and an id the build lacks answers `B00C`.
+ * HSS: RFC 8554 HSS signature (`Nspk || signed pk || LMS sig`), pk = `L || LMS pk`.
+ * SHRINCS: shrincs-bip format; stateful sigs are 548 + 16 per level, the
+   stateless fallback is 5777 bytes.
++* ETHSHRINCS: same format and sizes, every SHA-256 replaced by Keccak-256
++  (tweaked hash `Keccak-256(pk_seed || ADRS || M)[:16]` without the 48-byte
++  pad, HMAC-Keccak-256): the scheme of `ZKNOX_ethshrincs.sol`
++  (ZKNoxHQ/ethshrincs 0.3.0), about 2.5 times cheaper to verify on the EVM.
++  Same params, options and flow as SHRINCS. Its keys share the SHRINCS slots
++  (`HS_SHRINCS_SLOTS`); a slot records its hash and belongs to one scheme.
+ 
+ ## Flow
+ 
+diff --git a/src/crypto/shrincs/sh_hash.h b/src/crypto/shrincs/sh_hash.h
+new file mode 100644
+index 0000000..14abe20
+--- /dev/null
++++ b/src/crypto/shrincs/sh_hash.h
+@@ -0,0 +1,36 @@
++/* The hash of a SHRINCS key: SHA-256 (SHRINCS, draft BIP-363) or Keccak-256
++ * (ETHSHRINCS, the same scheme with Keccak-256 for the EVM). */
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include "sh_sha256.h"
++#include "sh_keccak.h"
++
++#define SH_ALG_SHA256 0
++#define SH_ALG_KECCAK 1
++
++typedef struct {
++    uint8_t alg;
++    union {
++        sh_sha256_t sha;
++        sh_keccak_t kec;
++    } u;
++} sh_hash_t;
++
++static inline void sh_hash_init(sh_hash_t *s, uint8_t alg) {
++    s->alg = alg;
++    if (alg == SH_ALG_KECCAK) sh_keccak_init(&s->u.kec);
++    else sh_sha256_init(&s->u.sha);
++}
++static inline void sh_hash_update(sh_hash_t *s, const uint8_t *d, size_t n) {
++    if (s->alg == SH_ALG_KECCAK) sh_keccak_update(&s->u.kec, d, n);
++    else sh_sha256_update(&s->u.sha, d, n);
++}
++static inline void sh_hash_final(sh_hash_t *s, uint8_t out[32]) {
++    if (s->alg == SH_ALG_KECCAK) sh_keccak_final(&s->u.kec, out);
++    else sh_sha256_final(&s->u.sha, out);
++}
++/* HMAC block size */
++static inline size_t sh_hash_block(uint8_t alg) {
++    return alg == SH_ALG_KECCAK ? 136 : 64;
++}
+diff --git a/src/crypto/shrincs/sh_keccak.c b/src/crypto/shrincs/sh_keccak.c
+new file mode 100644
+index 0000000..055b35f
+--- /dev/null
++++ b/src/crypto/shrincs/sh_keccak.c
+@@ -0,0 +1,57 @@
++#include <string.h>
++#include "sh_keccak.h"
++
++static const uint64_t RC[24] = {
++    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
++    0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
++    0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
++    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
++    0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
++    0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL};
++static const uint8_t ROT[25] = {0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14};
++
++#define ROL(x, n) ((n) ? (((x) << (n)) | ((x) >> (64 - (n)))) : (x))
++
++static void keccak_f(uint64_t a[25]) {
++    uint64_t b[25], c[5], d;
++    for (int r = 0; r < 24; r++) {
++        for (int x = 0; x < 5; x++) c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
++        for (int x = 0; x < 5; x++) {
++            d = c[(x + 4) % 5] ^ ROL(c[(x + 1) % 5], 1);
++            for (int y = 0; y < 25; y += 5) a[y + x] ^= d;
++        }
++        /* rho and pi: B[y, 2x + 3y] = rot(A[x, y]) */
++        for (int x = 0; x < 5; x++)
++            for (int y = 0; y < 5; y++) b[y + 5 * ((2 * x + 3 * y) % 5)] = ROL(a[x + 5 * y], ROT[x + 5 * y]);
++        for (int y = 0; y < 25; y += 5)
++            for (int x = 0; x < 5; x++) a[y + x] = b[y + x] ^ (~b[y + (x + 1) % 5] & b[y + (x + 2) % 5]);
++        a[0] ^= RC[r];
++    }
++    memset(b, 0, sizeof(b));
++}
++
++static void xor_byte(sh_keccak_t *s, uint32_t i, uint8_t v) {
++    s->a[i >> 3] ^= (uint64_t) v << (8 * (i & 7));
++}
++
++void sh_keccak_init(sh_keccak_t *s) {
++    memset(s, 0, sizeof(*s));
++}
++
++void sh_keccak_update(sh_keccak_t *s, const uint8_t *d, size_t n) {
++    while (n--) {
++        xor_byte(s, s->pos++, *d++);
++        if (s->pos == SH_KECCAK_RATE) {
++            keccak_f(s->a);
++            s->pos = 0;
++        }
++    }
++}
++
++void sh_keccak_final(sh_keccak_t *s, uint8_t out[32]) {
++    xor_byte(s, s->pos, 0x01);
++    xor_byte(s, SH_KECCAK_RATE - 1, 0x80);
++    keccak_f(s->a);
++    for (int i = 0; i < 32; i++) out[i] = (uint8_t) (s->a[i >> 3] >> (8 * (i & 7)));
++    memset(s, 0, sizeof(*s));
++}
+diff --git a/src/crypto/shrincs/sh_keccak.h b/src/crypto/shrincs/sh_keccak.h
+new file mode 100644
+index 0000000..96b5488
+--- /dev/null
++++ b/src/crypto/shrincs/sh_keccak.h
+@@ -0,0 +1,16 @@
++/* Portable Keccak-256 (the Ethereum variant: pad 0x01) with a copyable state,
++ * for ETHSHRINCS. Same code on the host test harness and on the device. */
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++
++#define SH_KECCAK_RATE 136
++
++typedef struct {
++    uint64_t a[25];
++    uint32_t pos; /* bytes absorbed in the current block */
++} sh_keccak_t;
++
++void sh_keccak_init(sh_keccak_t *s);
++void sh_keccak_update(sh_keccak_t *s, const uint8_t *d, size_t n);
++void sh_keccak_final(sh_keccak_t *s, uint8_t out[32]);
+diff --git a/src/crypto/shrincs/shrincs.c b/src/crypto/shrincs/shrincs.c
+index a4ab4e5..508c309 100644
+--- a/src/crypto/shrincs/shrincs.c
++++ b/src/crypto/shrincs/shrincs.c
+@@ -56,13 +56,13 @@ static void tick(void) {
+     if ((++g_hash_count & 0x1FFF) == 0 && shrincs_progress_hook) shrincs_progress_hook();
+ }
+ 
+-/* SHA-256(pk_seed || 0^48 || a || m)[:16], from the cached first-block state. */
++/* SHA-256(pk_seed || 0^48 || a || m)[:16] or Keccak-256(pk_seed || a || m)[:16], from the cached state after the prefix. */
+ static void th(const shrincs_key_t *k, const uint8_t a[22], const uint8_t *m, size_t mlen, uint8_t out[16]) {
+-    sh_sha256_t s = k->mid;
++    sh_hash_t s = k->mid;
+     uint8_t d[32];
+-    sh_sha256_update(&s, a, 22);
+-    sh_sha256_update(&s, m, mlen);
+-    sh_sha256_final(&s, d);
++    sh_hash_update(&s, a, 22);
++    sh_hash_update(&s, m, mlen);
++    sh_hash_final(&s, d);
+     memcpy(out, d, 16);
+     // a PRF call leaves sk_seed in the block buffer and a chain start in d
+     wipe(&s, sizeof(s));
+@@ -89,7 +89,11 @@ static void base_2b(const uint8_t *x, size_t xlen, unsigned b, unsigned out_len,
+ 
+ /* ---- key ------------------------------------------------------------------------------------------ */
+ int shrincs_key_init(shrincs_key_t *k, const uint8_t seed[48], uint8_t shape, uint8_t depth) {
+-    if (depth == 0) return 0;
++    return shrincs_key_init_alg(k, seed, shape, depth, SH_ALG_SHA256);
++}
++
++int shrincs_key_init_alg(shrincs_key_t *k, const uint8_t seed[48], uint8_t shape, uint8_t depth, uint8_t alg) {
++    if (depth == 0 || (alg != SH_ALG_SHA256 && alg != SH_ALG_KECCAK)) return 0;
+     if (shape == SHRINCS_SHAPE_UNBALANCED) {
+         if (depth > SHRINCS_UXMSS_MAX_DEPTH) return 0;
+     } else if (shape == SHRINCS_SHAPE_BALANCED) {
+@@ -104,10 +108,12 @@ int shrincs_key_init(shrincs_key_t *k, const uint8_t seed[48], uint8_t shape, ui
+     memcpy(k->pk_seed, seed + 32, 16);
+     k->shape = shape;
+     k->depth = depth;
++    k->alg = alg;
+     memset(first, 0, 64);
+     memcpy(first, k->pk_seed, 16);
+-    sh_sha256_init(&k->mid);
+-    sh_sha256_update(&k->mid, first, 64);
++    sh_hash_init(&k->mid, alg);
++    /* SHA-256: pk_seed || 0^48 fills the first block; Keccak: pk_seed alone (no pad) */
++    sh_hash_update(&k->mid, first, alg == SH_ALG_KECCAK ? 16 : 64);
+     return 1;
+ }
+ 
+@@ -170,15 +176,15 @@ static void wc_chain(const shrincs_key_t *k, uint8_t height, uint64_t index, uin
+ 
+ static void wc_pk(const shrincs_key_t *k, uint8_t height, uint64_t index, uint8_t out[16]) {
+     uint8_t a[22], tip[16], d[32];
+-    sh_sha256_t s = k->mid;
++    sh_hash_t s = k->mid;
+     adrs(a, height, index, SF_WOTS_C_PK, 0, 0, 0);
+-    sh_sha256_update(&s, a, 22);
++    sh_hash_update(&s, a, 22);
+     for (uint32_t i = 0; i < WC_CHAINS; i++) {
+         wc_sk(k, height, index, i, tip);
+         wc_chain(k, height, index, i, 0, 15, tip);
+-        sh_sha256_update(&s, tip, 16);
++        sh_hash_update(&s, tip, 16);
+     }
+-    sh_sha256_final(&s, d);
++    sh_hash_final(&s, d);
+     memcpy(out, d, 16);
+     tick();
+ }
+@@ -274,15 +280,15 @@ static void wt_chain(const shrincs_key_t *k, uint8_t layer, uint64_t tree, uint3
+ static void xmss_leaf(const shrincs_key_t *k, const void *arg, uint32_t kp, uint8_t out[16]) {
+     const xmss_arg_t *x = (const xmss_arg_t *) arg;
+     uint8_t a[22], tip[16], d[32];
+-    sh_sha256_t s = k->mid;
++    sh_hash_t s = k->mid;
+     adrs(a, x->layer, x->tree, SL_WOTS_TW_PK, kp, 0, 0);
+-    sh_sha256_update(&s, a, 22);
++    sh_hash_update(&s, a, 22);
+     for (uint32_t i = 0; i < WT_CHAINS; i++) {
+         wt_sk(k, x->layer, x->tree, kp, i, tip);
+         wt_chain(k, x->layer, x->tree, kp, i, 0, 15, tip);
+-        sh_sha256_update(&s, tip, 16);
++        sh_hash_update(&s, tip, 16);
+     }
+-    sh_sha256_final(&s, d);
++    sh_hash_final(&s, d);
+     memcpy(out, d, 16);
+     tick();
+ }
+@@ -360,48 +366,49 @@ size_t shrincs_sign_sl(const shrincs_key_t *k, const uint8_t *msg, size_t mlen,
+     if (ctxlen > 255) return 0;
+     uint8_t pre[2] = {0, (uint8_t) ctxlen};
+     uint8_t R[16], inner[32], digest[32], zero4[4] = {0, 0, 0, 0};
+-    sh_sha256_t s;
++    sh_hash_t s;
+     /* contextualized message M' = 0 || len(ctx) || ctx || sf_root || msg */
+     /* R = HMAC(sk_prf, opt_rand || M')[:16] */
+     {
+-        uint8_t pad[64], ih[32];
+-        memset(pad, 0, 64);
++        const size_t B = sh_hash_block(k->alg);
++        uint8_t pad[136], ih[32];
++        memset(pad, 0, sizeof(pad));
+         memcpy(pad, k->sk_prf, 16);
+-        for (int i = 0; i < 64; i++) pad[i] ^= 0x36;
+-        sh_sha256_init(&s);
+-        sh_sha256_update(&s, pad, 64);
+-        sh_sha256_update(&s, opt_rand ? opt_rand : k->pk_seed, 16);
+-        sh_sha256_update(&s, pre, 2);
+-        sh_sha256_update(&s, ctx, ctxlen);
+-        sh_sha256_update(&s, k->sf_root, 16);
+-        sh_sha256_update(&s, msg, mlen);
+-        sh_sha256_final(&s, ih);
+-        for (int i = 0; i < 64; i++) pad[i] ^= 0x36 ^ 0x5C;
+-        sh_sha256_init(&s);
+-        sh_sha256_update(&s, pad, 64);
+-        sh_sha256_update(&s, ih, 32);
+-        sh_sha256_final(&s, ih);
++        for (size_t i = 0; i < B; i++) pad[i] ^= 0x36;
++        sh_hash_init(&s, k->alg);
++        sh_hash_update(&s, pad, B);
++        sh_hash_update(&s, opt_rand ? opt_rand : k->pk_seed, 16);
++        sh_hash_update(&s, pre, 2);
++        sh_hash_update(&s, ctx, ctxlen);
++        sh_hash_update(&s, k->sf_root, 16);
++        sh_hash_update(&s, msg, mlen);
++        sh_hash_final(&s, ih);
++        for (size_t i = 0; i < B; i++) pad[i] ^= 0x36 ^ 0x5C;
++        sh_hash_init(&s, k->alg);
++        sh_hash_update(&s, pad, B);
++        sh_hash_update(&s, ih, 32);
++        sh_hash_final(&s, ih);
+         memcpy(R, ih, 16);
+         wipe(pad, sizeof(pad));
+         wipe(ih, sizeof(ih));
+         wipe(&s, sizeof(s));
+     }
+-    /* H_msg_sl = SHA256(R || pk_seed || SHA256(R || pk_seed || sl_root || M') || 0^4) */
+-    sh_sha256_init(&s);
+-    sh_sha256_update(&s, R, 16);
+-    sh_sha256_update(&s, k->pk_seed, 16);
+-    sh_sha256_update(&s, k->sl_root, 16);
+-    sh_sha256_update(&s, pre, 2);
+-    sh_sha256_update(&s, ctx, ctxlen);
+-    sh_sha256_update(&s, k->sf_root, 16);
+-    sh_sha256_update(&s, msg, mlen);
+-    sh_sha256_final(&s, inner);
+-    sh_sha256_init(&s);
+-    sh_sha256_update(&s, R, 16);
+-    sh_sha256_update(&s, k->pk_seed, 16);
+-    sh_sha256_update(&s, inner, 32);
+-    sh_sha256_update(&s, zero4, 4);
+-    sh_sha256_final(&s, digest);
++    /* H_msg_sl = H(R || pk_seed || SHA256(R || pk_seed || sl_root || M') || 0^4) */
++    sh_hash_init(&s, k->alg);
++    sh_hash_update(&s, R, 16);
++    sh_hash_update(&s, k->pk_seed, 16);
++    sh_hash_update(&s, k->sl_root, 16);
++    sh_hash_update(&s, pre, 2);
++    sh_hash_update(&s, ctx, ctxlen);
++    sh_hash_update(&s, k->sf_root, 16);
++    sh_hash_update(&s, msg, mlen);
++    sh_hash_final(&s, inner);
++    sh_hash_init(&s, k->alg);
++    sh_hash_update(&s, R, 16);
++    sh_hash_update(&s, k->pk_seed, 16);
++    sh_hash_update(&s, inner, 32);
++    sh_hash_update(&s, zero4, 4);
++    sh_hash_final(&s, digest);
+ 
+     uint64_t tree = 0;
+     for (int i = 17; i < 22; i++) tree = (tree << 8) | digest[i];
+@@ -450,50 +457,52 @@ size_t shrincs_sign_sf(const shrincs_key_t *k, uint32_t ctr, const uint8_t *msg,
+     uint8_t pre[2] = {0, (uint8_t) ctxlen};
+     /* bound message B = 0 || len(ctx) || ctx || sl_root || msg */
+     uint8_t R[16], inner[32], digest[32];
+-    sh_sha256_t s;
++    sh_hash_t s;
+     {
+-        uint8_t key[64];
++        const size_t B = sh_hash_block(k->alg);
++        uint8_t key[136];
++        memset(key, 0, sizeof(key));
+         memcpy(key, k->sk_prf, 16);
+-        memset(key + 16, 0xFF, 48);
+-        uint8_t pad[64], ih[32];
+-        for (int i = 0; i < 64; i++) pad[i] = key[i] ^ 0x36;
+-        sh_sha256_init(&s);
+-        sh_sha256_update(&s, pad, 64);
+-        sh_sha256_update(&s, k->pk_seed, 16);
+-        sh_sha256_update(&s, leaf9, 9);
+-        sh_sha256_update(&s, pre, 2);
+-        sh_sha256_update(&s, ctx, ctxlen);
+-        sh_sha256_update(&s, k->sl_root, 16);
+-        sh_sha256_update(&s, msg, mlen);
+-        sh_sha256_final(&s, ih);
+-        for (int i = 0; i < 64; i++) pad[i] = key[i] ^ 0x5C;
+-        sh_sha256_init(&s);
+-        sh_sha256_update(&s, pad, 64);
+-        sh_sha256_update(&s, ih, 32);
+-        sh_sha256_final(&s, ih);
++        memset(key + 16, 0xFF, 48); /* 64-byte HMAC key sk_prf || 0xFF^48, zero-padded to the block */
++        uint8_t pad[136], ih[32];
++        for (size_t i = 0; i < B; i++) pad[i] = key[i] ^ 0x36;
++        sh_hash_init(&s, k->alg);
++        sh_hash_update(&s, pad, B);
++        sh_hash_update(&s, k->pk_seed, 16);
++        sh_hash_update(&s, leaf9, 9);
++        sh_hash_update(&s, pre, 2);
++        sh_hash_update(&s, ctx, ctxlen);
++        sh_hash_update(&s, k->sl_root, 16);
++        sh_hash_update(&s, msg, mlen);
++        sh_hash_final(&s, ih);
++        for (size_t i = 0; i < B; i++) pad[i] = key[i] ^ 0x5C;
++        sh_hash_init(&s, k->alg);
++        sh_hash_update(&s, pad, B);
++        sh_hash_update(&s, ih, 32);
++        sh_hash_final(&s, ih);
+         memcpy(R, ih, 16);
+         wipe(key, sizeof(key));
+         wipe(pad, sizeof(pad));
+         wipe(ih, sizeof(ih));
+         wipe(&s, sizeof(s));
+     }
+-    /* H_msg_sf = SHA256(R || pk_seed || SHA256(R || pk_seed || sf_root || leaf9 || B) || leaf9) */
+-    sh_sha256_init(&s);
+-    sh_sha256_update(&s, R, 16);
+-    sh_sha256_update(&s, k->pk_seed, 16);
+-    sh_sha256_update(&s, k->sf_root, 16);
+-    sh_sha256_update(&s, leaf9, 9);
+-    sh_sha256_update(&s, pre, 2);
+-    sh_sha256_update(&s, ctx, ctxlen);
+-    sh_sha256_update(&s, k->sl_root, 16);
+-    sh_sha256_update(&s, msg, mlen);
+-    sh_sha256_final(&s, inner);
+-    sh_sha256_init(&s);
+-    sh_sha256_update(&s, R, 16);
+-    sh_sha256_update(&s, k->pk_seed, 16);
+-    sh_sha256_update(&s, inner, 32);
+-    sh_sha256_update(&s, leaf9, 9);
+-    sh_sha256_final(&s, digest);
++    /* H_msg_sf = H(R || pk_seed || SHA256(R || pk_seed || sf_root || leaf9 || B) || leaf9) */
++    sh_hash_init(&s, k->alg);
++    sh_hash_update(&s, R, 16);
++    sh_hash_update(&s, k->pk_seed, 16);
++    sh_hash_update(&s, k->sf_root, 16);
++    sh_hash_update(&s, leaf9, 9);
++    sh_hash_update(&s, pre, 2);
++    sh_hash_update(&s, ctx, ctxlen);
++    sh_hash_update(&s, k->sl_root, 16);
++    sh_hash_update(&s, msg, mlen);
++    sh_hash_final(&s, inner);
++    sh_hash_init(&s, k->alg);
++    sh_hash_update(&s, R, 16);
++    sh_hash_update(&s, k->pk_seed, 16);
++    sh_hash_update(&s, inner, 32);
++    sh_hash_update(&s, leaf9, 9);
++    sh_hash_final(&s, digest);
+ 
+     /* WOTS+C grinding: smallest counter whose 32 nibbles sum to 240 */
+     uint16_t idx[WC_CHAINS];
+@@ -510,8 +519,8 @@ size_t shrincs_sign_sf(const shrincs_key_t *k, uint32_t ctr, const uint8_t *msg,
+             blk[50] = (uint8_t) (counter >> 8);
+             blk[51] = (uint8_t) counter;
+             s = k->mid;
+-            sh_sha256_update(&s, blk, 52);
+-            sh_sha256_final(&s, hsh);
++            sh_hash_update(&s, blk, 52);
++            sh_hash_final(&s, hsh);
+             tick();
+             base_2b(hsh, 16, 4, WC_CHAINS, idx);
+             unsigned sum = 0;
+diff --git a/src/crypto/shrincs/shrincs.h b/src/crypto/shrincs/shrincs.h
+index 3acae9c..f43ac4d 100644
+--- a/src/crypto/shrincs/shrincs.h
++++ b/src/crypto/shrincs/shrincs.h
+@@ -1,11 +1,11 @@
+-/* SHRINCS signer core (draft BIP-363 "SHRINCS", shrincs-bip v0.2.0 as verified
++/* SHRINCS / ETHSHRINCS signer core (draft BIP-363 "SHRINCS", shrincs-bip v0.2.0 as verified
+  * by ZKNoxHQ/ethshrincs): key generation, stateful (FXMSS / WOTS+C) and
+  * stateless (SLH-DSA n=16, k=10, a=13, d=5, h'=9, w=16) signing.
+  * Portable C99, no allocation, bounded stack (no recursion). */
+ #pragma once
+ #include <stddef.h>
+ #include <stdint.h>
+-#include "sh_sha256.h"
++#include "sh_hash.h"
+ 
+ #define SHRINCS_PK_SIZE 48
+ #define SHRINCS_SL_SIG_SIZE 5777
+@@ -29,11 +29,15 @@ typedef struct {
+     uint8_t sf_root[16];
+     uint8_t shape;
+     uint8_t depth;
+-    sh_sha256_t mid; /* SHA-256 state after pk_seed || 0^48 (first block of every tweaked hash) */
++    uint8_t alg;     /* SH_ALG_SHA256 (SHRINCS) or SH_ALG_KECCAK (ETHSHRINCS) */
++    sh_hash_t mid;   /* hash state after the tweaked-hash prefix: pk_seed || 0^48 (SHA-256), pk_seed (Keccak) */
+ } shrincs_key_t;
+ 
+ /* seed = sk_seed || sk_prf || pk_seed. Returns 0 on a structure the signer does not support. */
+ int shrincs_key_init(shrincs_key_t *k, const uint8_t seed[48], uint8_t shape, uint8_t depth);
++/* Same with the hash: SH_ALG_SHA256 (SHRINCS) or SH_ALG_KECCAK (ETHSHRINCS: every SHA-256 replaced by
++ * Keccak-256, no 48-byte pad in the tweaked hash, HMAC-Keccak-256 with its 136-byte block). */
++int shrincs_key_init_alg(shrincs_key_t *k, const uint8_t seed[48], uint8_t shape, uint8_t depth, uint8_t alg);
+ /* Expensive parts of key generation (sl_root: 512 WOTS-TW keys, ~287k hashes). */
+ void shrincs_compute_sl_root(shrincs_key_t *k);
+ void shrincs_compute_sf_root(shrincs_key_t *k);
+diff --git a/src/signers/pq_shrincs.c b/src/signers/pq_shrincs.c
+index 7b47e50..0227552 100644
+--- a/src/signers/pq_shrincs.c
++++ b/src/signers/pq_shrincs.c
+@@ -1,5 +1,11 @@
+ /* SHRINCS (draft BIP-363, shrincs-bip v0.2.0 as verified by ZKNoxHQ/ethshrincs),
+- * core of ledger-shrincs (src/crypto/shrincs).
++ * core of ledger-shrincs (src/crypto/shrincs), and ETHSHRINCS (id 0x31): the
++ * same scheme with Keccak-256 in place of SHA-256 (ZKNOX_ethshrincs.sol).
++ *
++ * ETHSHRINCS keys use the same paths, slots and rules; a slot records its hash
++ * (shrincs_slot_t.alg, 0 for every slot written before ETHSHRINCS) and is only
++ * found by its own scheme. Its seed uses the label "ZKNOX-ETHSHRINCS", so the
++ * two schemes never share a seed, even on the same path.
+  *
+  * Key: (k, c) = SLIP-0010 ed25519-mode node (private key, chain code) of the
+  * hardened path with the HMAC key "SHRINCS seed", then
+@@ -63,10 +69,10 @@ static bool slot_bound(const shrincs_slot_t *s, const hs_path_t *path) {
+     return true;
+ }
+ 
+-/* Index of the slot of path (copied to *s), or -1. */
+-static int find_slot(const hs_path_t *path, shrincs_slot_t *s) {
++/* Index of the slot of path for hash alg (copied to *s), or -1. */
++static int find_slot(uint8_t alg, const hs_path_t *path, shrincs_slot_t *s) {
+     for (size_t i = 0; i < HS_SHRINCS_SLOTS; i++) {
+-        if (slot_read(i, s) && slot_bound(s, path)) return (int) i;
++        if (slot_read(i, s) && s->alg == alg && slot_bound(s, path)) return (int) i;
+     }
+     memset(s, 0, sizeof(*s));
+     return -1;
+@@ -80,8 +86,11 @@ static int free_slot(void) {
+     return -1;
+ }
+ 
+-static bool derive_seed48(const hs_path_t *path, uint8_t seed48[48]) {
+-    static const uint8_t label[] = "ZKNOX-SHRINCS";
++static bool derive_seed48(uint8_t alg, const hs_path_t *path, uint8_t seed48[48]) {
++    static const uint8_t label_sha[] = "ZKNOX-SHRINCS";
++    static const uint8_t label_kec[] = "ZKNOX-ETHSHRINCS";
++    const uint8_t *label = alg == SH_ALG_KECCAK ? label_kec : label_sha;
++    size_t label_len = alg == SH_ALG_KECCAK ? sizeof(label_kec) - 1 : sizeof(label_sha) - 1;
+     uint8_t node[64]; /* k || c */
+     uint8_t h[32];
+     if (hs_slip10_node(path, "SHRINCS seed", node, node + 32) != 0) {
+@@ -91,7 +100,7 @@ static bool derive_seed48(const hs_path_t *path, uint8_t seed48[48]) {
+     for (uint8_t i = 0; i < 2; i++) {
+         sh_sha256_t s;
+         sh_sha256_init(&s);
+-        sh_sha256_update(&s, label, sizeof(label) - 1);
++        sh_sha256_update(&s, label, label_len);
+         sh_sha256_update(&s, &i, 1);
+         sh_sha256_update(&s, node, 64);
+         sh_sha256_final(&s, h);
+@@ -103,9 +112,9 @@ static bool derive_seed48(const hs_path_t *path, uint8_t seed48[48]) {
+     return true;
+ }
+ 
+-static bool load_key(const hs_path_t *path, uint8_t shape, uint8_t depth, shrincs_key_t *k) {
++static bool load_key(uint8_t alg, const hs_path_t *path, uint8_t shape, uint8_t depth, shrincs_key_t *k) {
+     uint8_t seed[48];
+-    bool ok = derive_seed48(path, seed) && shrincs_key_init(k, seed, shape, depth);
++    bool ok = derive_seed48(alg, path, seed) && shrincs_key_init_alg(k, seed, shape, depth, alg);
+     explicit_bzero(seed, sizeof(seed));
+     return ok;
+ }
+@@ -122,7 +131,8 @@ static uint32_t read_be32(const uint8_t *p) {
+ 
+ /* -------------------------------------------------------------- interface */
+ 
+-static hs_status_t sh_keygen_check(const hs_path_t *path,
++static hs_status_t sh_keygen_check(uint8_t alg,
++                                   const hs_path_t *path,
+                                    const uint8_t *params,
+                                    size_t params_len,
+                                    hs_keygen_req_t *req) {
+@@ -133,7 +143,7 @@ static hs_status_t sh_keygen_check(const hs_path_t *path,
+     if (!valid_structure(shape, depth)) return HS_ERR_PARAM;
+     uint32_t cap = shrincs_sf_capacity(shape, depth);
+     if (start != START_STATELESS && start > cap) return HS_ERR_PARAM;
+-    if (find_slot(path, &s) >= 0) {
++    if (find_slot(alg, path, &s) >= 0) {
+         // idempotent for the same tree; never re-created
+         return (s.shape == shape && s.depth == depth) ? HS_OK : HS_ERR_FULL;
+     }
+@@ -146,9 +156,9 @@ static hs_status_t sh_keygen_check(const hs_path_t *path,
+     return HS_ERR_CONFIRM;
+ }
+ 
+-static hs_status_t sh_keygen(const hs_path_t *path, const hs_keygen_req_t *req, uint8_t *pk) {
++static hs_status_t sh_keygen(uint8_t alg, const hs_path_t *path, const hs_keygen_req_t *req, uint8_t *pk) {
+     shrincs_slot_t cur;
+-    int i = find_slot(path, &cur);
++    int i = find_slot(alg, path, &cur);
+     if (i >= 0) {
+         memcpy(pk, cur.pk, SHRINCS_PK_SIZE);
+         return HS_OK;
+@@ -164,7 +174,7 @@ static hs_status_t sh_keygen(const hs_path_t *path, const hs_keygen_req_t *req,
+     if (i < 0) return HS_ERR_FULL;
+ 
+     shrincs_key_t k;
+-    if (!load_key(path, shape, depth, &k)) {
++    if (!load_key(alg, path, shape, depth, &k)) {
+         explicit_bzero(&k, sizeof(k));
+         return HS_ERR_CRYPTO;
+     }
+@@ -178,6 +188,7 @@ static hs_status_t sh_keygen(const hs_path_t *path, const hs_keygen_req_t *req,
+     slot.magic = SLOT_MAGIC;
+     slot.shape = shape;
+     slot.depth = depth;
++    slot.alg = alg;
+     if (start == START_STATELESS) {
+         slot.exhausted = 1;
+         slot.next_ctr = cap;
+@@ -197,10 +208,10 @@ static hs_status_t sh_keygen(const hs_path_t *path, const hs_keygen_req_t *req,
+     return HS_OK;
+ }
+ 
+-static hs_status_t sh_info(const hs_path_t *path, hs_key_info_t *info) {
++static hs_status_t sh_info(uint8_t alg, const hs_path_t *path, hs_key_info_t *info) {
+     shrincs_slot_t s;
+     memset(info, 0, sizeof(*info));
+-    if (find_slot(path, &s) < 0) {
++    if (find_slot(alg, path, &s) < 0) {
+         info->key_state = HS_KEY_NONE;
+         return HS_OK;
+     }
+@@ -211,10 +222,10 @@ static hs_status_t sh_info(const hs_path_t *path, hs_key_info_t *info) {
+     return HS_OK;
+ }
+ 
+-static hs_status_t sh_prepare(const hs_path_t *path, uint8_t opts, hs_ticket_t *t) {
++static hs_status_t sh_prepare(uint8_t alg, const hs_path_t *path, uint8_t opts, hs_ticket_t *t) {
+     shrincs_slot_t s;
+     if ((opts & ~HS_SIGN_OPT_STATELESS) != 0) return HS_ERR_PARAM;
+-    int i = find_slot(path, &s);
++    int i = find_slot(alg, path, &s);
+     if (i < 0) return HS_ERR_NO_KEY;
+     uint32_t cap = shrincs_sf_capacity(s.shape, s.depth);
+     if (!s.exhausted && !hs_mirror_ok(HS_MIRROR_SHRINCS(i), s.epoch, s.next_ctr)) {
+@@ -231,14 +242,15 @@ static hs_status_t sh_prepare(const hs_path_t *path, uint8_t opts, hs_ticket_t *
+     return HS_OK;
+ }
+ 
+-static hs_status_t sh_sign(const hs_path_t *path,
++static hs_status_t sh_sign(uint8_t alg,
++                           const hs_path_t *path,
+                            const hs_ticket_t *t,
+                            const uint8_t hash[32],
+                            uint8_t *sig,
+                            size_t *sig_len) {
+     shrincs_slot_t s;
+     *sig_len = 0;
+-    int i = find_slot(path, &s);
++    int i = find_slot(alg, path, &s);
+     if (i < 0) return HS_ERR_NO_KEY;
+     uint8_t shape = s.shape, depth = s.depth;
+     uint32_t cap = shrincs_sf_capacity(shape, depth);
+@@ -261,7 +273,7 @@ static hs_status_t sh_sign(const hs_path_t *path,
+         }
+     }
+     shrincs_key_t k;
+-    if (!load_key(path, shape, depth, &k)) {
++    if (!load_key(alg, path, shape, depth, &k)) {
+         explicit_bzero(&k, sizeof(k));
+         return HS_ERR_CRYPTO;
+     }
+@@ -283,11 +295,11 @@ static hs_status_t sh_sign(const hs_path_t *path,
+ 
+ /* After an update or restore next_ctr may be behind the leaves really spent:
+  * every slot becomes stateless-only (it keeps signing, with the SLH-DSA path). */
+-static bool sh_retire(bool all) {
++static bool sh_retire(uint8_t alg, bool all) {
+     bool ok = true;
+     for (size_t i = 0; i < HS_SHRINCS_SLOTS; i++) {
+         shrincs_slot_t s, back;
+-        if (!slot_read(i, &s) || s.exhausted) continue;
++        if (!slot_read(i, &s) || s.alg != alg || s.exhausted) continue;
+         if (!all && hs_mirror_ok(HS_MIRROR_SHRINCS(i), s.epoch, s.next_ctr)) continue;
+         s.exhausted = 1;
+         ok &= hs_storage_write(SLOT_OFF(i), &s, sizeof(s)) && slot_read(i, &back) && back.exhausted == 1;
+@@ -295,19 +307,59 @@ static bool sh_retire(bool all) {
+     return ok;
+ }
+ 
++/* One body for both schemes, the hash as first argument. */
++#define SH_WRAP(tag, alg)                                                                                         \
++    static hs_status_t tag##_keygen_check(const hs_path_t *p, const uint8_t *pr, size_t n, hs_keygen_req_t *r) { \
++        return sh_keygen_check(alg, p, pr, n, r);                                                                \
++    }                                                                                                            \
++    static hs_status_t tag##_keygen(const hs_path_t *p, const hs_keygen_req_t *r, uint8_t *pk) {                 \
++        return sh_keygen(alg, p, r, pk);                                                                         \
++    }                                                                                                            \
++    static hs_status_t tag##_info(const hs_path_t *p, hs_key_info_t *i) {                                        \
++        return sh_info(alg, p, i);                                                                               \
++    }                                                                                                            \
++    static hs_status_t tag##_prepare(const hs_path_t *p, uint8_t o, hs_ticket_t *t) {                            \
++        return sh_prepare(alg, p, o, t);                                                                         \
++    }                                                                                                            \
++    static hs_status_t tag##_sign(const hs_path_t *p, const hs_ticket_t *t, const uint8_t h[32], uint8_t *sig,   \
++                                  size_t *len) {                                                                 \
++        return sh_sign(alg, p, t, h, sig, len);                                                                  \
++    }                                                                                                            \
++    static bool tag##_retire(bool all) {                                                                         \
++        return sh_retire(alg, all);                                                                              \
++    }
++
++SH_WRAP(sha, SH_ALG_SHA256)
++SH_WRAP(kec, SH_ALG_KECCAK)
++
+ const hs_pq_signer_t HS_SIGNER_SHRINCS = {
+     .id = HS_PQ_SHRINCS,
+     .flags = HS_F_STATEFUL | HS_F_NVM_KEY | HS_F_STATELESS_MODE,
+     .name = "SHRINCS",
+     .pk_len = SHRINCS_PK_SIZE,
+     .sig_max_len = SHRINCS_SL_SIG_SIZE,
+-    .keygen_check = sh_keygen_check,
+-    .keygen = sh_keygen,
++    .keygen_check = sha_keygen_check,
++    .keygen = sha_keygen,
++    .step = NULL,
++    .info = sha_info,
++    .prepare = sha_prepare,
++    .sign = sha_sign,
++    .retire = sha_retire,
++};
++
++const hs_pq_signer_t HS_SIGNER_ETHSHRINCS = {
++    .id = HS_PQ_ETHSHRINCS,
++    .flags = HS_F_STATEFUL | HS_F_NVM_KEY | HS_F_STATELESS_MODE,
++    .name = "ETHSHRINCS",
++    .pk_len = SHRINCS_PK_SIZE,
++    .sig_max_len = SHRINCS_SL_SIG_SIZE,
++    .keygen_check = kec_keygen_check,
++    .keygen = kec_keygen,
+     .step = NULL,
+-    .info = sh_info,
+-    .prepare = sh_prepare,
+-    .sign = sh_sign,
+-    .retire = sh_retire,
++    .info = kec_info,
++    .prepare = kec_prepare,
++    .sign = kec_sign,
++    .retire = kec_retire,
+ };
+ 
+ #endif
+diff --git a/src/signers/pq_signers.h b/src/signers/pq_signers.h
+index 5fdbf77..d28cae9 100644
+--- a/src/signers/pq_signers.h
++++ b/src/signers/pq_signers.h
+@@ -31,3 +31,4 @@ extern const hs_pq_signer_t HS_SIGNER_FALCON512;
+ extern const hs_pq_signer_t HS_SIGNER_FALCON1024;
+ extern const hs_pq_signer_t HS_SIGNER_HSS;
+ extern const hs_pq_signer_t HS_SIGNER_SHRINCS;
++extern const hs_pq_signer_t HS_SIGNER_ETHSHRINCS; /* with HS_HAVE_SHRINCS */
+diff --git a/src/signers/registry.c b/src/signers/registry.c
+index aebe90b..f86e395 100644
+--- a/src/signers/registry.c
++++ b/src/signers/registry.c
+@@ -28,6 +28,7 @@ static const hs_pq_signer_t *const PQ_SIGNERS[] = {
+ #endif
+ #ifdef HS_HAVE_SHRINCS
+     &HS_SIGNER_SHRINCS,
++    &HS_SIGNER_ETHSHRINCS,
+ #endif
+ };
+ 
+diff --git a/src/signers/signer.h b/src/signers/signer.h
+index e2eca27..cee74ea 100644
+--- a/src/signers/signer.h
++++ b/src/signers/signer.h
+@@ -45,6 +45,7 @@
+ #define HS_PQ_FALCON1024 0x11
+ #define HS_PQ_HSS        0x20
+ #define HS_PQ_SHRINCS    0x30
++#define HS_PQ_ETHSHRINCS 0x31 /* SHRINCS with Keccak-256 */
+ 
+ /* Classical scheme ids (P1 of HYBRID_SIGN_HASH, P2 of GET_PUBLIC_KEY and
+  * ECDSA_SIGN_HASH). */
+diff --git a/src/storage/hs_storage.h b/src/storage/hs_storage.h
+index 64b56e8..e1df2a3 100644
+--- a/src/storage/hs_storage.h
++++ b/src/storage/hs_storage.h
+@@ -54,7 +54,8 @@ typedef struct {
+     uint32_t epoch;    /* random per slot, matched by the NVM mirror */
+     uint8_t pk[48];
+     uint8_t path_len;
+-    uint8_t pad[3];
++    uint8_t alg; /* 0 SHA-256 (SHRINCS), 1 Keccak-256 (ETHSHRINCS); was padding, so 0 in older slots */
++    uint8_t pad[2];
+     uint32_t path[MAX_BIP32_PATH];
+ } shrincs_slot_t;
+ #endif
+-- 
+2.43.0
+

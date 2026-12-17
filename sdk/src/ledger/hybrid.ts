@@ -24,7 +24,7 @@ import { falcon1024 } from "@noble/post-quantum/falcon.js";
 import { assertLen, concatBytes } from "../bytes.js";
 import { falconDecodeLedgerPk, falconEncodeNistPk, falconEncodeSig } from "../falcon1024.js";
 import { HSS, hssVerify } from "../hss.js";
-import { shrincsVerify } from "../shrincs.js";
+import { SHRINCS_KECCAK, shrincsVerify } from "../shrincs.js";
 import type { LedgerTransport, PQSigner, Scheme } from "../types.js";
 import { apdu, CHUNK } from "./apdu.js";
 import { packDerivationPath } from "./ecml.js";
@@ -44,9 +44,9 @@ export const HS_INS = {
 } as const;
 
 /** HybridSigner PQ ids of the pq-hegota schemes (mldsa65p = the ML-DSA-65 key, stored on chain). */
-/** Schemes HybridSigner can sign (ETHSHRINCS, SHRINCS with Keccak-256, has no device implementation yet). */
-export type HybridScheme = Exclude<Scheme, "ethshrincs">;
-export const HS_PQ_ID: Record<HybridScheme, number> = { mldsa65: 0x01, mldsa65p: 0x01, falcon1024: 0x11, hss: 0x20, shrincs: 0x30 };
+/** Schemes HybridSigner can sign (ETHSHRINCS = SHRINCS with Keccak-256, PQ id 0x31, since the ETHSHRINCS patch). */
+export type HybridScheme = Scheme;
+export const HS_PQ_ID: Record<HybridScheme, number> = { mldsa65: 0x01, mldsa65p: 0x01, falcon1024: 0x11, hss: 0x20, shrincs: 0x30, ethshrincs: 0x31 };
 
 /**
  * Default paths: the ones of the old apps, so that the keys do not change.
@@ -58,6 +58,8 @@ export const HS_DEFAULT_PATH: Record<HybridScheme, string> = {
   mldsa65p: "m/44'/60'/0'/0/0",
   falcon1024: "m/44'/9004'/0'/0/0",
   shrincs: "m/44'/9005'/0'/0'/0'",
+  // same paths and slots as SHRINCS; the seed label differs ("ZKNOX-ETHSHRINCS"), so the keys never coincide
+  ethshrincs: "m/44'/9005'/0'/0'/0'",
   hss: "m/44'/60'/0'/0/0",
 };
 
@@ -153,7 +155,6 @@ export async function hybridListSigners(t: LedgerTransport): Promise<{ id: numbe
  * (HSS / SHRINCS: on-device approval, then RUN and PQ_STEP); signHash runs the review, RUN and the chunk reads.
  */
 export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme, opts: HybridSignerOptions = {}): HybridDeviceSigner {
-  if (anyScheme === "ethshrincs") throw new Error("ETHSHRINCS (Keccak) has no HybridSigner implementation yet: use ethshrincsSigner (software)");
   const scheme: HybridScheme = anyScheme;
   const id = HS_PQ_ID[scheme];
   const path = packDerivationPath(opts.path ?? HS_DEFAULT_PATH[scheme]);
@@ -194,7 +195,7 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
   }
 
   function keygenParams(): Uint8Array {
-    if (scheme === "shrincs") {
+    if (scheme === "shrincs" || scheme === "ethshrincs") {
       const p = new Uint8Array(6);
       p[0] = opts.shape ?? 0;
       p[1] = opts.depth ?? 32;
@@ -210,14 +211,14 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
 
   async function loadPk(): Promise<Uint8Array> {
     if (pk) return pk;
-    const stateful = scheme === "hss" || scheme === "shrincs";
+    const stateful = scheme === "hss" || scheme === "shrincs" || scheme === "ethshrincs";
     if (stateful) opts.onConfirmationRequest?.("keygen"); // a review opens only when the key must be created
     let k = await send(HS_INS.PQ_KEYGEN, 0, id, concatBytes(path, keygenParams()), "PQ_KEYGEN");
     if (k.length === 0) k = await send(HS_INS.RUN, 0, 0, undefined, "RUN (keygen)"); // approved on the device
     if (k.length !== 3) throw new Error(`${what} PQ_KEYGEN: ${k.length} bytes`);
     const pkLen = k[0] === 0 ? be16(k, 1) : await build("keygen");
     const key = await chunks(HS_INS.GET_PK_CHUNK, pkLen, "GET_PK_CHUNK");
-    const want = { mldsa65: 1952, mldsa65p: 1952, falcon1024: 2048, hss: HSS.PK_BYTES, shrincs: 48 }[scheme];
+    const want = { mldsa65: 1952, mldsa65p: 1952, falcon1024: 2048, hss: HSS.PK_BYTES, shrincs: 48, ethshrincs: 48 }[scheme];
     assertLen(key, want, `${what} public key`);
     if (scheme === "falcon1024") falconDecodeLedgerPk(key); // range check
     pk = key;
@@ -235,6 +236,8 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
         return hssVerify(key, hash, sig);
       case "shrincs":
         return shrincsVerify(key, hash, sig);
+      case "ethshrincs":
+        return shrincsVerify(key, hash, sig, undefined, SHRINCS_KECCAK);
     }
   }
 
@@ -243,7 +246,7 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
       const i = await info();
       if (i.keyState === HS_KEY_STATE.BUILDING) await build("renew"); // next bottom tree, every 32 signatures
     }
-    const flags = scheme === "shrincs" && opts.stateless ? Uint8Array.of(0x01) : new Uint8Array(0);
+    const flags = (scheme === "shrincs" || scheme === "ethshrincs") && opts.stateless ? Uint8Array.of(0x01) : new Uint8Array(0);
     opts.onConfirmationRequest?.("sign", Uint8Array.from(hash));
     await send(HS_INS.PQ_SIGN_HASH, 0, id, concatBytes(path, hash, flags), "PQ_SIGN_HASH"); // pending during the review
     const r = await send(HS_INS.RUN, 0, 0, undefined, "RUN");

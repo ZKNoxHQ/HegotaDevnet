@@ -106,15 +106,16 @@ export const mockSdk: SdkApi = {
     };
   },
   ledgerHybridSigner(_t, scheme, opts = {}): HybridDeviceSigner {
-    const stateful = scheme === "shrincs" || scheme === "hss";
+    const sh = scheme === "shrincs" || scheme === "ethshrincs";
+    const stateful = sh || scheme === "hss";
     const base: PQSigner =
-      scheme === "shrincs"
-        ? mockShrincs(new TextEncoder().encode(`mock-hybrid-shrincs-${opts.path ?? ""}`), "ledger", { load: () => ledgerShrincsCtr, save: (n) => void (ledgerShrincsCtr = n) }, opts.stateless)
+      sh
+        ? mockShrincs(new TextEncoder().encode(`mock-hybrid-${scheme}-${opts.path ?? ""}`), "ledger", { load: () => ledgerShrincsCtr, save: (n) => void (ledgerShrincsCtr = n) }, opts.stateless, scheme)
         : scheme === "hss"
           ? mockHss(new TextEncoder().encode("mock-hybrid-hss"), "ledger", { read: async () => ledgerHssQ, write: async (n) => void (ledgerHssQ = n) })
           : fakeSigner(scheme, "ledger", new TextEncoder().encode(`mock-hybrid-${scheme === "mldsa65p" ? "mldsa65" : scheme}`));
-    const capacity = scheme === "hss" ? 1024 : scheme === "shrincs" ? 33 : 0;
-    const next = () => (scheme === "hss" ? ledgerHssQ : scheme === "shrincs" ? ledgerShrincsCtr : 0);
+    const capacity = scheme === "hss" ? 1024 : sh ? 33 : 0;
+    const next = () => (scheme === "hss" ? ledgerHssQ : sh ? ledgerShrincsCtr : 0);
     return {
       ...base,
       scheme,

@@ -22,6 +22,7 @@ import {
   shrincsKeygen,
   shrincsSignStateful,
   shrincsVerify,
+  SHRINCS_KECCAK,
   hssVerify,
   hssSignatureIndex,
   toVerifierPk,
@@ -78,7 +79,7 @@ describe.skipIf(!port)("HybridSigner under Speculos (live)", () => {
     try {
       expect(await hybridAppName(t as any)).toBe("HybridSigner");
       const ids = (await hybridListSigners(t as any)).map((s) => s.id);
-      expect(ids).toEqual(expect.arrayContaining([0x01, 0x11, 0x20, 0x30]));
+      expect(ids).toEqual(expect.arrayContaining([0x01, 0x11, 0x20, 0x30, 0x31]));
       await t.send(0xe0, 0x0d, 0x00, 0x01, Buffer.alloc(0), [0x9000]); // Blind signing ON (TEST_INS)
 
       // ML-DSA-65: same key as ecml-signer (SLIP-10 "ML-DSA-65 seed", m/44'/60'/0'/0/0 hardened)
@@ -120,6 +121,27 @@ describe.skipIf(!port)("HybridSigner under Speculos (live)", () => {
       const sl = await reviewed(() => st.signHash(h3));
       expect(sl.length).toBe(5777);
       expect(shrincsVerify(shPk, h3, sl)).toBe(true);
+
+      // ETHSHRINCS (Keccak-256, PQ id 0x31) on the SAME path: its own slot and seed label, another key
+      const ek = ledgerHybridSigner(t as any, "ethshrincs", { path: "m/44'/9005'/0'/0'/1'", depth: 3 });
+      const ekPk = await reviewed(() => ek.getPublicKey(), true, 1500);
+      const kk = shrincsKeygen(shrincsLedgerSeed(bip39, 1, "ethshrincs"), { shape: 0, depth: 3 }, SHRINCS_KECCAK);
+      expect(ekPk).toEqual(kk.publicKey);
+      expect(ekPk).not.toEqual(shPk);
+      for (let ctr = 0; ctr < 3; ctr++) {
+        const h = new Uint8Array(32).fill(0x50 + ctr);
+        const sig = await reviewed(() => ek.signHash(h));
+        expect(sig).toEqual(shrincsSignStateful(kk.secretKey, ctr, h, undefined, SHRINCS_KECCAK));
+        expect(shrincsVerify(ekPk, h, sig, undefined, SHRINCS_KECCAK)).toBe(true);
+        expect(shrincsVerify(ekPk, h, sig)).toBe(false); // not a SHRINCS (SHA-256) signature
+      }
+      expect(await ek.remaining()).toBe(4 - 3);
+      expect(await sh.remaining()).toBe(4 - 2); // the SHRINCS slot of the same path is untouched
+      const est = ledgerHybridSigner(t as any, "ethshrincs", { path: "m/44'/9005'/0'/0'/1'", depth: 3, stateless: true });
+      const h5 = new Uint8Array(32).fill(0x55);
+      const esl = await reviewed(() => est.signHash(h5));
+      expect(esl.length).toBe(5777);
+      expect(shrincsVerify(ekPk, h5, esl, undefined, SHRINCS_KECCAK)).toBe(true);
 
       // HSS: deterministic test key (TEST_INS), signatures verify and follow the device counter
       const hs = ledgerHybridSigner(t as any, "hss", { hssTestSeed: new Uint8Array(32).fill(7) });

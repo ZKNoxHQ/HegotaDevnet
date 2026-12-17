@@ -162,6 +162,7 @@ ETHSHRINCS (scheme 6) : le même code paramétré par le hash (`ShrincsHash` : `
 `src/ethshrincs.ts` : `ethshrincsSigner(seed48, { store, depth, structure })` (même logique de compteur que
 `shrincsSigner`), `ethshrincsVerify`, `ethshrincsKeygen`. `src/vendor/noble-ethshrincs/` : fork de noble-post-quantum
 (branche `1208-shrincs` @666468b, export `ethshrincs`, patch dans `patches/`), exposé comme `nobleEthshrincs`.
-Pas de signer Ledger (`ledgerHybridSigner` refuse `ethshrincs`).
+Ledger : `ledgerHybridSigner(transport, "ethshrincs", { path, depth })` (HybridSigner 0.2.0, PQ id 0x31, mêmes slots que
+SHRINCS, label de graine `ZKNOX-ETHSHRINCS` : `shrincsLedgerSeed(bip39, slot, "ethshrincs")`).
 Tests : `test/ethshrincs.test.ts` (fork noble = `SHRINCS_KECCAK` octet pour octet, différent de SHRINCS, vecteurs du
 contrat, tailles des signatures).
