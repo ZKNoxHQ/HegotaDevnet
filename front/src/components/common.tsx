@@ -229,11 +229,27 @@ export function EcdsaPicker(props: {
  * Session Ethereum wallet that pays gas (funder of new accounts, 8141 sponsor, relayer): an injected EIP-1193 wallet,
  * a generated test wallet (mnemonic remembered in localStorage) or a key typed by hand (memory only). See Wallet.tsx.
  */
-export const PayerContext = createContext<{ payer: EvmSigner | null; setPayer: (s: EvmSigner | null) => void }>({
+export const PayerContext = createContext<{
+  payer: EvmSigner | null;
+  setPayer: (s: EvmSigner | null) => void;
+  /** Advanced, hidden by default: a sponsor EOA distinct from the session wallet (memory only). null = same EOA. */
+  sponsorOverride?: EvmSigner | null;
+  setSponsorOverride?: (s: EvmSigner | null) => void;
+}>({
   payer: null,
   setPayer: () => {},
 });
 export const usePayer = () => useContext(PayerContext);
+
+/**
+ * The 8141 sponsor: by default the same EOA as the one that funds / deploys the account (the session wallet), unless a
+ * distinct sponsor was set under Advanced. It signs a raw hash, so it must be a local key (null otherwise).
+ */
+export function useSponsor(): { sponsor: EvmSigner | null; distinct: boolean } {
+  const { payer, sponsorOverride } = usePayer();
+  if (sponsorOverride) return { sponsor: sponsorOverride, distinct: true };
+  return { sponsor: payer?.kind === "local" ? payer : null, distinct: false };
+}
 
 export function payerAddress(s: EvmSigner): Address {
   return s.kind === "local" ? privateKeyToAccount(s.privateKey).address : s.address;

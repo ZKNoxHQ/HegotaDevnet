@@ -20,7 +20,7 @@ import {
   watchWallets,
   type DetectedWallet,
 } from "../lib/wallet";
-import { addressOfKey, isPrivateKey, More, SecretPhrase, usePayer, Warn } from "./common";
+import { addressOfKey, EcdsaPicker, isPrivateKey, More, SecretPhrase, usePayer, Warn } from "./common";
 
 export const WALLET_CARD_ID = "wallet-card";
 
@@ -404,5 +404,51 @@ export function PayerPicker(props: { role: string; localOnly?: boolean }) {
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * 8141 sponsor. Default: the same EOA as the one that funds / deploys the account (the session wallet), nothing to set.
+ * Folded under "Advanced": a distinct sponsor EOA (local key, memory only) that leaves the session wallet unchanged.
+ */
+export function SponsorPicker() {
+  const { payer, sponsorOverride, setSponsorOverride } = usePayer();
+  const [draft, setDraft] = useState<EvmSigner | null>(null);
+  const advanced = setSponsorOverride && (
+    <More summary="Advanced: distinct sponsor EOA">
+      <p className="hint">
+        By default the sponsor is the session wallet, the same EOA that funds and deploys the account. Enter another ECDSA key here
+        to sponsor with a distinct EOA (memory only, the session wallet stays the funder and relayer).
+      </p>
+      <EcdsaPicker id="sponsor-override" value={draft} onChange={setDraft} />
+      <button type="button" className="secondary small" disabled={!draft} onClick={() => setSponsorOverride(draft)}>
+        Use as sponsor
+      </button>
+    </More>
+  );
+  if (sponsorOverride)
+    return (
+      <p className="payer">
+        Sponsor: <span className="mono">{evmAddressSync(sponsorOverride)}</span> <span className="muted">(distinct sponsor EOA, advanced)</span>{" "}
+        <button type="button" className="link" onClick={() => setSponsorOverride?.(null)}>
+          use the session wallet again
+        </button>
+      </p>
+    );
+  if (payer?.kind === "local")
+    return (
+      <>
+        <p className="payer">
+          Sponsor: <span className="mono">{evmAddressSync(payer)}</span>{" "}
+          <span className="muted">(same EOA as the funder / deployer: {walletLabel(payer)}, session wallet)</span>
+        </p>
+        {advanced}
+      </>
+    );
+  return (
+    <>
+      <PayerPicker role="Sponsor" localOnly />
+      {advanced}
+    </>
   );
 }

@@ -27,7 +27,9 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
   const mockChain = useMemo(() => createMockChain(), []);
   // the generated test wallet (mnemonic in localStorage) comes back after a reload; injected wallets reconnect by hand
   const [payer, setPayer] = useState<EvmSigner | null>(() => restoreTestWallet());
-  const payerCtx = useMemo(() => ({ payer, setPayer }), [payer]);
+  // advanced: sponsor EOA distinct from the session wallet (memory only); by default the sponsor is the session wallet
+  const [sponsorOverride, setSponsorOverride] = useState<EvmSigner | null>(null);
+  const payerCtx = useMemo(() => ({ payer, setPayer, sponsorOverride, setSponsorOverride }), [payer, sponsorOverride]);
   const [tab, setTabState] = useState<Tab>(() => tabOfHash(globalThis.location?.hash ?? ""));
   const setTab = useCallback((t: Tab) => {
     setTabState(t);

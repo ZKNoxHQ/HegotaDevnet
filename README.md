@@ -23,6 +23,16 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v27 : sponsor = EOA de déploiement par défaut
+
+Front : le sponsor de la route 8141 sponsorisée est par défaut le wallet de session, la même EOA qui finance et
+déploie le compte (comme les e2e, où `PRIVATE_KEY` sert aux deux). Rien à saisir quand ce wallet est une clé locale
+(wallet de test ou clé importée). Une EOA sponsor distincte se règle dans « Advanced: distinct sponsor EOA », replié
+sous la route (mémoire seulement, le wallet de session reste financeur et relayer). Un wallet injecté (Rabby,
+MetaMask) ne peut toujours pas sponsoriser, car il ne signe pas un hash brut. Fichiers : `front/src/components/Wallet.tsx`
+(`SponsorPicker`), `common.tsx` (`useSponsor`), `SendPanel.tsx`, `App.tsx`. Mise à jour : copier `front/src` (aucun
+fichier supprimé).
+
 ## v26 : Quick start retiré du front
 
 Le bloc « Quick start » (clé + compte 8141 en un clic) est retiré (demande de Renaud) : le parcours est l'étape par

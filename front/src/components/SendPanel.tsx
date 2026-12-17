@@ -5,8 +5,8 @@ import type { Chain } from "../lib/chain";
 import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
 import { DIRECT_8141, MAX_VERIFY_GAS, SIZES } from "../lib/sizes";
 import type { Backend } from "../lib/types";
-import { Field, More, Section, StepsView, usePayer, useRunner, Warn } from "./common";
-import { PayerPicker } from "./Wallet";
+import { Field, More, Section, StepsView, usePayer, useRunner, useSponsor, Warn } from "./common";
+import { PayerPicker, SponsorPicker } from "./Wallet";
 
 interface Props {
   backend: Backend;
@@ -26,7 +26,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
   const [data, setData] = useState("");
   const { payer } = usePayer();
   const relayer = payer;
-  const sponsor = payer?.kind === "local" ? payer : null;
+  const { sponsor } = useSponsor();
   const [nonce, setNonce] = useState("");
   const r = useRunner();
   const direct = info ? DIRECT_8141[info.scheme] : "over-cap";
@@ -118,9 +118,10 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
             itself) · VERIFY pay by the sponsor · SENDER <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code>. The PQ
             signature is checked in the SENDER frame, outside the validation prefix (50,000 gas declared, under the{" "}
             {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool). The sponsor signs a raw hash, so it must
-            be a private key (not an injected wallet); its balance must cover <code>max_fee</code>.
+            be a private key (not an injected wallet); its balance must cover <code>max_fee</code>. By default it is the same EOA
+            as the one that funds and deploys the account (the session wallet); a distinct sponsor can be set under Advanced.
           </More>
-          <PayerPicker role="Sponsor" localOnly />
+          <SponsorPicker />
         </>
       ) : route === "8141" && direct === "ok" ? (
         <More summary="How the direct route works">
