@@ -1,6 +1,6 @@
 /**
  * Software signer of a stateful key kept in the browser keystore (SHRINCS, ETHSHRINCS, HSS): the PQ signer and the
- * helpers that read its counter. Shared by the signer step and Quick start.
+ * helpers that read its counter. Used by the signer step.
  */
 import { hexToBytes } from "viem";
 import { hssStore, shrincsStore, type KeyBackend, type StoredKey } from "./keystore";

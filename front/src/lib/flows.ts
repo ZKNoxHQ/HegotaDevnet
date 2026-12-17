@@ -124,25 +124,69 @@ export function initParams(cfg: AppConfig, info: SignerInfo) {
   };
 }
 
+/**
+ * Tolerant hex / number -> bigint for receipts: clients differ (hegota devnet, 2026-12-17: frame `gasUsed` is an
+ * array [execution, state], e.g. ["0xfa0","0x0"]). Arrays and {execution, state} objects are summed.
+ */
+export function big(x: unknown): bigint | undefined {
+  if (x === undefined || x === null || x === "") return undefined;
+  if (typeof x === "bigint") return x;
+  if (typeof x === "number") return BigInt(Math.trunc(x));
+  if (typeof x === "boolean") return x ? 1n : 0n;
+  if (typeof x === "string") {
+    try {
+      return BigInt(x);
+    } catch {
+      return undefined;
+    }
+  }
+  if (Array.isArray(x)) return x.reduce<bigint>((a, v) => a + (big(v) ?? 0n), 0n);
+  if (typeof x === "object") {
+    const o = x as Record<string, unknown>;
+    if ("execution" in o || "state" in o) return (big(o.execution) ?? 0n) + (big(o.state) ?? 0n);
+  }
+  return undefined;
+}
+
+/** execution / state split of a frame's gas, whatever the layout. */
+function frameGasParts(f: Record<string, unknown>): { total?: bigint; execution?: bigint; state?: bigint } {
+  const g = f.gasUsed;
+  const arr = Array.isArray(g) ? g : undefined;
+  const obj = g && typeof g === "object" && !arr ? (g as Record<string, unknown>) : undefined;
+  return {
+    total: big(g),
+    execution: big(f.executionGasUsed) ?? big(arr?.[0]) ?? big(obj?.execution),
+    state: big(f.stateGasUsed) ?? big(arr?.[1]) ?? big(obj?.state),
+  };
+}
+
+const fmtGas = (x: bigint) => x.toLocaleString("en-US");
+
 function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn, names = ["PROOF", "VERIFY", "SENDER"]) {
-  const ok = r.status === undefined ? undefined : BigInt(r.status) === 1n;
+  const top = big(r.status);
+  const frames = (r.frameReceipts ?? []) as unknown as Record<string, unknown>[];
+  // 0x06 tx: the top-level status is unreliable on the devnet (0x0 with every frame ok): the frames decide
+  const ok = frames.length ? frames.every((f) => big(f.status) === 1n) : top === undefined ? undefined : top === 1n;
+  const blockNo = big(r.blockNumber);
   onStep({
     label: "Receipt",
-    value: `block ${r.blockNumber ? BigInt(r.blockNumber) : "?"}${ok === undefined ? "" : ok ? ", success" : ", FAILED"}`,
+    value: `block ${blockNo ?? "?"}${ok === undefined ? "" : ok ? ", success" : ", FAILED"}`,
     kind: ok === false ? "error" : "ok",
   });
-  if (r.gasUsed) {
-    const price = r.effectiveGasPrice ? ` at ${formatGwei(BigInt(r.effectiveGasPrice))} gwei` : "";
-    onStep({ label: "Gas used", value: `${BigInt(r.gasUsed).toLocaleString("en-US")}${price}`, kind: "info" });
+  const used = big(r.gasUsed);
+  if (used !== undefined) {
+    const price = big(r.effectiveGasPrice);
+    onStep({ label: "Gas used", value: `${fmtGas(used)}${price !== undefined ? ` at ${formatGwei(price)} gwei` : ""}`, kind: "info" });
   }
   if (r.payer) onStep({ label: "Payer", value: r.payer, kind: "info" });
-  r.frameReceipts?.forEach((f, i) => {
-    const st = BigInt(f.status);
-    const status = st === 1n ? "success" : st === 2n ? "skipped (atomic batch)" : "failed";
+  frames.forEach((f, i) => {
+    const st = big(f.status);
+    const status = st === 1n ? "success" : st === 2n ? "skipped (atomic batch)" : st === undefined ? "?" : "failed";
+    const g = frameGasParts(f);
     const gas = [
-      f.gasUsed && `total ${BigInt(f.gasUsed).toLocaleString("en-US")}`,
-      f.executionGasUsed && `execution ${BigInt(f.executionGasUsed).toLocaleString("en-US")}`,
-      f.stateGasUsed && `state ${BigInt(f.stateGasUsed).toLocaleString("en-US")}`,
+      g.total !== undefined && `total ${fmtGas(g.total)}`,
+      g.execution !== undefined && `execution ${fmtGas(g.execution)}`,
+      g.state !== undefined && `state ${fmtGas(g.state)}`,
     ].filter(Boolean).join(", ");
     onStep({ label: `Frame ${i} (${names[i] ?? "?"})`, value: `${status} ; gas ${gas || "?"}`, kind: st === 1n ? "ok" : "error" });
   });
@@ -156,7 +200,7 @@ async function sendAndWait(chain: Chain, cfg: AppConfig, signer: EvmSigner, req:
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
   const r = await chain.waitForReceipt(hash);
   receiptSteps(cfg, r, onStep);
-  if (r.status !== undefined && BigInt(r.status) !== 1n) throw new Error(`transaction ${hash} revert`);
+  if (r.status !== undefined && big(r.status) !== 1n) throw new Error(`transaction ${hash} revert`);
   return r;
 }
 
@@ -324,11 +368,36 @@ export function parseCall(to: string, value: bigint, data: string): Call {
   return { to, value, data: d };
 }
 
+/**
+ * Before any PQ send: the account must be initialized for THIS signer (same scheme id and pkHash), else the
+ * verifier rejects the signature on chain after fees are spent. Unreadable state (RPC): let the send go on.
+ */
+export async function checkAccountSigner(chain: Chain, cfg: AppConfig, account: AccountInfo, info: SignerInfo, onStep: StepFn): Promise<void> {
+  let st: Awaited<ReturnType<Chain["readAccountState"]>>;
+  try {
+    st = await chain.readAccountState(account.address);
+  } catch {
+    return;
+  }
+  const want = cfg.schemeIds[info.scheme];
+  const label = SIZES[info.scheme].label;
+  if (st.pkHash && st.pkHash.toLowerCase() !== info.pkHash.toLowerCase()) {
+    const other = (Object.keys(cfg.schemeIds) as Scheme[]).find((k) => cfg.schemeIds[k] === st.scheme);
+    throw new Error(
+      `this account belongs to another key (${other ? SIZES[other].label : `scheme ${st.scheme}`}, pkHash ${short(st.pkHash, 10)}) ` +
+        `while the signer of step 1 is ${label} (pkHash ${short(info.pkHash, 10)}): pick the matching signer in step 1, or create an account for this signer in step 2. Nothing sent.`,
+    );
+  }
+  if (st.scheme !== null && st.scheme !== want) throw new Error(`account scheme ${st.scheme} but the signer is ${label} (scheme ${want}). Nothing sent.`);
+  if (st.pkHash) onStep({ label: "Account key", value: `${label}, pkHash matches the signer`, kind: "ok" });
+}
+
 /** Route frame tx 8141 : PROOF + VERIFY + SENDER, signée PQ, envoyée par eth_sendRawTransaction. */
 export async function sendFrameTx(p: {
   backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; account: AccountInfo; calls: Call[]; onStep: StepFn;
 }) {
   const { backend, chain, info, onStep } = p;
+  await checkAccountSigner(p.chain, p.cfg, p.account, p.info, p.onStep);
   if (DIRECT_8141[info.scheme] === "none") throw new Error(`${SIZES[info.scheme].label} has no 8141 PROOF verifier: use the sponsored 8141 route or the relayer`);
   const proofVerifier = needAddress(p.cfg.verifiers[info.scheme].proofVerifier, `${SIZES[info.scheme].label} PROOF verifier address`);
   const [nonce, fees] = await Promise.all([chain.getNonce(p.account.address), chain.getFees()]);
@@ -401,6 +470,7 @@ export async function sendSponsoredFrameTx(p: {
   sponsor: EvmSigner; deadlineSec?: number; onStep: StepFn;
 }) {
   const { backend, chain, info, onStep } = p;
+  await checkAccountSigner(p.chain, p.cfg, p.account, p.info, p.onStep);
   const build = backend.frametx.buildSponsoredPqFrameTx;
   const signSponsor = backend.frametx.signSponsoredFrameTx;
   if (!build || !signSponsor) throw new Error("this @pqh/frametx build has no sponsored route (buildSponsoredPqFrameTx)");
@@ -464,9 +534,8 @@ export async function sendSponsoredFrameTx(p: {
     const isSponsor = r.payer.toLowerCase() === sponsorAddr.toLowerCase();
     onStep({ label: "Payer check", value: isSponsor ? `the sponsor paid (${sponsorAddr})` : `payer ${r.payer} is not the sponsor`, kind: isSponsor ? "ok" : "warn" });
   }
-  if (r.gasUsed && r.effectiveGasPrice) {
-    onStep({ label: "Fee paid by the sponsor", value: `${formatEther(BigInt(r.gasUsed) * BigInt(r.effectiveGasPrice))} ETH`, kind: "info" });
-  }
+  const fee = (big(r.gasUsed) ?? 0n) * (big(r.effectiveGasPrice) ?? 0n);
+  if (fee > 0n) onStep({ label: "Fee paid by the sponsor", value: `${formatEther(fee)} ETH`, kind: "info" });
   return r;
 }
 
@@ -476,6 +545,7 @@ export async function sendRelayed(p: {
   relayer: EvmSigner; nonce?: bigint; deadlineSec?: number; onStep: StepFn;
 }) {
   const { chain, onStep } = p;
+  await checkAccountSigner(p.chain, p.cfg, p.account, p.info, p.onStep);
   let nonce = p.nonce;
   if (nonce === undefined) {
     const read = await chain.readRelayNonce(p.account.address);

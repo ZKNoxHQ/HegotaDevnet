@@ -78,7 +78,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
     if (!phrase && walletPhrase) setPhrase(walletPhrase);
   }, [walletPhrase]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => setFresh(!!phraseNorm && phraseNorm === generated), [phraseNorm, generated]);
-  // signer chosen elsewhere (Quick start): show it here
+  // signer set from outside (parent state): show it here
   useEffect(() => {
     if (!info) return;
     setScheme(info.scheme);

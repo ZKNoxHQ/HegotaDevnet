@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {Script, console} from "forge-std/Script.sol";
+import {Tagged} from "./Tagged.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 import {ZKNOX_hss_7913} from "../src/hss/ZKNOX_hss_7913.sol";
@@ -17,7 +18,7 @@ import {ZKNOX_hss_7913} from "../src/hss/ZKNOX_hss_7913.sol";
 ///
 ///   forge script script/DeployHss.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
 ///     --skip-simulation
-contract DeployHss is Script {
+contract DeployHss is Tagged {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         require(vm.exists(path), string.concat(path, " not found: run script/Deploy.s.sol first"));
@@ -35,8 +36,8 @@ contract DeployHss is Script {
         }
 
         vm.startBroadcast();
-        ZKNOX_hss_7913 hss = new ZKNOX_hss_7913();
-        address impl3 = needImpl ? address(new PQAccount(frameOps, 0, bytes32(0), address(0), address(0))) : address(0);
+        ZKNOX_hss_7913 hss = ZKNOX_hss_7913(_create(type(ZKNOX_hss_7913).creationCode));
+        address impl3 = needImpl ? address(PQAccount(payable(_create(abi.encodePacked(type(PQAccount).creationCode, abi.encode(frameOps, 0, bytes32(0), address(0), address(0))))))) : address(0);
         vm.stopBroadcast();
 
         console.log("chain id                      ", block.chainid);

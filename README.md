@@ -23,6 +23,47 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v26 : Quick start retiré du front
+
+Le bloc « Quick start » (clé + compte 8141 en un clic) est retiré (demande de Renaud) : le parcours est l'étape par
+étape (signer, compte, envoi). `front/src/components/QuickStart.tsx` et son test sont supprimés ; le test du payeur de
+gas passe dans `front/src/test/payer.test.tsx`.
+
+## v25 : tag « ZKNOXHegotaPocv24 » sur les déploiements, tests complets
+
+- Toutes les créations de contrat des scripts forge (`Deploy*.s.sol`, via `script/Tagged.sol`) finissent leur
+  initcode par le texte `ZKNOXHegotaPocv24` (lisible dans l'input de la tx sur dora). Autre tag :
+  `DEPLOY_TAG=MonTag forge script …` ; aucun : `DEPLOY_TAG= forge script …`. Sans risque : les constructeurs
+  Solidity acceptent des octets en trop après leurs arguments, les chargeurs de code brut (helpers Keccak-f,
+  PQFrameOps) copient une longueur fixe. Vérifié sur anvil (osaka) : les 22 contrats ont exactement les mêmes
+  codehash et les mêmes adresses avec et sans tag, chaque tx de création finit par le tag, forge test 109/109.
+- Les tx déjà passées ne peuvent pas être modifiées : pour avoir des déploiements taggés, il faut redéployer (voir
+  ci-dessous). Les comptes existants restent liés aux anciennes implémentations : `bench:all --fresh`.
+- Non tagués : les tx qui ne créent pas de contrat par script (onboarding 8141 délégué, dépôts de clé ML-DSA-65p par
+  la factory CREATE2, envois).
+- Tests complets, depuis la racine (`.env` réglé) :
+
+```
+npm install
+(cd contracts && forge build && forge test)            # 109 tests Solidity
+npm test -w sdk && npm test -w front && npm test -w frametx && npm run test:bench
+# déploiement complet taggé : Deploy.s.sol REDÉPLOIE tout et réécrit deployments/<chainid>.json, les autres ajoutent
+# leurs clés (≈ 185 Ko de code, soit ≈ 285 M gas de dépôt à 1 530 gas/o, plus l'exécution)
+cd contracts && for s in Deploy DeployShrincs DeployEthShrincs DeployMldsa65p DeployAccountV5; do
+  forge script script/$s.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation || break; done; cd ..
+# puis committer contracts/deployments/<chainid>.json (le front l'embarque au build)
+npm run bench:all -- --dry-run                         # plan, coût, solde, déploiements manquants
+npm run bench:all -- --yes --with-rejects --fresh      # 15 cas + 4 rejets, comptes neufs ; archive dans e2e-out/
+```
+
+## v24 : correctif envoi (reçus du devnet)
+
+- Le devnet renvoie maintenant `gasUsed` d'une frame sous forme de tableau `[execution, state]` : le front plantait
+  (« Cannot convert 0xfa0,0x0 to a BigInt ») après inclusion. Lecture tolérante (`big()` dans `front/src/lib/flows.ts`),
+  succès jugé sur les statuts des frames.
+- Avant tout envoi PQ, le front vérifie que le compte est initialisé pour le signer de l'étape 1 (même scheme et
+  pkHash) et refuse sinon, sans rien envoyer.
+
 ## v23 : Ledger en Bluetooth, clés logicielles = clés de l'app Ledger
 
 - **Bluetooth** : le front parle au Ledger en USB (WebHID) ou en Bluetooth (Web Bluetooth,

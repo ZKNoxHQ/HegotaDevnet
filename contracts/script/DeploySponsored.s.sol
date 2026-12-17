@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {Script, console} from "forge-std/Script.sol";
+import {Tagged} from "./Tagged.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 
@@ -16,7 +17,7 @@ import {PQAccount} from "../src/PQAccount.sol";
 ///   forge script script/DeploySponsored.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
 ///     --skip-simulation
 /// (--skip-simulation: the gas limit then comes from the node's eth_estimateGas, which applies EIP-8037.)
-contract DeploySponsored is Script {
+contract DeploySponsored is Tagged {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         require(vm.exists(path), string.concat(path, " not found: run script/Deploy.s.sol first"));
@@ -33,7 +34,7 @@ contract DeploySponsored is Script {
 
         vm.startBroadcast();
         address frameOps = PQFrameOpsCode.deploy();
-        PQAccount implementation = new PQAccount(frameOps, 0, bytes32(0), address(0), address(0));
+        PQAccount implementation = PQAccount(payable(_create(abi.encodePacked(type(PQAccount).creationCode, abi.encode(frameOps, 0, bytes32(0), address(0), address(0))))));
         vm.stopBroadcast();
         require(frameOps.codehash == PQFrameOpsCode.CODEHASH, "frame ops codehash");
 

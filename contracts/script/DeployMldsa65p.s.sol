@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {Script, console} from "forge-std/Script.sol";
+import {Tagged} from "./Tagged.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 import {ZKNOX_dilithium65_stored_7913} from "../src/mldsa65p/ZKNOX_dilithium65_stored_7913.sol";
@@ -17,7 +18,7 @@ import {KeyDataFactory} from "../src/mldsa65p/KeyDataFactory.sol";
 ///
 ///   forge script script/DeployMldsa65p.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
 ///     --skip-simulation
-contract DeployMldsa65p is Script {
+contract DeployMldsa65p is Tagged {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         require(vm.exists(path), string.concat(path, " not found: run script/Deploy.s.sol first"));
@@ -42,10 +43,10 @@ contract DeployMldsa65p is Script {
         }
 
         vm.startBroadcast();
-        address v = newVerifier ? address(new ZKNOX_dilithium65_stored_7913(inner)) : vm.parseJsonAddress(json, ".mldsa65p_7913");
-        address f = newFactory ? address(new KeyDataFactory()) : vm.parseJsonAddress(json, ".keyDataFactory");
+        address v = newVerifier ? address(ZKNOX_dilithium65_stored_7913(_create(abi.encodePacked(type(ZKNOX_dilithium65_stored_7913).creationCode, abi.encode(inner))))) : vm.parseJsonAddress(json, ".mldsa65p_7913");
+        address f = newFactory ? address(KeyDataFactory(_create(type(KeyDataFactory).creationCode))) : vm.parseJsonAddress(json, ".keyDataFactory");
         address impl4 = newImpl
-            ? address(new PQAccount(frameOps, 0, bytes32(0), address(0), address(0)))
+            ? address(PQAccount(payable(_create(abi.encodePacked(type(PQAccount).creationCode, abi.encode(frameOps, 0, bytes32(0), address(0), address(0)))))))
             : vm.parseJsonAddress(json, ".pqAccountImplementationV4");
         vm.stopBroadcast();
 

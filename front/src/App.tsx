@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AccountPanel } from "./components/AccountPanel";
 import { Stepper, tabOfHash, TABS, TopBar, type Tab } from "./components/Brand";
 import { PayerContext, Warn } from "./components/common";
-import { QuickStart } from "./components/QuickStart";
 import { NetworkPanel } from "./components/NetworkPanel";
 import { SendPanel } from "./components/SendPanel";
 import { SideloadPanel } from "./components/SideloadPanel";
@@ -111,12 +110,6 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
           <p className="muted">Connect a wallet that pays the gas, pick a PQ signer, create the account, send transactions. EIP-8141 frame tx or EIP-7702 delegation.</p>
         </header>
         <WalletCard chain={chain} chainId={chainId} config={effective} />
-        {!account && (
-          <>
-            <QuickStart backend={backend} chain={chain} chainId={chainId} config={effective} onSigner={setInfo} onAccount={setAccount} />
-            <p className="muted or-steps">or step by step, with any scheme or a Ledger:</p>
-          </>
-        )}
         <Stepper done={[info !== null, account !== null, false]} />
         <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} keyDataFactory={effective.keyDataFactory} />
         <AccountPanel backend={backend} chainId={chainId} config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
@@ -140,7 +133,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         <SideloadPanel />
       </div>
       <footer className="muted">
-        <p>Secrets: the generated test wallet mnemonic in plain text in localStorage (devnet only), imported ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only); SHRINCS / HSS keys and their counters in the browser keystore (IndexedDB).</p>
+        <p>Secrets: the generated test wallet mnemonic in plain text in localStorage (devnet only), imported ECDSA keys in memory only; PQ seed phrase in memory, or in plain text in localStorage if you tick "remember" (devnet only); SHRINCS / HSS keys and their counters in the browser keystore (IndexedDB).</p>
         <p className="footer-brand">ZKNOX · Hegota Bunker · ETHDILITHIUM / ETHFALCON / SHRINCS / HSS verifiers</p>
       </footer>
     </main>

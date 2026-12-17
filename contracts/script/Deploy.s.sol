@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {Script, console} from "forge-std/Script.sol";
+import {Tagged} from "./Tagged.sol";
 import {ZKNOX_falcon1024} from "../src/vendor/ethfalcon/ZKNOX_falcon1024.sol";
 import {ZKNOX_dilithium65} from "../src/vendor/ethdilithium/ZKNOX_dilithium65.sol";
 import {ZKNOX_falcon1024_7913} from "../src/ZKNOX_falcon1024_7913.sol";
@@ -28,7 +29,7 @@ import {ZKNOX_dilithium65_proof} from "../src/proof/ZKNOX_dilithium65_proof.sol"
 /// already has V1, use script/DeploySponsored.s.sol instead (deploys only 6 and 7).
 ///
 ///   forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation
-contract Deploy is Script {
+contract Deploy is Tagged {
     bytes32 constant F1600_ZKNOX_CODEHASH = 0x00f497d8e04ceac8ae4430fb0b09a92b890b5bd49526c3d11510987d9c7beeab;
     bytes32 constant F1600_170_CODEHASH = 0xc81c32521076a8d972e911488f29316721043e88b33e02914caae8432b89c20b;
 
@@ -37,12 +38,6 @@ contract Deploy is Script {
         init = abi.encodePacked(hex"61", uint16(rt.length), hex"8061000b5f395ff3", rt);
     }
 
-    function _create(bytes memory init) internal returns (address a) {
-        assembly {
-            a := create(0, add(init, 32), mload(init))
-        }
-        require(a != address(0), "CREATE failed");
-    }
 
     function run() external {
         bytes memory falconHelperInit = _raw("test/vectors/f1600_zknox.hex");
@@ -51,20 +46,20 @@ contract Deploy is Script {
         vm.startBroadcast();
         address falconHelper = _create(falconHelperInit);
         require(falconHelper.codehash == F1600_ZKNOX_CODEHASH, "falcon helper codehash");
-        ZKNOX_falcon1024 falcon = new ZKNOX_falcon1024(falconHelper);
-        ZKNOX_falcon1024_7913 falcon7913 = new ZKNOX_falcon1024_7913(falcon);
+        ZKNOX_falcon1024 falcon = ZKNOX_falcon1024(_create(abi.encodePacked(type(ZKNOX_falcon1024).creationCode, abi.encode(falconHelper))));
+        ZKNOX_falcon1024_7913 falcon7913 = ZKNOX_falcon1024_7913(_create(abi.encodePacked(type(ZKNOX_falcon1024_7913).creationCode, abi.encode(falcon))));
 
         address dilithiumHelper = _create(dilithiumHelperInit);
         require(dilithiumHelper.codehash == F1600_170_CODEHASH, "dilithium helper codehash");
-        ZKNOX_dilithium65 mldsa65 = new ZKNOX_dilithium65(dilithiumHelper);
+        ZKNOX_dilithium65 mldsa65 = ZKNOX_dilithium65(_create(abi.encodePacked(type(ZKNOX_dilithium65).creationCode, abi.encode(dilithiumHelper))));
 
         address frameOps = _create(PQFrameOpsCode.initCode());
         require(frameOps.codehash == PQFrameOpsCode.CODEHASH, "frame ops codehash");
-        PQAccount implementation = new PQAccount(frameOps, 0, bytes32(0), address(0), address(0));
+        PQAccount implementation = PQAccount(payable(_create(abi.encodePacked(type(PQAccount).creationCode, abi.encode(frameOps, 0, bytes32(0), address(0), address(0))))));
 
         // PROOF-frame verifiers: ordinary contracts (never an EIP-7702 delegation), no constructor argument
-        ZKNOX_falcon1024_proof falconProof = new ZKNOX_falcon1024_proof();
-        ZKNOX_dilithium65_proof mldsaProof = new ZKNOX_dilithium65_proof();
+        ZKNOX_falcon1024_proof falconProof = ZKNOX_falcon1024_proof(_create(type(ZKNOX_falcon1024_proof).creationCode));
+        ZKNOX_dilithium65_proof mldsaProof = ZKNOX_dilithium65_proof(_create(type(ZKNOX_dilithium65_proof).creationCode));
         vm.stopBroadcast();
         require(address(falconProof).code.length > 0 && address(mldsaProof).code.length > 0, "proof verifiers");
 
@@ -103,7 +98,7 @@ contract Deploy is Script {
     /// which accepts schemes 1 to 4.
     function _deployHss(string memory path) internal {
         vm.startBroadcast();
-        ZKNOX_hss_7913 hss7913 = new ZKNOX_hss_7913();
+        ZKNOX_hss_7913 hss7913 = ZKNOX_hss_7913(_create(type(ZKNOX_hss_7913).creationCode));
         vm.stopBroadcast();
         console.log("ZKNOX_hss_7913             ", address(hss7913));
         string memory json = vm.readFile(path);

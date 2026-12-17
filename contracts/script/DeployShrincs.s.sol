@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {Script, console} from "forge-std/Script.sol";
+import {Tagged} from "./Tagged.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 
@@ -18,7 +19,7 @@ import {PQAccount} from "../src/PQAccount.sol";
 ///   forge build && forge script script/DeployShrincs.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY \
 ///     --broadcast --slow --skip-simulation
 /// (--skip-simulation: the gas limit then comes from the node's eth_estimateGas, which applies EIP-8037.)
-contract DeployShrincs is Script {
+contract DeployShrincs is Tagged {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         require(vm.exists(path), string.concat(path, " not found: run script/Deploy.s.sol first"));
@@ -38,7 +39,7 @@ contract DeployShrincs is Script {
         address v7913 = _create(v7913Code);
         address proof = _create(proofCode);
         address impl = newImpl
-            ? address(new PQAccount(frameOps, 0, bytes32(0), address(0), address(0)))
+            ? address(PQAccount(payable(_create(abi.encodePacked(type(PQAccount).creationCode, abi.encode(frameOps, 0, bytes32(0), address(0), address(0)))))))
             : vm.parseJsonAddress(json, ".pqAccountImplementationV3");
         vm.stopBroadcast();
         require(impl.code.length > 0, "pqAccountImplementationV3: no code");
@@ -57,10 +58,4 @@ contract DeployShrincs is Script {
         vm.writeJson(out, path);
     }
 
-    function _create(bytes memory code) internal returns (address a) {
-        assembly {
-            a := create(0, add(code, 0x20), mload(code))
-        }
-        require(a != address(0) && a.code.length > 0, "create failed");
-    }
 }
