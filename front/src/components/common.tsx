@@ -59,6 +59,34 @@ export function Mono(props: { value: string; max?: number }) {
   );
 }
 
+/** A test secret (mnemonic) shown in full, with a copy button. Devnet only. */
+export function SecretPhrase(props: { value: string; note?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className="secret">
+      <span className="secret-words mono">
+        {props.value.split(" ").map((w, i) => (
+          <span key={i} className="secret-word">
+            <span className="secret-n">{i + 1}</span>
+            {w}
+          </span>
+        ))}
+      </span>
+      <button
+        type="button"
+        className="link"
+        onClick={() => {
+          void navigator.clipboard?.writeText(props.value);
+          setCopied(true);
+        }}
+      >
+        {copied ? "copied" : "copy"}
+      </button>
+      {props.note && <span className="hint">{props.note}</span>}
+    </span>
+  );
+}
+
 export function StepsView(props: { steps: Step[]; error?: string; running?: boolean }) {
   if (!props.steps.length && !props.error && !props.running) return null;
   return (
@@ -77,6 +105,8 @@ export function StepsView(props: { steps: Step[]; error?: string; running?: bool
             </a>
           ) : s.kind === "hash" ? (
             <Mono value={s.value} />
+          ) : s.kind === "secret" ? (
+            <SecretPhrase value={s.value} />
           ) : (
             <span className="step-value">{s.value}</span>
           )}
@@ -196,8 +226,8 @@ export function EcdsaPicker(props: {
 }
 
 /**
- * ECDSA key that pays gas (funder of new accounts, 8141 sponsor, relayer), entered once and kept in memory for the
- * session (never written to storage).
+ * Session Ethereum wallet that pays gas (funder of new accounts, 8141 sponsor, relayer): an injected EIP-1193 wallet,
+ * a generated test wallet (mnemonic remembered in localStorage) or a key typed by hand (memory only). See Wallet.tsx.
  */
 export const PayerContext = createContext<{ payer: EvmSigner | null; setPayer: (s: EvmSigner | null) => void }>({
   payer: null,
@@ -207,38 +237,4 @@ export const usePayer = () => useContext(PayerContext);
 
 export function payerAddress(s: EvmSigner): Address {
   return s.kind === "local" ? privateKeyToAccount(s.privateKey).address : s.address;
-}
-
-/** The session gas payer: shown when set, otherwise entered here. `localOnly`: an injected wallet does not fit. */
-export function PayerPicker(props: { role: string; localOnly?: boolean }) {
-  const { payer, setPayer } = usePayer();
-  const [editing, setEditing] = useState(false);
-  const usable = payer && (!props.localOnly || payer.kind === "local");
-  if (usable && !editing)
-    return (
-      <p className="payer">
-        {props.role}: <span className="mono">{payerAddress(payer)}</span>{" "}
-        <span className="muted">(session gas payer, in memory only)</span>{" "}
-        <button type="button" className="link" onClick={() => setEditing(true)}>
-          change
-        </button>
-      </p>
-    );
-  return (
-    <>
-      <p className="hint">
-        {props.role}: an ECDSA key that pays the gas. Entered once, it is kept in memory for this session (funder, sponsor and relayer).
-        {props.localOnly && payer?.kind === "injected" ? " This route signs a raw hash: it needs a private key, not an injected wallet." : ""}
-      </p>
-      <EcdsaPicker
-        id={`payer-${props.role}`}
-        value={payer}
-        onChange={(s) => {
-          setPayer(s);
-          if (s) setEditing(false);
-        }}
-        allowInjected={!props.localOnly}
-      />
-    </>
-  );
 }

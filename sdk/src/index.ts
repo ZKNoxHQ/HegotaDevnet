@@ -8,6 +8,18 @@ import type { Scheme } from "./types.js";
 export type { LedgerTransport, PQSigner, Scheme } from "./types.js";
 export { nobleSigner, NOBLE_SEED_BYTES, type NobleSignerOptions } from "./noble.js";
 export {
+  hybridSoftSigner,
+  hybridSoftSeed,
+  hybridSlip10,
+  hybridPathIndexes,
+  hybridFalconKeygen,
+  hybridFalconSign,
+  mnemonicToBip39Seed,
+  HS_SEED_LABEL,
+  type DerivableScheme,
+  type HybridSoftOptions,
+} from "./hybrid-soft.js";
+export {
   ledgerHybridSigner,
   hybridAppName,
   hybridListSigners,

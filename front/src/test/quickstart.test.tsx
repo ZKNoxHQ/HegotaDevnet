@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { PayerContext, PayerPicker } from "../components/common";
+import { PayerContext } from "../components/common";
+import { PayerPicker } from "../components/Wallet";
 import { QuickStart } from "../components/QuickStart";
 import { DEFAULT_CONFIG, type AppConfig } from "../config";
 import type { AccountInfo, SignerInfo } from "../lib/flows";
@@ -37,7 +38,7 @@ describe("Quick start", () => {
         />
       </PayerContext.Provider>,
     );
-    expect(screen.getByText(/session gas payer/)).toBeTruthy();
+    expect(screen.getByText(/session wallet/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create key & account" }));
     await waitFor(() => expect(account).toBeDefined(), { timeout: 5000 });
     expect(info?.scheme).toBe("ethshrincs");
@@ -46,10 +47,10 @@ describe("Quick start", () => {
     expect(account?.route).toBe("8141");
   });
 
-  it("ML-DSA-65: new noble seed remembered, refused when a seed is already remembered", async () => {
+  it("ML-DSA-65: key from a new seed phrase (HybridSigner derivation), the same phrase reused afterwards", async () => {
     localStorage.clear();
     let account: AccountInfo | undefined;
-    let info: SignerInfo | undefined;
+    const infos: SignerInfo[] = [];
     const ui = (
       <PayerContext.Provider value={{ payer: PAYER, setPayer: () => {} }}>
         <QuickStart
@@ -58,7 +59,7 @@ describe("Quick start", () => {
           chainId={MOCK_CHAIN_ID}
           config={{ ...cfg, verifiers: { ...cfg.verifiers, mldsa65: { relayVerifier: "0x00000000000000000000000000000000000000a1", proofVerifier: "0x00000000000000000000000000000000000000a2" } } }}
           keyBackend={{ ...memoryBackend(), durable: true }}
-          onSigner={(i) => (info = i)}
+          onSigner={(i) => infos.push(i)}
           onAccount={(a) => (account = a)}
         />
       </PayerContext.Provider>
@@ -67,10 +68,17 @@ describe("Quick start", () => {
     fireEvent.click(screen.getByRole("radio", { name: "ML-DSA-65" }));
     fireEvent.click(screen.getByRole("button", { name: "Create key & account" }));
     await waitFor(() => expect(account).toBeDefined(), { timeout: 5000 });
-    expect(info?.scheme).toBe("mldsa65");
-    expect(localStorage.getItem("pqh.secret.seed")).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(infos[0].scheme).toBe("mldsa65");
+    expect(infos[0].source).toBe("phrase");
+    expect(infos[0].path).toBe("m/44'/60'/0'/0/0");
+    const phrase = localStorage.getItem("pqh.secret.pqMnemonic");
+    expect(phrase?.split(" ")).toHaveLength(12);
+    expect(localStorage.getItem("pqh.secret.seed")).toBeNull();
+    account = undefined;
     fireEvent.click(screen.getByRole("button", { name: "Create key & account" }));
-    await screen.findByText(/already remembered/);
+    await waitFor(() => expect(account).toBeDefined(), { timeout: 5000 });
+    expect(localStorage.getItem("pqh.secret.pqMnemonic")).toBe(phrase);
+    expect(infos[1].pkHash).toBe(infos[0].pkHash);
     localStorage.clear();
   });
 
@@ -81,7 +89,7 @@ describe("Quick start", () => {
         <PayerPicker role="Sponsor" localOnly />
       </PayerContext.Provider>,
     );
-    fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: PAYER.privateKey } });
-    expect(set).toEqual(PAYER);
+    fireEvent.change(screen.getByPlaceholderText("0x… or 12 words"), { target: { value: PAYER.privateKey } });
+    expect(set).toEqual({ ...PAYER, source: "imported" });
   });
 });

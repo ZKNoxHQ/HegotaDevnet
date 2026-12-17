@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { bytesToHex, hexToBytes, isHex } from "viem";
 import { describeSigner, type SignerInfo } from "../lib/flows";
-import { connectLedger, LEDGER_APPS, LEDGER_SHRINCS_DEPTH, shrincsSlotPath } from "../lib/ledger";
-import { createKey, defaultBackend, type KeyBackend, type StoredKey } from "../lib/keystore";
+import { connectLedger, DEFAULT_PATH, effectivePath, LEDGER_APPS, LEDGER_SHRINCS_DEPTH, pathError } from "../lib/ledger";
+import { createKey, defaultBackend, deleteKey as removeKey, deriveKey, type KeyBackend, type StoredKey } from "../lib/keystore";
+import { defaultPqPhrase, newPqPhrase, normalizeMnemonic, phraseSigner, phraseStatefulSeed, rememberPqPhrase } from "../lib/pqphrase";
+import { loadLink, LINK_LABEL, type LedgerLink } from "../lib/transport";
 import { HSS_MAX, keystoreSigner } from "../lib/softsigner";
 import { loadSecret, storeSecret } from "../lib/secrets";
 import { HAS_LEDGER, isShrincsFamily, SCHEMES, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES, STATEFUL } from "../lib/sizes";
 import type { Backend, PQSigner, Scheme, SignerKind } from "../lib/types";
-import { Field, Mono, More, Section, Warn } from "./common";
+import { Field, Mono, More, Section, SecretPhrase, usePayer, Warn } from "./common";
+import { BleHint, LinkPicker } from "./LedgerLink";
 
 interface Props {
   backend: Backend;
@@ -35,6 +38,15 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
   const [kind, setKind] = useState<SignerKind>(info?.kind ?? "noble");
   const [seed, setSeed] = useState(() => loadSecret("seed"));
   const [remember, setRemember] = useState(() => loadSecret("seed") !== "");
+  const { payer } = usePayer();
+  /** software key source: seed phrase (HybridSigner derivation, default) or raw hex seed (keys of v22 and before) */
+  const [src, setSrc] = useState<"phrase" | "raw">(() => (loadSecret("seed") && !defaultPqPhrase() ? "raw" : "phrase"));
+  const [phrase, setPhrase] = useState(() => defaultPqPhrase());
+  const [rememberPhrase, setRememberPhrase] = useState(true);
+  /** phrase generated in this session: its stateful keys never signed */
+  const [generated, setGenerated] = useState<string>();
+  const [fresh, setFresh] = useState(false);
+  const [link, setLink] = useState<LedgerLink>(() => loadLink());
   const [path, setPath] = useState("");
   const [slot, setSlot] = useState(0);
   const [err, setErr] = useState<string>();
@@ -52,19 +64,33 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
   const softKind: SignerKind = stateful ? "software" : "noble";
   const seedLen = SIZES[scheme].seed;
   const seedOk = isHex(seed) && seed.length === 2 + 2 * seedLen;
+  const phraseNorm = normalizeMnemonic(phrase);
+  const pathBad = pathError(path);
+  const usedPath = effectivePath(scheme, path, slot);
+  const walletPhrase = payer?.kind === "local" ? payer.mnemonic : undefined;
   const schemeKeys = keys.filter((k) => k.scheme === scheme);
   const selected = schemeKeys.find((k) => k.id === keyId);
 
   const refreshKeys = () => ks.list().then(setKeys).catch((e: Error) => setErr(`browser keystore: ${e.message}`));
   useEffect(() => void refreshKeys(), [ks]); // eslint-disable-line react-hooks/exhaustive-deps
+  // no phrase yet: take the wallet's once it exists (generated or imported test wallet)
+  useEffect(() => {
+    if (!phrase && walletPhrase) setPhrase(walletPhrase);
+  }, [walletPhrase]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setFresh(!!phraseNorm && phraseNorm === generated), [phraseNorm, generated]);
   // signer chosen elsewhere (Quick start): show it here
   useEffect(() => {
     if (!info) return;
     setScheme(info.scheme);
     setKind(info.kind);
-    if (info.kind === "noble" && loadSecret("seed")) {
+    if (info.kind === "noble" && info.source === "raw" && loadSecret("seed")) {
+      setSrc("raw");
       setSeed(loadSecret("seed"));
       setRemember(true);
+    }
+    if (info.kind === "noble" && info.source === "phrase") {
+      setSrc("phrase");
+      setPhrase(defaultPqPhrase(payer));
     }
     if (info.keyId) {
       setKeyId(info.keyId);
@@ -73,6 +99,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
   }, [info]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function pick(s: Scheme, k: SignerKind) {
+    if (s !== scheme) setPath(""); // a path set for one scheme is not the path of another
     setScheme(s);
     setKind(k);
     setErr(undefined);
@@ -89,7 +116,14 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       setCloseLedger(undefined);
       let signer: PQSigner;
       let extras: Pick<SignerInfo, "nextSigLength" | "stateNote"> = {};
-      if (kind === "noble") {
+      if (pathBad) throw new Error(`derivation path: ${pathBad}`);
+      if (kind === "noble" && src === "phrase") {
+        if (!phraseNorm) throw new Error("seed phrase: 12 to 24 English BIP-39 words expected");
+        rememberPqPhrase(phraseNorm, rememberPhrase);
+        if (scheme === "falcon1024") setNote("Computing the Falcon-1024 key…");
+        await new Promise((r) => setTimeout(r, 20));
+        signer = await phraseSigner(backend, scheme, phraseNorm, usedPath);
+      } else if (kind === "noble") {
         if (!seedOk) throw new Error(`expected a ${seedLen}-byte seed (0x + ${2 * seedLen} hex)`);
         storeSecret("seed", seed, remember);
         signer = backend.sdk.nobleSigner(scheme, hexToBytes(seed));
@@ -101,7 +135,9 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         }
         ({ signer, extras } = keystoreSigner(backend, ks, selected));
       } else {
+        setNote(link === "ble" ? "Pick the Ledger in the browser's Bluetooth window (pairing code on the device the first time)" : undefined);
         const l = await connectLedger(backend, scheme, {
+          link,
           path: path || undefined,
           slot,
           onConfirmationRequest: () => setNote("Confirm on the device"),
@@ -122,8 +158,8 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
             stateNote: async () => {
               const i = await dev.info();
               return i.capacity === 0 || i.exhausted
-                ? `stateless signatures only on the device (slot ${slot})`
-                : `${Math.min(i.next, i.capacity)} of ${i.capacity} stateful signatures used on the device (slot ${slot}, ${shrincsSlotPath(slot)})`;
+                ? `stateless signatures only on the device (${usedPath})`
+                : `${Math.min(i.next, i.capacity)} of ${i.capacity} stateful signatures used on the device (${usedPath})`;
             },
           };
         } else if (scheme === "hss") {
@@ -133,7 +169,9 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         }
       }
       const described = await describeSigner(backend, signer, extras, { keyDataFactory: keyDataFactory as `0x${string}` | "" | undefined });
-      onChange(kind === "software" && selected ? { ...described, keyId: selected.id } : described);
+      const origin =
+        kind === "noble" ? { source: src, path: src === "phrase" ? usedPath : undefined } : kind === "ledger" ? { source: "ledger" as const, path: usedPath, link } : { source: "keystore" as const, path: selected?.path };
+      onChange(kind === "software" && selected ? { ...described, ...origin, keyId: selected.id } : { ...described, ...origin });
       setNote(extras.stateNote ? await extras.stateNote() : undefined);
     } catch (e) {
       onChange(null);
@@ -173,16 +211,100 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
     void newKey(hexToBytes(`0x${raw}`), n === "" ? null : Number(n));
   }
 
+  async function derive() {
+    setErr(undefined);
+    setNote(undefined);
+    try {
+      if (!isShrincsFamily(scheme)) throw new Error("only SHRINCS / ETHSHRINCS keys derive from the seed phrase (HSS keys are random, on the Ledger too)");
+      if (!ks.durable) throw new Error("no IndexedDB in this browser: stateful software keys would lose their counter, refused");
+      if (!phraseNorm) throw new Error("seed phrase: 12 to 24 English BIP-39 words expected");
+      if (pathBad) throw new Error(`derivation path: ${pathBad}`);
+      rememberPqPhrase(phraseNorm, rememberPhrase);
+      const p = usedPath!;
+      const { key, status } = await deriveKey(ks, { scheme, seed: phraseStatefulSeed(backend, scheme, phraseNorm, p), path: p, fresh });
+      await refreshKeys();
+      setKeyId(key.id);
+      setNote(
+        status === "existing"
+          ? `This key is already in the keystore ("${key.label}"): selected, with its counter.`
+          : status === "restored"
+            ? `Key restored with its counter (${key.next === null ? "stateless only" : `next ${key.next}`}).`
+            : key.next === null
+              ? "New key, stateless signatures only (its counter is unknown here: it may have signed elsewhere)."
+              : "New key, stateful signatures from counter 0.",
+      );
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }
+
   async function deleteKey() {
     if (!selected) return;
-    await ks.remove(selected.id);
+    await removeKey(ks, selected);
     setConfirmDelete(false);
     setKeyId("");
     onChange(null);
     await refreshKeys();
   }
 
-  const canActivate = kind === "noble" ? seedOk : kind === "software" ? !!selected : true;
+  const canActivate = !pathBad && (kind === "noble" ? (src === "phrase" ? !!phraseNorm : seedOk) : kind === "software" ? !!selected : true);
+
+  const phraseBlock = (
+    <>
+      <Field
+        label="Seed phrase (12 to 24 words)"
+        hint="Same derivation as the HybridSigner Ledger app: this phrase restored in a Ledger gives the same PQ key, so the same account."
+      >
+        <div className="row">
+          <input
+            autoComplete="off"
+            spellCheck={false}
+            className={phrase && !phraseNorm ? "invalid" : ""}
+            value={phrase}
+            placeholder="twelve english words…"
+            onChange={(e) => setPhrase(e.target.value)}
+          />
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              const m = newPqPhrase();
+              setGenerated(m);
+              setPhrase(m);
+            }}
+          >
+            Generate
+          </button>
+          {walletPhrase && walletPhrase !== phraseNorm && (
+            <button type="button" className="secondary" onClick={() => setPhrase(walletPhrase)}>
+              Use the wallet&apos;s phrase
+            </button>
+          )}
+        </div>
+      </Field>
+      {phraseNorm && (
+        <SecretPhrase
+          value={phraseNorm}
+          note={phraseNorm === walletPhrase ? "Also the phrase of the test wallet (its ECDSA address). Test only." : "Test only: never put real funds behind it."}
+        />
+      )}
+      <label className="check">
+        <input type="checkbox" checked={rememberPhrase} onChange={(e) => setRememberPhrase(e.target.checked)} />
+        remember the phrase in plain text in localStorage (devnet only)
+      </label>
+    </>
+  );
+
+  const pathField = scheme !== "hss" && (
+    <Field label="Derivation path" hint={`empty: ${isShrincsFamily(scheme) ? "the slot path" : "the HybridSigner app path"} (recommended). Every component is hardened for the PQ key.`}>
+      <input className={pathBad ? "invalid" : ""} value={path} placeholder={isShrincsFamily(scheme) ? effectivePath(scheme, "", slot) : DEFAULT_PATH[scheme]} onChange={(e) => setPath(e.target.value)} />
+    </Field>
+  );
+  const slotField = isShrincsFamily(scheme) && (
+    <Field label="Key slot (0-3)" hint="m/44'/9005'/0'/0'/slot', as the Ledger app (which keeps the counter of each slot)">
+      <input type="number" min={0} max={3} value={slot} onChange={(e) => setSlot(Math.max(0, Math.min(3, Number(e.target.value) || 0)))} />
+    </Field>
+  );
 
   return (
     <Section n={1} title="Post-quantum signer">
@@ -212,7 +334,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
         <strong>Signer</strong>
         <label>
           <input type="radio" name="kind" checked={kind !== "ledger"} onChange={() => pick(scheme, softKind)} />
-          {stateful ? "Software (browser keystore)" : "Software (noble)"}
+          {stateful ? "Software (browser keystore)" : "Software (seed phrase)"}
         </label>
         <label className={HAS_LEDGER[scheme] ? undefined : "disabled"} title={HAS_LEDGER[scheme] ? undefined : "No hardware signer for this scheme yet"}>
           <input type="radio" name="kind" disabled={!HAS_LEDGER[scheme]} checked={kind === "ledger"} onChange={() => pick(scheme, "ledger")} />
@@ -230,7 +352,18 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
 
       {kind === "noble" && (
         <>
-          <Warn level="danger">Devnet only: the seed is a private key handled by the browser. Never use it for real funds.</Warn>
+          <Warn level="danger">Devnet only: the seed phrase is a secret handled by the browser. Never use it for real funds.</Warn>
+          {src === "phrase" && phraseBlock}
+          <details className="advanced">
+            <summary>Advanced: derivation path, raw seed</summary>
+            {src === "phrase" && pathField}
+            <label className="check">
+              <input type="checkbox" checked={src === "raw"} onChange={(e) => setSrc(e.target.checked ? "raw" : "phrase")} />
+              use a raw hex seed instead (noble keygen, keys of v22 and before: not the Ledger key)
+            </label>
+          </details>
+          {src === "raw" && (
+          <>
           <Field label={`Seed (${seedLen} bytes, hex)`}>
             <div className="row">
               <input
@@ -254,6 +387,8 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
             remember the seed in plain text in localStorage (otherwise memory only, lost on reload)
           </label>
+          </>
+          )}
         </>
       )}
 
@@ -290,7 +425,31 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
           ) : (
             <p className="hint">No {SIZES[scheme].label} key in this browser yet.</p>
           )}
+          {isShrincsFamily(scheme) && (
+            <>
+              {phraseBlock}
+              <details className="advanced">
+                <summary>Advanced: key slot, derivation path</summary>
+                {slotField}
+                {pathField}
+              </details>
+              <label className="check">
+                <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} />
+                this key never signed anywhere (start at counter 0). Unchecked: stateless signatures only, safe if it signed on a
+                Ledger or another browser
+              </label>
+              <Warn level="info">
+                Never sign with the same key both on a Ledger and here: each would keep its own counter and reuse one-time keys.
+                Deriving here the slot of a Ledger is for recovery (stateless) or for a key you will only use here.
+              </Warn>
+            </>
+          )}
           <div className="row">
+            {isShrincsFamily(scheme) && (
+              <button type="button" disabled={!phraseNorm || !!pathBad} onClick={() => void derive()}>
+                Derive from the seed phrase ({usedPath})
+              </button>
+            )}
             <button type="button" className="secondary" onClick={() => void newKey()}>
               New random key
             </button>
@@ -331,15 +490,14 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
             Expected app: <strong>{LEDGER_APPS[scheme]}</strong> (install it from the &quot;Ledger apps&quot; tab). Chrome or Edge,
             page served over https or on localhost.
           </p>
-          {(scheme === "mldsa65" || scheme === "mldsa65p" || scheme === "falcon1024") && (
-            <Field label="Derivation path (optional)" hint="empty: the path of the former single-scheme app, so the key does not change">
-              <input value={path} placeholder={scheme === "falcon1024" ? "m/44'/9004'/0'/0/0" : "m/44'/60'/0'/0/0"} onChange={(e) => setPath(e.target.value.trim())} />
-            </Field>
-          )}
-          {(scheme === "shrincs" || scheme === "ethshrincs") && (
-            <Field label="Key slot (0-3)" hint="m/44'/9005'/0'/0'/slot'; the device keeps the counter of each slot">
-              <input type="number" min={0} max={3} value={slot} onChange={(e) => setSlot(Math.max(0, Math.min(3, Number(e.target.value) || 0)))} />
-            </Field>
+          <LinkPicker name="signer-link" value={link} onChange={setLink} />
+          {link === "ble" && <BleHint />}
+          {scheme !== "hss" && (
+            <details className="advanced">
+              <summary>Advanced: {isShrincsFamily(scheme) ? "key slot, " : ""}derivation path</summary>
+              {slotField}
+              {pathField}
+            </details>
           )}
           {scheme === "hss" && (
             <Warn level="info">
@@ -355,7 +513,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
 
       <div className="row">
         <button type="button" disabled={busy || !canActivate} onClick={() => void activate()}>
-          {kind === "noble" ? "Use this seed" : kind === "software" ? "Use this key" : "Connect Ledger"}
+          {kind === "noble" ? (src === "phrase" ? "Use this seed phrase" : "Use this seed") : kind === "software" ? "Use this key" : `Connect Ledger (${LINK_LABEL[link]})`}
         </button>
         {busy && <span className="muted">…</span>}
       </div>
@@ -365,7 +523,8 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       {info && (
         <table className="kv">
           <tbody>
-            <tr><th>Signer</th><td>{SIZES[info.scheme].label}, {info.kind}{backend.mock && <span className="badge">mock</span>}</td></tr>
+            <tr><th>Signer</th><td>{SIZES[info.scheme].label}, {info.kind}{info.link ? ` (${LINK_LABEL[info.link]})` : ""}{backend.mock && <span className="badge">mock</span>}</td></tr>
+            {info.path && <tr><th>Path</th><td className="mono">{info.path}</td></tr>}
             <tr><th>Raw key</th><td>{info.rawPk.length.toLocaleString("en-US")} bytes <Mono value={bytesToHex(info.rawPk)} max={48} /></td></tr>
             <tr><th>verifierPk</th><td>{info.verifierPk.length.toLocaleString("en-US")} bytes <Mono value={bytesToHex(info.verifierPk)} max={48} /></td></tr>
             <tr>

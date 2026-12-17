@@ -2,7 +2,8 @@
  * Parcours métier, indépendants de React. Chaque étape est rapportée par `onStep` pour l'affichage.
  */
 import { bytesToHex, concat, formatEther, formatGwei, hexToBytes, isAddress, isHex, keccak256, type Address, type Hex } from "viem";
-import { generatePrivateKey, privateKeyToAddress } from "viem/accounts";
+import { privateKeyToAddress } from "viem/accounts";
+import { generateTestMnemonic, mnemonicSigner } from "./wallet";
 import type { AppConfig } from "../config";
 import { explorerTx } from "../config";
 import {
@@ -34,6 +35,12 @@ export interface SignerInfo {
   stateNote?: () => Promise<string>;
   /** ML-DSA-65p: the key-data contracts (verifierPk = their addresses); deposited by ensureKeyData. */
   keyData?: KeyDataPlan;
+  /** where the key comes from: seed phrase (HybridSigner derivation), raw hex seed, browser keystore or Ledger */
+  source?: "phrase" | "raw" | "keystore" | "ledger";
+  /** derivation path of the key (phrase, derived keystore key, Ledger) */
+  path?: string;
+  /** Ledger link */
+  link?: "usb" | "ble";
 }
 
 export type AccountRoute = "8141" | "7702";
@@ -229,13 +236,17 @@ export async function onboardAccount8141(p: {
   const init = initParams(p.cfg, p.info);
   const store = typeof localStorage === "undefined" ? undefined : localStorage;
   const slot = `pqh.onboard.${p.chainId}.${p.info.pkHash.toLowerCase()}`;
-  let eoaKey = store?.getItem(slot) as Hex | null | undefined;
-  if (!eoaKey) {
-    eoaKey = generatePrivateKey();
-    store?.setItem(slot, eoaKey);
+  // the slot holds a BIP-39 mnemonic (v22+) or, from an older interrupted onboarding, a raw 0x key
+  let saved = store?.getItem(slot) ?? null;
+  if (!saved) {
+    saved = generateTestMnemonic();
+    store?.setItem(slot, saved);
   }
+  const mnemonic = saved.startsWith("0x") ? null : saved;
+  const eoaKey: Hex = mnemonic ? mnemonicSigner(mnemonic, "generated").privateKey : (saved as Hex);
   const account = privateKeyToAddress(eoaKey);
   onStep({ label: "New EOA (becomes the account)", value: `${account} (its secp256k1 key signs once, then is disabled)`, kind: "info" });
+  if (mnemonic) onStep({ label: "EOA mnemonic (test, m/44'/60'/0'/0/0)", value: mnemonic, kind: "secret" });
   const want = `0xef0101${impl.slice(2)}`.toLowerCase();
   const code = (await chain.getCode(account)).toLowerCase();
   if (code === want) {

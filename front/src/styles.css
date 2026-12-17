@@ -184,3 +184,36 @@ details.more > summary { cursor: pointer; color: var(--accent-2); font-size: 0.8
 .payer { margin: 8px 0; }
 .route-line { margin: 10px 0 4px; }
 .or-steps { text-align: center; margin: 4px 0 10px; }
+
+/* ---- Ethereum wallet (v22): Connect wallet, connected address, test mnemonic, faucet ---- */
+.connect-pill { padding: 6px 14px; font-size: 0.82rem; border-radius: 999px; white-space: nowrap; }
+.connect-pill.connected { display: inline-flex; align-items: center; gap: 8px; background: #fff; color: var(--text); border-color: var(--border-2); padding: 4px 12px 4px 6px; }
+.connect-pill.connected .wallet-icon { width: 20px; height: 20px; }
+.wallet-card h2 { margin-bottom: 6px; }
+.connect-title { font-weight: 700; margin: 6px 0 8px; }
+.wallet-list { display: grid; gap: 8px; }
+.wallet-btn { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; background: #fff; color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius-sm); font-weight: 600; text-decoration: none; text-align: left; }
+.wallet-btn:hover:not(:disabled) { border-color: var(--accent-2); filter: none; }
+.wallet-btn.missing { color: var(--muted); }
+.wallet-tag { margin-left: auto; font-size: 0.75rem; font-weight: 500; color: var(--muted); }
+.wallet-icon { width: 28px; height: 28px; border-radius: 8px; flex: none; }
+.wallet-icon-fallback { display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); font-weight: 700; color: var(--text); }
+.connect .or { color: var(--muted); font-size: 0.82rem; margin: 14px 0 6px; }
+.connected { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.connected .wallet-icon { width: 36px; height: 36px; }
+.connected-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.connected-name { font-weight: 700; }
+.connected-addr { word-break: break-all; font-size: 0.9rem; }
+.faucet { margin: 12px 0 4px; }
+.faucet.low { padding: 10px 12px; border-radius: var(--radius-sm); background: rgba(59, 91, 219, 0.08); }
+.mnemonic-box { margin-top: 12px; padding: 12px; border: 1px dashed var(--warn); border-radius: var(--radius-sm); }
+.mnemonic-box > .label { display: block; font-weight: 600; margin-bottom: 6px; }
+.secret { display: inline-flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.secret-words { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 14px; }
+.secret-word { white-space: nowrap; }
+.secret-n { display: inline-block; min-width: 1.6em; color: var(--muted); font-size: 0.75rem; }
+@media (max-width: 520px) { .secret-words { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+button.small { padding: 5px 12px; font-size: 0.82rem; }
+.connect-pill { flex: none; }
+.connect-pill .mono { word-break: normal; white-space: nowrap; color: inherit; }
+@media (max-width: 520px) { .connect-pill.connected .mono { display: none; } }

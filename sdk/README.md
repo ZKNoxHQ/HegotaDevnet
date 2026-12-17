@@ -38,6 +38,14 @@ validation sur l'appareil reste en attente jusqu'à la réponse de l'utilisateur
 court au transport). Par défaut (`verify: true`) chaque signature
 rendue par un Ledger est vérifiée avec noble avant d'être retournée.
 
+### Dérivation logicielle HybridSigner (`hybrid-soft.ts`)
+
+`mnemonicToBip39Seed(phrase)`, `hybridSoftSeed(bip39, scheme, path?)`, `hybridSoftSigner(bip39, scheme, { path, state })`
+: la clé que l'app Ledger HybridSigner dérive de la même phrase sur le même chemin (défauts `HS_DEFAULT_PATH`).
+Falcon-1024 : `hybridFalconKeygen` / `hybridFalconSign` exécutent en WebAssembly le code de l'app
+(`tools/falcon-wasm/`, `./build.sh` régénère `src/vendor/falcon-wasm.ts`). Test : `test/hybrid-soft.test.ts`
+(clé Falcon de « yellow ×12 » = vecteur Ledger, graines SHRINCS = `shrincsLedgerSeed`, vérifiées sous Speculos).
+
 ## Formats (conformes aux vérifieurs, vérifiés octet par octet)
 
 | | ML-DSA-65 | Falcon-1024 |

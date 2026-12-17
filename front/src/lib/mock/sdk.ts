@@ -123,6 +123,16 @@ export const mockSdk: SdkApi = {
       remaining: async () => (stateful ? Math.max(0, capacity - next()) : Infinity),
     };
   },
+  mnemonicToBip39Seed(m) {
+    return expand(new TextEncoder().encode(m.trim().split(/\s+/).join(" ")), "mock-bip39", 64);
+  },
+  hybridSoftSeed(bip39, scheme, path = "") {
+    // the mock keys do not depend on the derivation label: only on the seed and the path
+    return expand(concat([bip39, new TextEncoder().encode(`${scheme === "mldsa65p" ? "mldsa65" : scheme}|${path}`)]), "mock-hs-seed", SIZES[scheme].seed);
+  },
+  async hybridSoftSigner(bip39, scheme, opts = {}) {
+    return fakeSigner(scheme, "noble", mockSdk.hybridSoftSeed!(bip39, scheme, opts.path));
+  },
   toVerifierPk(scheme, rawPk) {
     if (scheme === "shrincs" || scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawPk);
     return expand(rawPk, `mock-vpk-${scheme}`, SIZES[scheme].verifierPk);

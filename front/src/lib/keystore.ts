@@ -28,6 +28,13 @@ export interface StoredKey {
    * scheme and no `v` is a SHRINCS (SHA-256) key, read back as "shrincs" (normalize).
    */
   v?: 2;
+  /** derived from a seed phrase with the HybridSigner derivation on this path (same key as a Ledger with that phrase) */
+  path?: string;
+  /**
+   * Derived key deleted by the user: the record stays (hidden) with its counter, so that deriving the same key again
+   * resumes after the last used counter instead of restarting at 0 (which would reuse one-time keys).
+   */
+  deleted?: true;
 }
 
 /** v17 renaming: SHRINCS (SHA-256) was "ethshrincs"; "ethshrincs" is now SHRINCS with Keccak-256. */
@@ -38,7 +45,10 @@ export function normalize(k: StoredKey): StoredKey {
 export interface KeyBackend {
   get(id: string): Promise<StoredKey | undefined>;
   put(k: StoredKey): Promise<void>;
+  /** live keys (deleted derived keys are hidden) */
   list(): Promise<StoredKey[]>;
+  /** every record, deleted derived keys included */
+  listAll?(): Promise<StoredKey[]>;
   remove(id: string): Promise<void>;
   /** true for a backend that survives a reload */
   durable: boolean;
@@ -80,7 +90,8 @@ export function idbBackend(idb: IDBFactory = globalThis.indexedDB): KeyBackend {
       return k && normalize(k);
     },
     put: async (k) => void (await tx("readwrite", (s) => s.put(k))),
-    list: async () => (await tx("readonly", (s) => s.getAll() as IDBRequest<StoredKey[]>)).map(normalize),
+    list: async () => (await tx("readonly", (s) => s.getAll() as IDBRequest<StoredKey[]>)).map(normalize).filter((k) => !k.deleted),
+    listAll: async () => (await tx("readonly", (s) => s.getAll() as IDBRequest<StoredKey[]>)).map(normalize),
     remove: async (id) => void (await tx("readwrite", (s) => s.delete(id))),
   };
 }
@@ -92,7 +103,8 @@ export function memoryBackend(): KeyBackend {
     durable: false,
     get: async (id) => (m.has(id) ? normalize({ ...m.get(id)! }) : undefined),
     put: async (k) => void m.set(k.id, { ...k }),
-    list: async () => [...m.values()].map((k) => normalize({ ...k })),
+    list: async () => [...m.values()].map((k) => normalize({ ...k })).filter((k) => !k.deleted),
+    listAll: async () => [...m.values()].map((k) => normalize({ ...k })),
     remove: async (id) => void m.delete(id),
   };
 }
@@ -145,7 +157,8 @@ export async function createKey(
   p: { scheme: StatefulScheme; seed: Uint8Array; next: number | null; label?: string },
 ): Promise<StoredKey> {
   const seed = Array.from(p.seed, (x) => x.toString(16).padStart(2, "0")).join("");
-  const existing = (await b.list()).find((k) => k.scheme === p.scheme && k.seed === seed);
+  const existing = (await (b.listAll ?? b.list)()).find((k) => k.scheme === p.scheme && k.seed === seed);
+  if (existing?.deleted) throw new Error(`this key was derived and deleted here earlier: derive it again from its seed phrase (${existing.path}) to get its counter back`);
   if (existing) throw new Error(`this seed is already in the keystore ("${existing.label}"): use that entry, never a second copy`);
   const id = crypto.randomUUID();
   const k: StoredKey = {
@@ -160,4 +173,40 @@ export async function createKey(
   await b.put(k);
   void (globalThis.navigator as Navigator | undefined)?.storage?.persist?.().catch(() => undefined);
   return k;
+}
+
+const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+/**
+ * Key derived from a seed phrase (HybridSigner derivation, `seed` = its key seed on `path`). A derived key can come
+ * back (same phrase, same path), so:
+ *  - already live in the keystore: that entry is returned (never a second copy with its own counter);
+ *  - deleted earlier: the entry is restored with its counter;
+ *  - unknown here: counter 0 only if the caller says the key never signed (`fresh`), else stateless only (null),
+ *    like the Ledger app when a slot comes back without its state.
+ */
+export async function deriveKey(
+  b: KeyBackend,
+  p: { scheme: "shrincs" | "ethshrincs"; seed: Uint8Array; path: string; fresh: boolean; label?: string },
+): Promise<{ key: StoredKey; status: "existing" | "restored" | "new" }> {
+  const seed = hexOf(p.seed);
+  const all = await (b.listAll ?? b.list)();
+  const same = all.find((k) => k.scheme === p.scheme && k.seed === seed);
+  if (same && !same.deleted) return { key: same, status: "existing" };
+  if (same) {
+    const { deleted: _d, ...rest } = same;
+    await b.put(rest);
+    return { key: rest, status: "restored" };
+  }
+  const name = p.scheme === "ethshrincs" ? "ETHSHRINCS" : "SHRINCS";
+  const key = await createKey(b, { scheme: p.scheme, seed: p.seed, next: p.fresh ? 0 : null, label: p.label || `${name} from seed phrase, ${p.path}` });
+  const withPath = { ...key, path: p.path };
+  await b.put(withPath);
+  return { key: withPath, status: "new" };
+}
+
+/** Deletes a key; a derived key keeps a hidden record with its counter (see deriveKey). */
+export async function deleteKey(b: KeyBackend, k: StoredKey): Promise<void> {
+  if (k.path) await b.put({ ...k, deleted: true });
+  else await b.remove(k.id);
 }

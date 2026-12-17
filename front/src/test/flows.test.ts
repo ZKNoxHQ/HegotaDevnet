@@ -79,6 +79,9 @@ describe("parcours en mode mock", () => {
     const st = await chain.readAccountState(a.address);
     expect(st.pkHash).toBe(info.pkHash);
     expect(steps.some((s) => s.kind === "error")).toBe(false);
+    // the fresh EOA comes from a 12-word mnemonic, shown as a step
+    const m = steps.find((s) => s.kind === "secret");
+    expect(m?.value.split(" ")).toHaveLength(12);
   });
 
   it("déploiement 8141 : constructeur PQAccount avec pkHash", async () => {

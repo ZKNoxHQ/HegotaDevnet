@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /** Habillage « ZKNOX Hegota Bunker » : logo, barre du haut, étapes. Purement visuel. */
 
 export function BunkerLogo(props: { size?: number }) {
@@ -34,7 +36,7 @@ export function tabOfHash(h: string): Tab {
   return "wallet";
 }
 
-export function TopBar(props: { chainId: number | null; chainError?: string; mock: boolean; tab?: Tab; onTab?: (t: Tab) => void }) {
+export function TopBar(props: { chainId: number | null; chainError?: string; mock: boolean; tab?: Tab; onTab?: (t: Tab) => void; wallet?: ReactNode }) {
   const state = props.mock ? "mock" : props.chainId !== null ? "ok" : props.chainError ? "down" : "wait";
   const text =
     state === "mock" ? "mock" : state === "ok" ? `chain ${props.chainId}` : state === "down" ? "RPC unreachable" : "connecting…";
@@ -70,6 +72,7 @@ export function TopBar(props: { chainId: number | null; chainError?: string; moc
         <span className={`net-pill ${state}`} title="hegota-devnet-0">
           <span className="dot" /> hegota-devnet-0 · {text}
         </span>
+        {props.wallet}
         </span>
       </div>
     </div>

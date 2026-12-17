@@ -1,7 +1,10 @@
+import { openLedgerTransport, type LedgerLink } from "./transport";
 import type { Backend, HybridDeviceSigner, Scheme } from "./types";
 
 export interface LedgerOptions {
-  /** derivation path (default: the SDK's HS_DEFAULT_PATH, the paths of the old single-scheme apps) */
+  /** USB (WebHID, default) or Bluetooth (Web Bluetooth) */
+  link?: LedgerLink;
+  /** derivation path (advanced; default: DEFAULT_PATH, the HybridSigner app defaults). SHRINCS: overrides `slot`. */
   path?: string;
   /** SHRINCS / ETHSHRINCS key slot 0..3 = path m/44'/9005'/0'/0'/slot' (as ledger-shrincs; the two schemes get different keys) */
   slot?: number;
@@ -15,12 +18,41 @@ export const LEDGER_SHRINCS_DEPTH = 32;
 
 export const shrincsSlotPath = (slot: number) => `m/44'/9005'/0'/0'/${slot}'`;
 
-/** Opens a WebHID transport (Chrome/Edge, secure context) and creates the HybridSigner signer of the scheme. */
+/**
+ * Default paths of the HybridSigner app (SDK HS_DEFAULT_PATH): the Ledger and the software signer derive the same
+ * key from the same seed phrase on them. Changing the path is an advanced option.
+ */
+export const DEFAULT_PATH: Record<Exclude<Scheme, "hss">, string> = {
+  mldsa65: "m/44'/60'/0'/0/0",
+  mldsa65p: "m/44'/60'/0'/0/0",
+  falcon1024: "m/44'/9004'/0'/0/0",
+  shrincs: shrincsSlotPath(0),
+  ethshrincs: shrincsSlotPath(0),
+};
+
+/** Path actually used for a scheme: SHRINCS family = slot path unless an explicit path is given. */
+export function effectivePath(scheme: Scheme, path?: string, slot = 0): string | undefined {
+  if (scheme === "hss") return undefined;
+  if (path && path.trim()) return path.trim();
+  return scheme === "shrincs" || scheme === "ethshrincs" ? shrincsSlotPath(slot) : DEFAULT_PATH[scheme];
+}
+
+/** Accepts m/a'/b'/… with 1 to 10 numeric components (hardened or not: the PQ keys harden them all). */
+export function pathError(path: string): string | undefined {
+  const p = path.trim();
+  if (!p) return undefined;
+  const parts = p.replace(/^m\//, "").split("/");
+  if (!/^m\//.test(p) || parts.length > 10 || parts.some((x) => !/^\d+['h]?$/.test(x) || Number(x.replace(/['h]$/, "")) >= 2 ** 31))
+    return "expected m/44'/60'/0'/0/0 style (1 to 10 numeric components)";
+  return undefined;
+}
+
+/** Opens a USB (WebHID) or Bluetooth (Web Bluetooth) link and creates the HybridSigner signer of the scheme. */
 export async function connectLedger(backend: Backend, scheme: Scheme, o: LedgerOptions = {}): Promise<{ signer: HybridDeviceSigner; close: () => Promise<void> }> {
   const make = (transport: unknown): HybridDeviceSigner => {
     if (!backend.sdk.ledgerHybridSigner) throw new Error("this @pqh/sdk build has no ledgerHybridSigner (HybridSigner app)");
     const sh = scheme === "shrincs" || scheme === "ethshrincs";
-    const path = sh ? shrincsSlotPath(o.slot ?? 0) : scheme === "hss" ? undefined : o.path || undefined;
+    const path = effectivePath(scheme, o.path, o.slot ?? 0);
     return backend.sdk.ledgerHybridSigner(transport, scheme, {
       path,
       depth: sh ? LEDGER_SHRINCS_DEPTH : undefined,
@@ -29,9 +61,8 @@ export async function connectLedger(backend: Backend, scheme: Scheme, o: LedgerO
     });
   };
   if (backend.mock) return { signer: make(null), close: async () => {} };
-  if (!("hid" in navigator)) throw new Error("WebHID unavailable: use Chrome or Edge, over https or on localhost");
-  const { default: TransportWebHID } = await import("@ledgerhq/hw-transport-webhid");
-  const transport = await TransportWebHID.create();
+  const transport = await openLedgerTransport(o.link ?? "usb");
+  if (o.link === "ble") transport.setExchangeTimeout(300_000); // reviews on the device; BLE is slower
   try {
     return { signer: make(transport), close: () => transport.close() };
   } catch (e) {

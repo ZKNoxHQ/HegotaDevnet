@@ -53,7 +53,7 @@ describe("HybridSigner : une seule app Ledger pour tous les schémas", () => {
     const sdk = { ...mockSdk, ledgerHybridSigner: (t: unknown, scheme: any, o: any = {}) => (seen.push({ scheme, path: o.path, depth: o.depth }), mockSdk.ledgerHybridSigner!(t, scheme, o)) };
     const b: Backend = { ...backend, sdk };
     for (const s of ["mldsa65", "mldsa65p", "falcon1024", "shrincs", "hss", "ethshrincs"] as const) {
-      const { signer } = await connectLedger(b, s, { slot: 2, path: "m/44'/60'/1'/0/0" });
+      const { signer } = await connectLedger(b, s, { slot: 2, path: s === "shrincs" || s === "ethshrincs" ? undefined : "m/44'/60'/1'/0/0" });
       expect(signer.scheme).toBe(s);
       expect(LEDGER_APPS[s]).toMatch(/^HybridSigner/);
     }
@@ -63,6 +63,24 @@ describe("HybridSigner : une seule app Ledger pour tous les schémas", () => {
     expect(seen[3].path).toBe("m/44'/9005'/0'/0'/2'");
     expect(seen[4].path).toBeUndefined(); // HSS: clé de l'appareil, chemin ignoré
     expect(seen[0].path).toBe("m/44'/60'/1'/0/0");
+    // defaults = HybridSigner app paths; an explicit path (advanced) overrides the SHRINCS slot
+    seen.length = 0;
+    await connectLedger(b, "falcon1024");
+    await connectLedger(b, "mldsa65");
+    await connectLedger(b, "shrincs", { slot: 1, path: "m/44'/9005'/0'/0'/7'" });
+    expect(seen.map((x) => x.path)).toEqual(["m/44'/9004'/0'/0/0", "m/44'/60'/0'/0/0", "m/44'/9005'/0'/0'/7'"]);
+  });
+
+  it("chemins : validation et chemin effectif", async () => {
+    const { pathError, effectivePath } = await import("../lib/ledger");
+    expect(pathError("")).toBeUndefined();
+    expect(pathError("m/44'/60'/0'/0/0")).toBeUndefined();
+    expect(pathError("m/44h/60h/0h")).toBeUndefined();
+    expect(pathError("44'/60'")).toBeTruthy();
+    expect(pathError("m/44'/x")).toBeTruthy();
+    expect(pathError("m/2147483648")).toBeTruthy();
+    expect(effectivePath("hss", "m/1'")).toBeUndefined();
+    expect(effectivePath("ethshrincs", "", 3)).toBe("m/44'/9005'/0'/0'/3'");
   });
 
   it("messages des status words propres à HybridSigner", () => {

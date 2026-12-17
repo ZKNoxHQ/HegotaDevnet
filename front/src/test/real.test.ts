@@ -12,6 +12,17 @@ import type { Scheme } from "../lib/types";
 const backend = await loadBackend();
 
 describe.skipIf(backend.mock)(`vrais packages (${backend.mockReason ?? "chargés"})`, () => {
+  it("seed phrase: the software keys are the HybridSigner Ledger keys (yellow x 12 vectors)", async () => {
+    const { phraseSigner } = await import("../lib/pqphrase");
+    const vectors = (await import("../../../sdk/vectors/cross_vectors.json")).default as { falcon1024: { signer: string; pkHash: string }[] };
+    const yellow = Array(12).fill("yellow").join(" ");
+    const falcon = await describeSigner(backend, await phraseSigner(backend, "falcon1024", yellow));
+    expect(falcon.pkHash).toBe(vectors.falcon1024.find((v) => v.signer === "ledger-falcon-hostsim")!.pkHash);
+    const ml = await describeSigner(backend, await phraseSigner(backend, "mldsa65", yellow));
+    const ml2 = await describeSigner(backend, await phraseSigner(backend, "mldsa65", yellow, "m/44'/60'/0'/0/0"));
+    expect(ml.pkHash).toBe(ml2.pkHash);
+  });
+
   for (const scheme of ["mldsa65", "falcon1024"] as Scheme[]) {
     it(`${SIZES[scheme].label} : frame tx signée de bout en bout`, async () => {
       const seed = new Uint8Array(SIZES[scheme].seed).fill(7);

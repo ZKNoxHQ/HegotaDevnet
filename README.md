@@ -23,6 +23,30 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v23 : Ledger en Bluetooth, clés logicielles = clés de l'app Ledger
+
+- **Bluetooth** : le front parle au Ledger en USB (WebHID) ou en Bluetooth (Web Bluetooth,
+  `@ledgerhq/hw-transport-web-ble`), au choix, pour le signer HybridSigner (étape 1) comme pour le sideload (onglet
+  Ledger apps). Chrome / Edge (desktop ou Android), https ou localhost ; Nano X, Nano Gen5 (Apex P), Stax, Flex (pas
+  le Nano S Plus). Le mode recovery (custom CA) reste en USB. Sur Linux, Chrome peut demander
+  `chrome://flags/#enable-experimental-web-platform-features`. Non testé ici sur un vrai appareil (pas de Bluetooth
+  dans le conteneur).
+- **Même dérivation que l'app** : les signers logiciels partent d'une seed phrase BIP-39 et dérivent comme
+  HybridSigner (`sdk/src/hybrid-soft.ts`, `hybridSoftSeed` / `hybridSoftSigner`) : SLIP-10 ed25519 durci, labels
+  `ML-DSA-65 seed`, `Falcon-1024 seed`, `SHRINCS seed` (+ `ZKNOX-SHRINCS` / `ZKNOX-ETHSHRINCS`). Même phrase et même
+  chemin => même clé, même pkHash, même compte que le Ledger. Falcon : le keygen et le signer de l'app (c-fn-dsa-alt)
+  compilés en WebAssembly (`sdk/tools/falcon-wasm/`, 110 KB), car le keygen de noble étend la graine autrement ;
+  vérifié : la phrase « yellow ×12 » donne le pkHash du vecteur Ledger `0xa107b6f6…` (test SDK + Chrome).
+  HSS reste aléatoire (clé tirée par l'appareil, non dérivable).
+- **Chemins** : par défaut ceux de l'app (ML-DSA `m/44'/60'/0'/0/0`, Falcon `m/44'/9004'/0'/0/0`, SHRINCS/ETHSHRINCS
+  `m/44'/9005'/0'/0'/slot'`), modifiables seulement dans « Advanced » (replié).
+- **Phrase** : celle des clés PQ (`pqh.secret.pqMnemonic`), sinon celle du wallet de test (une phrase pour l'adresse
+  ECDSA et les clés PQ, comme un Ledger). Quick start ML-DSA-65 dérive de cette phrase (plus de seed hex). L'ancienne
+  seed hex reste dans « Advanced » pour retrouver les clés v22 et avant.
+- **SHRINCS / ETHSHRINCS dérivés** : une seule entrée par clé dans le keystore ; supprimer une clé dérivée garde son
+  compteur (masqué) et la re-dériver le reprend ; une clé inconnue démarre en stateless sauf si l'on coche « never
+  signed ». Ne jamais signer avec la même clé à la fois sur le Ledger et dans le navigateur.
+
 ## v21 : ETHSHRINCS sur Ledger (HybridSigner 0.2.0)
 
 - App : `patches/hybridsigner-ethshrincs.patch` pour ZKNoxHQ/HybridSigner (base ccdac19, `git am`). ETHSHRINCS = PQ id

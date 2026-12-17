@@ -69,7 +69,8 @@ paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API lev
 `src/test/sideload.test.ts` vérifie que le flux d'APDU chiffrés est identique octet pour octet à celui de ledgerblue
 (vecteurs régénérables : `src/test/gen/sideload_fixture.mjs` puis `sideload_ref.py` dans un venv avec `pip install ledgerblue`).
 
-- Appareil déverrouillé, sur le dashboard ; WebHID (Chrome/Edge). L'appareil demande d'autoriser le manager inconnu et
+- Appareil déverrouillé, sur le dashboard ; USB (WebHID) ou Bluetooth (Web Bluetooth, Nano X / Gen5 / Stax / Flex,
+  plus lent) au choix, Chrome/Edge (`src/lib/transport.ts`, choix mémorisé). Mode recovery (custom CA) : USB seulement. L'appareil demande d'autoriser le manager inconnu et
   marque l'app comme non authentique (normal pour un sideload), sauf avec une custom CA enrôlée.
 - Binaires : `npm run import-ledger-app -w front -- <repo de l'app> falcon1024` (ou `ecml`, `shrincs`, `hss`) après `make TARGET=nanos2|stax|flex`,
   copie `build/<target>/bin/app.hex`, `app.map` et `app_load_params.json` s'il existe dans `public/apps/<id>/<appareil>/` et met
@@ -83,6 +84,15 @@ paramètres : .hex, app.map pour Data Size / Install Params Size, flags, API lev
   `bin/app.apdu` du SDK.
 - Custom CA (mode recovery) : « Enroll test CA » enrôle la clé publique G (clé privée 1, publique : devnet seulement) ;
   cocher ensuite « use the ZKNOX test custom CA » pour charger et signer avec elle.
+
+## Clés logicielles = clés de l'app Ledger (v23)
+
+Étape 1, signer logiciel : une seed phrase (12 à 24 mots, affichée : devnet) au lieu d'une seed hex ; la clé dérive
+comme dans HybridSigner (`src/lib/pqphrase.ts` -> SDK `hybridSoftSigner` / `hybridSoftSeed`), sur le chemin par défaut
+de l'app. « Advanced » (replié) : chemin, slot SHRINCS, et l'ancienne seed hex (clés v22 et avant, keygen noble). La
+même phrase dans un Ledger donne la même clé (même compte). SHRINCS/ETHSHRINCS : « Derive from the seed phrase »
+crée l'entrée du keystore (une seule par clé, compteur conservé après suppression, voir `deriveKey` dans
+`src/lib/keystore.ts`). Ledger : USB ou Bluetooth (`components/LedgerLink.tsx`).
 
 ## Ergonomie (v18)
 
@@ -98,6 +108,17 @@ un clic) ; **gas payer de session** : une clé ECDSA saisie une fois (ou wallet 
 relayer, en mémoire seulement ; **route d'envoi automatique** (8141 directe pour SHRINCS / ETHSHRINCS, sinon 8141
 sponsorisée), les autres sous « Other routes » ; retirés : le déploiement d'un PQAccount par utilisateur (12 M gas) et
 les scheme ids éditables (valeurs fixes 1 à 6).
+
+v22 : **wallet Ethereum de session** en tête de l'onglet Wallet (carte « Ethereum wallet », `components/Wallet.tsx`,
+`lib/wallet.ts`). « Connect wallet » d'abord : wallets injectés découverts par EIP-6963 (icône fournie par le wallet),
+Rabby et MetaMask toujours listés (lien d'installation s'ils sont absents, icônes `src/assets/wallets/`, MIT,
+@web3icons/core), repli sur `window.ethereum`. Bouton « Switch / add the network » (EIP-3085) si le wallet est sur une
+autre chaîne. Sinon **wallet de test** : mnemonic BIP-39 de 12 mots, adresse `m/44'/60'/0'/0/0`, **affichée à l'écran**
+et mémorisée en clair dans localStorage (`pqh.secret.mnemonic`, devnet seulement), restaurée au rechargement, « forget »
+en deux clics. Clé privée ou mnemonic importés à la main : en mémoire seulement. L'adresse connectée est affichée dans
+la barre du haut et dans la carte (solde, lien explorer). Lien **« Need Hegota ETH? »** vers
+`https://faucet.hegota-devnet-0.ethpandaops.io` (`FAUCET_URL` dans `config.ts`). L'EOA jetable de l'onboarding 8141
+délégué vient aussi d'une mnemonic fraîche, affichée dans les étapes (sa clé ECDSA est désactivée ensuite).
 
 ## SHRINCS, ETHSHRINCS et HSS (schémas 3, 6 et 4, signatures à état)
 

@@ -46,6 +46,9 @@ export const UPSTREAM_RPC_URL = "https://rpc.hegota-devnet-0.ethpandaops.io";
  */
 export const PROXY_RPC_PATH = "/rpc";
 
+/** hegota-devnet-0 faucet (ethpandaops naming: faucet.<devnet>.ethpandaops.io). */
+export const FAUCET_URL = "https://faucet.hegota-devnet-0.ethpandaops.io";
+
 export const DEFAULT_CONFIG: AppConfig = {
   mode: "default",
   rpcUrl: PROXY_RPC_PATH,

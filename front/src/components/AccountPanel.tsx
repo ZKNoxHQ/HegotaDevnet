@@ -4,7 +4,8 @@ import { explorerAddress, type AppConfig } from "../config";
 import { evmAddressSync, type AccountState, type Chain, type EvmSigner } from "../lib/chain";
 import { delegate7702, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
 import type { Backend } from "../lib/types";
-import { EcdsaPicker, Field, More, PayerPicker, Section, StepsView, usePayer, useRunner, Warn } from "./common";
+import { EcdsaPicker, Field, More, Section, StepsView, usePayer, useRunner, Warn } from "./common";
+import { PayerPicker, walletLabel } from "./Wallet";
 
 interface Props {
   backend: Backend;
@@ -111,6 +112,7 @@ function Onboard8141(props: { backend: Backend; chainId: number | null; config: 
 }
 
 function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo; onAccount: (a: AccountInfo) => void }) {
+  const { payer } = usePayer();
   const [eoa, setEoa] = useState<EvmSigner | null>(null);
   const r = useRunner();
   return (
@@ -121,7 +123,23 @@ function Delegate7702(props: { config: AppConfig; chain: Chain; info: SignerInfo
         transaction (<code>msg.sender == address(this)</code>). Injected wallets usually do not expose 7702 authorization signing: the
         "ECDSA private key" option is the most reliable. The key stays in memory.
       </More>
-      <EcdsaPicker id="eoa" value={eoa} onChange={setEoa} allowInjected />
+      {payer && eoa !== payer && (
+        <p className="row">
+          <button type="button" className="secondary" onClick={() => setEoa(payer)}>
+            Use the connected wallet ({walletLabel(payer)} {evmAddressSync(payer)})
+          </button>
+        </p>
+      )}
+      {eoa && eoa === payer ? (
+        <p className="payer">
+          EOA: <span className="mono">{evmAddressSync(eoa)}</span> <span className="muted">({walletLabel(eoa)})</span>{" "}
+          <button type="button" className="link" onClick={() => setEoa(null)}>
+            use another key
+          </button>
+        </p>
+      ) : (
+        <EcdsaPicker id="eoa" value={eoa} onChange={setEoa} allowInjected />
+      )}
       <div className="row">
         <button
           type="button"

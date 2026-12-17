@@ -5,7 +5,8 @@ import type { Chain } from "../lib/chain";
 import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
 import { DIRECT_8141, MAX_VERIFY_GAS, SIZES } from "../lib/sizes";
 import type { Backend } from "../lib/types";
-import { Field, More, PayerPicker, Section, StepsView, usePayer, useRunner, Warn } from "./common";
+import { Field, More, Section, StepsView, usePayer, useRunner, Warn } from "./common";
+import { PayerPicker } from "./Wallet";
 
 interface Props {
   backend: Backend;

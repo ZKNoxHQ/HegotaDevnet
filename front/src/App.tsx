@@ -7,6 +7,8 @@ import { NetworkPanel } from "./components/NetworkPanel";
 import { SendPanel } from "./components/SendPanel";
 import { SideloadPanel } from "./components/SideloadPanel";
 import { SignerPanel } from "./components/SignerPanel";
+import { WalletCard, WalletPill } from "./components/Wallet";
+import { restoreTestWallet } from "./lib/wallet";
 import { activeConfig, loadConfig, saveConfig, type AppConfig } from "./config";
 import { loadBackend } from "./lib/backend";
 import { createRpcChain, fetchChainId, type Chain, type EvmSigner } from "./lib/chain";
@@ -24,7 +26,8 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
   const [info, setInfo] = useState<SignerInfo | null>(null);
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const mockChain = useMemo(() => createMockChain(), []);
-  const [payer, setPayer] = useState<EvmSigner | null>(null);
+  // the generated test wallet (mnemonic in localStorage) comes back after a reload; injected wallets reconnect by hand
+  const [payer, setPayer] = useState<EvmSigner | null>(() => restoreTestWallet());
   const payerCtx = useMemo(() => ({ payer, setPayer }), [payer]);
   const [tab, setTabState] = useState<Tab>(() => tabOfHash(globalThis.location?.hash ?? ""));
   const setTab = useCallback((t: Tab) => {
@@ -79,7 +82,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
   return (
     <>
     <PayerContext.Provider value={payerCtx}>
-    <TopBar chainId={chainId} chainError={chainError} mock={backend.mock} tab={tab} onTab={setTab} />
+    <TopBar chainId={chainId} chainError={chainError} mock={backend.mock} tab={tab} onTab={setTab} wallet={<WalletPill onOpen={() => setTab("wallet")} />} />
     <main className="app" id="top">
       {backend.mock && (
         <Warn level="danger">
@@ -105,8 +108,9 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
           <h1>
             Deploy a <span className="grad">post-quantum</span> account
           </h1>
-          <p className="muted">Pick a PQ signer, create the account, send transactions. EIP-8141 frame tx or EIP-7702 delegation.</p>
+          <p className="muted">Connect a wallet that pays the gas, pick a PQ signer, create the account, send transactions. EIP-8141 frame tx or EIP-7702 delegation.</p>
         </header>
+        <WalletCard chain={chain} chainId={chainId} config={effective} />
         {!account && (
           <>
             <QuickStart backend={backend} chain={chain} chainId={chainId} config={effective} onSigner={setInfo} onAccount={setAccount} />
@@ -136,7 +140,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         <SideloadPanel />
       </div>
       <footer className="muted">
-        <p>Secrets: ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only); SHRINCS / HSS keys and their counters in the browser keystore (IndexedDB).</p>
+        <p>Secrets: the generated test wallet mnemonic in plain text in localStorage (devnet only), imported ECDSA keys in memory only; PQ seed in memory, or in plain text in localStorage if you tick "remember" (devnet only); SHRINCS / HSS keys and their counters in the browser keystore (IndexedDB).</p>
         <p className="footer-brand">ZKNOX · Hegota Bunker · ETHDILITHIUM / ETHFALCON / SHRINCS / HSS verifiers</p>
       </footer>
     </main>

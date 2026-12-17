@@ -13,6 +13,8 @@ import {
 } from "../lib/sideload";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { Field, StepsView, useRunner, Warn } from "./common";
+import { BleHint, LinkPicker } from "./LedgerLink";
+import { loadLink, openLedgerTransport, LINK_LABEL, type LedgerLink } from "../lib/transport";
 
 interface CatalogBuild {
   hex: string;
@@ -34,6 +36,7 @@ interface Conn {
   close: () => Promise<void>;
   targetId: number;
   version: string;
+  link: LedgerLink;
 }
 
 interface Params {
@@ -60,15 +63,14 @@ function fromLoadParams(j: Record<string, unknown>, p: Params): Params {
 
 const int = (v: string) => (/^(0x[0-9a-f]+|\d+)$/i.test(v.trim()) ? Number(v.trim()) : NaN);
 
-async function connectDashboard(): Promise<Conn> {
-  if (!("hid" in navigator)) throw new Error("WebHID unavailable: use Chrome or Edge, over https or on localhost");
-  const { default: TransportWebHID } = await import("@ledgerhq/hw-transport-webhid");
-  const transport = await TransportWebHID.create();
+/** Dashboard link over USB (WebHID) or Bluetooth (Web Bluetooth): the sideloading APDUs are the same. */
+async function connectDashboard(link: LedgerLink): Promise<Conn> {
+  const transport = await openLedgerTransport(link);
   transport.setExchangeTimeout(300_000); // on-device confirmations
   const dev: ApduDevice = { exchange: async (apdu) => new Uint8Array(await transport.exchange(Buffer.from(apdu))) };
   try {
     const { targetId, version } = await getDashboardVersion(dev);
-    return { dev, close: () => transport.close(), targetId, version };
+    return { dev, close: () => transport.close(), targetId, version, link };
   } catch (e) {
     await transport.close();
     throw e;
@@ -83,6 +85,7 @@ async function fetchText(path: string): Promise<string> {
 
 export function SideloadPanel() {
   const [conn, setConn] = useState<Conn | null>(null);
+  const [link, setLink] = useState<LedgerLink>(() => loadLink());
   const [connErr, setConnErr] = useState<string>();
   const [catalog, setCatalog] = useState<CatalogApp[]>([]);
   const [testCa, setTestCa] = useState(false);
@@ -112,7 +115,7 @@ export function SideloadPanel() {
     await conn?.close();
     setConn(null);
     try {
-      setConn(await connectDashboard());
+      setConn(await connectDashboard(link));
     } catch (e) {
       setConnErr((e as Error).message);
     }
@@ -215,20 +218,25 @@ export function SideloadPanel() {
         <span className="num">HW</span> Ledger apps (sideload)
       </h2>
       <p className="muted">
-        Install the PQ signer apps on a Ledger straight from this page, without Ledger Live (WebHID, Chrome or Edge). Device unlocked,
+        Install the PQ signer apps on a Ledger straight from this page, without Ledger Live, over USB or Bluetooth (Chrome or Edge). Device unlocked,
         on the dashboard, no app open. The device asks to allow the unknown manager and shows the app as non-genuine: that is expected
         for a sideloaded app.
       </p>
+      <LinkPicker name="sideload-link" value={link} onChange={setLink} />
+      {link === "ble" && <BleHint />}
       <div className="row">
         <button type="button" onClick={() => void connect()}>
-          {conn ? "Reconnect device" : "Connect device (dashboard)"}
+          {conn ? "Reconnect device" : `Connect device (dashboard, ${LINK_LABEL[link]})`}
         </button>
         {conn && (
           <span className="mono">
-            {deviceName(conn.targetId)} · OS {conn.version}
+            {deviceName(conn.targetId)} · OS {conn.version} · {LINK_LABEL[conn.link]}
           </span>
         )}
       </div>
+      {conn?.link === "ble" && (
+        <p className="hint">Bluetooth is slower than USB: an install can take several minutes. Keep the page open and the device close.</p>
+      )}
       {connErr && <Warn level="danger">{connErr}</Warn>}
 
       <h3>ZKNOX apps</h3>
@@ -328,8 +336,8 @@ export function SideloadPanel() {
           </button>
         </div>
         <Warn>
-          Custom CA: start the device in recovery mode (hold the right button / top-left corner while plugging it in), connect, then
-          enroll. The test CA private key is public (= 1): anyone can then sign apps that your device will trust. Devnet devices only.
+          Custom CA: start the device in recovery mode (hold the right button / top-left corner while plugging it in), connect over
+          USB (recovery mode has no Bluetooth), then enroll. The test CA private key is public (= 1): anyone can then sign apps that your device will trust. Devnet devices only.
         </Warn>
         <div className="row">
           <input value={caName} onChange={(e) => setCaName(e.target.value)} placeholder="CA name shown on the device" />

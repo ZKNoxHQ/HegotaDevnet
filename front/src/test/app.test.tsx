@@ -12,10 +12,11 @@ describe("App (mock)", () => {
     expect(screen.getByText(/Mock mode/)).toBeTruthy();
     await waitFor(() => expect(screen.getByText("Chain id").nextSibling?.textContent).toMatch(/^\d+$/));
     fireEvent.click(screen.getByRole("button", { name: "Generate" }));
-    fireEvent.click(screen.getByRole("button", { name: "Use this seed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use this seed phrase" }));
     await screen.findByText("pkHash");
     expect(screen.getByText(/38,112 bytes/)).toBeTruthy();
-    expect(screen.getByText(/Devnet only: the seed/)).toBeTruthy();
+    expect(screen.getByText(/Devnet only: the seed phrase/)).toBeTruthy();
+    expect(screen.getByText("m/44'/60'/0'/0/0", { selector: "td" })).toBeTruthy(); // HybridSigner path
   });
 
   it("onglets : Wallet par défaut, Network & contracts et Ledger apps à part", async () => {

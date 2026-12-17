@@ -37,6 +37,15 @@ export interface SdkApi {
   ledgerHssSigner?(transport: LedgerTransport, opts?: { onStep?: (done: number, total: number, job: "keygen" | "renew") => void; onConfirmationRequest?: (hash: Uint8Array) => void }): HssDeviceSigner;
   /** HybridSigner Ledger app (one app for every scheme; replaces the four single-scheme apps). */
   ledgerHybridSigner?(transport: LedgerTransport, scheme: Scheme, opts?: HybridLedgerOptions): HybridDeviceSigner;
+  /** BIP-39 seed (64 B) of a seed phrase, no passphrase. */
+  mnemonicToBip39Seed?(mnemonic: string): Uint8Array;
+  /**
+   * Key seed of the HybridSigner Ledger app for `scheme` on `path` (32 B ML-DSA / Falcon, 48 B SHRINCS family): the
+   * software signer then holds the SAME key as a Ledger restored with the same seed phrase.
+   */
+  hybridSoftSeed?(bip39Seed: Uint8Array, scheme: Exclude<Scheme, "hss">, path?: string): Uint8Array;
+  /** Software signer with the HybridSigner key (Falcon: the device keygen and signer compiled to WebAssembly). */
+  hybridSoftSigner?(bip39Seed: Uint8Array, scheme: "mldsa65" | "mldsa65p" | "falcon1024", opts?: { path?: string }): Promise<PQSigner>;
   toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array;
   toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array;
   pkHash(verifierPk: Uint8Array): Hex;
@@ -190,7 +199,7 @@ export interface Backend {
 export interface Step {
   label: string;
   value: string;
-  kind?: "info" | "hash" | "warn" | "error" | "ok" | "json" | "link";
+  kind?: "info" | "hash" | "warn" | "error" | "ok" | "json" | "link" | "secret";
   href?: string;
 }
 export type StepFn = (s: Step) => void;

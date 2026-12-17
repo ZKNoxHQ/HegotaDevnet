@@ -16,13 +16,17 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { resolveRpcUrl } from "../config";
+import { switchToHegota } from "./wallet";
 import { PQ_ACCOUNT_ABI, PQ_ACCOUNT_VIEWS } from "./account";
 import type { Fees } from "./types";
 
-/** Signataire ECDSA : clé saisie (en mémoire) ou wallet injecté EIP-1193. */
+/**
+ * ECDSA signer: a local key (generated test wallet from a mnemonic, or a key / mnemonic imported by hand) or an
+ * injected EIP-1193 wallet.
+ */
 export type EvmSigner =
-  | { kind: "local"; privateKey: Hex }
-  | { kind: "injected"; address: Address; provider: EIP1193Provider };
+  | { kind: "local"; privateKey: Hex; mnemonic?: string; source?: "generated" | "imported" }
+  | { kind: "injected"; address: Address; provider: EIP1193Provider; name?: string; icon?: string };
 
 export interface FrameReceipt {
   status: Hex;
@@ -158,9 +162,9 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
         }
       }
       try {
-        await signer.provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${chainId.toString(16)}` }] });
+        await switchToHegota(signer.provider, chainId);
       } catch {
-        /* le wallet peut ne pas connaître la chaîne : on tente quand même */
+        /* user refused or unknown method: try anyway, the wallet will say if it is on another chain */
       }
       return wallet.sendTransaction({ account: signer.address, chain, to: req.to ?? null, data: req.data, value: req.value });
     },
