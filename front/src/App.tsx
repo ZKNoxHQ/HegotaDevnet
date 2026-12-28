@@ -113,7 +113,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         </header>
         <WalletCard chain={chain} chainId={chainId} config={effective} />
         <Stepper done={[info !== null, account !== null, false]} />
-        <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} keyDataFactory={effective.keyDataFactory} />
+        <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} slabRegistry={effective.verifiers.mldsa65p.relayVerifier} mldsa65pLayout={effective.mldsa65pLayout} />
         <AccountPanel backend={backend} chainId={chainId} config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
         <SendPanel backend={backend} config={effective} chain={chain} chainId={chainId} info={info} account={account} />
       </div>

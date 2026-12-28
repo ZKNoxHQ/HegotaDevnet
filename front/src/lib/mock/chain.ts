@@ -2,8 +2,8 @@
  * Chaîne simulée en mémoire : nonces, code (délégations 7702, clones), reçus avec frameReceipts.
  * Ne vérifie aucune signature.
  */
-import { keyDataAddress } from "../keydata";
-import { concat, decodeFunctionData, getContractAddress, keccak256, parseAbi, toFunctionSelector, type Address, type Hex } from "viem";
+import { SLAB_REGISTRY_ABI, slabAddress } from "../keydata";
+import { decodeFunctionData, getContractAddress, keccak256, toFunctionSelector, type Address, type Hex } from "viem";
 import { evmAddressSync, type Chain, type RawReceipt } from "../chain";
 
 export const MOCK_CHAIN_ID = 7_011_893_082; // valeur arbitraire pour le mock
@@ -13,7 +13,10 @@ const RELAY_SELECTOR = toFunctionSelector(
 );
 
 const INIT_SELECTOR = toFunctionSelector("function initialize(uint8,bytes32,address,address)");
-const DEPOSIT_SELECTOR = toFunctionSelector("function deposit(bytes)");
+const SLAB_SELECTORS = ["function deployCode(bytes)", "function register(address)"].map((f) => toFunctionSelector(f));
+/** mock verifiers are all ZKNOX_mldsa_wire: the code holds the verifier65() selector */
+const WIRE_CODE = toFunctionSelector("function verifier65()");
+const mockInstance = (registry: Address, root: Address): Address => `0x${keccak256(`0x${registry.slice(2)}${root.slice(2)}`).slice(-40)}`;
 const DISABLE_SELECTOR = toFunctionSelector("function disableEcdsa()");
 export const MOCK_FRAME_OPS: Address = "0x00000000000000000000000000000000000f0a05";
 
@@ -25,7 +28,12 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
   const receipts = new Map<Hex, RawReceipt>();
   const relayNonces = new Map<string, bigint>();
   /** scheme / pkHash connus après un initialize ou un déploiement (décodés du calldata). */
-  const accounts = new Map<string, { scheme: number; pkHash: Hex }>();
+  const accounts = new Map<string, { scheme: number; pkHash: Hex; relayVerifier: Address }>();
+  const known = (scheme: number, pkHash: Hex, relayWord: string) => {
+    const relayVerifier = `0x${relayWord.slice(-40)}` as Address;
+    if (scheme === 1) code.set(relayVerifier.toLowerCase(), WIRE_CODE);
+    return { scheme, pkHash, relayVerifier };
+  };
   let block = 1000n;
 
   const bump = (a: Address) => {
@@ -45,22 +53,23 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
     getCode: async (a) => code.get(a.toLowerCase()) ?? "0x",
     readRelayNonce: async (a) => relayNonces.get(a.toLowerCase()) ?? 0n,
     readFrameOps: async () => MOCK_FRAME_OPS,
+    readSlabInstance: async (registry, root) => mockInstance(registry, root),
     async readAccountState(a) {
       const k = a.toLowerCase();
       const st = accounts.get(k);
-      return { code: code.get(k) ?? "0x", scheme: st?.scheme ?? null, pkHash: st?.pkHash ?? null, relayNonce: relayNonces.get(k) ?? 0n, balance: 10n ** 18n };
+      return { code: code.get(k) ?? "0x", scheme: st?.scheme ?? null, pkHash: st?.pkHash ?? null, relayNonce: relayNonces.get(k) ?? 0n, relayVerifier: st?.relayVerifier ?? null, balance: 10n ** 18n };
     },
     async sendRawTransaction(raw) {
       if (!raw.startsWith("0x06")) throw new Error("mock: only type 0x06 is accepted by eth_sendRawTransaction");
       const hash = keccak256(raw);
       const len = (raw.length - 2) / 2;
       if (raw.slice(4, 10) === "0b0a4d") {
-        // onboarding (mock/frametx.ts): 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme ‖ pkHash ‖ proof
+        // onboarding (mock/frametx.ts): 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme ‖ pkHash ‖ relayVerifier ‖ proof
         const account = `0x${raw.slice(10, 50)}`.toLowerCase();
         const impl = `0x${raw.slice(50, 90)}`;
         bump(account as Address);
         code.set(account, `0xef0101${impl.slice(2)}` as Hex);
-        accounts.set(account, { scheme: parseInt(raw.slice(90, 92), 16), pkHash: `0x${raw.slice(92, 156)}` as Hex });
+        accounts.set(account, known(parseInt(raw.slice(90, 92), 16), `0x${raw.slice(92, 156)}`, raw.slice(156, 196)));
         const g = [4_000n, 100n, 9_100n, 54_722n];
         const st = [0n, 0n, 35_190n, 391_680n];
         const frames = g.map((x, i) => ({ status: "0x1" as Hex, gasUsed: hex(x + st[i]), executionGasUsed: hex(x), stateGasUsed: hex(st[i]), logs: [] }));
@@ -132,11 +141,11 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
         contractAddress = getContractAddress({ from, nonce });
         // Constructeur PQAccount(frameOps, scheme, pkHash, relayVerifier, proofVerifier) : 5 mots en fin de data.
         const args = req.data.slice(-5 * 64);
-        accounts.set(contractAddress.toLowerCase(), { scheme: Number(BigInt(`0x${args.slice(64, 128)}`)), pkHash: `0x${args.slice(128, 192)}` });
+        accounts.set(contractAddress.toLowerCase(), known(Number(BigInt(`0x${args.slice(64, 128)}`)), `0x${args.slice(128, 192)}`, args.slice(192, 256)));
         code.set(contractAddress.toLowerCase(), "0x608060405200");
       }
       if (req.to && req.data.slice(0, 10) === INIT_SELECTOR) {
-        accounts.set(req.to.toLowerCase(), { scheme: Number(BigInt(`0x${req.data.slice(10, 74)}`)), pkHash: `0x${req.data.slice(74, 138)}` });
+        accounts.set(req.to.toLowerCase(), known(Number(BigInt(`0x${req.data.slice(10, 74)}`)), `0x${req.data.slice(74, 138)}`, req.data.slice(138, 202)));
       }
       if (req.to && req.data.slice(0, 10) === DISABLE_SELECTOR) {
         const k = req.to.toLowerCase();
@@ -144,10 +153,12 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
         if (!cur?.startsWith("0xef0100")) throw new Error("mock: disableEcdsa on a non-delegated account");
         code.set(k, `0xef0101${cur.slice(8)}` as Hex);
       }
-      // KeyDataFactory.deposit(bytes) (ML-DSA-65p) : crée le contrat de données à son adresse CREATE2
-      if (req.to && req.data.slice(0, 10) === DEPOSIT_SELECTOR) {
-        const [chunk] = decodeFunctionData({ abi: parseAbi(["function deposit(bytes data)"]), data: req.data }).args as [Hex];
-        code.set(keyDataAddress(req.to, chunk).toLowerCase(), concat(["0x00", chunk]));
+      // registre des clés ML-DSA-65p compilées : deployCode crée un contrat à son adresse CREATE2, register l'instance
+      if (req.to && SLAB_SELECTORS.includes(req.data.slice(0, 10) as Hex)) {
+        const { functionName, args } = decodeFunctionData({ abi: SLAB_REGISTRY_ABI, data: req.data });
+        const x = args[0] as Hex;
+        if (functionName === "deployCode") code.set(slabAddress(req.to, x).toLowerCase(), x);
+        else code.set(mockInstance(req.to, x).toLowerCase(), "0x363d");
       }
       // executeRelayed : incrémente le nonce relayer du compte cible
       if (req.to && req.data.slice(0, 10) === RELAY_SELECTOR) {

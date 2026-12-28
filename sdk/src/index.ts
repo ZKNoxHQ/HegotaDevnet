@@ -94,6 +94,8 @@ export {
   type HssDeviceOptions,
 } from "./hss-signer.js";
 export { MLDSA65, mldsa65VerifierPk } from "./mldsa65.js";
+export { mldsa65WirePk, MLDSA65_WIRE_DEFAULT_BLOCKS, MLDSA65_WIRE_MAX_BLOCKS } from "./mldsa65wire.js";
+export { mldsa65pCompile, mldsa65pRoot, MLDSA65P_LAYOUTS, type Mldsa65pLayout, type Mldsa65pPrograms } from "./mldsa65slab.js";
 export {
   FALCON1024,
   falconDecodeNistPk,

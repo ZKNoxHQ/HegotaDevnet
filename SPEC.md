@@ -43,6 +43,7 @@ SHA-256/192). Schéma à état : 1024 signatures par clé, compteur tenu par le 
   `key(32) ‖ msg(32) ‖ proof` avec `key = pkHash`, `proof = verifierPk ‖ verifierSig` ; revert si invalide.
 - `PQAccount` (un seul code, sert de compte déployé 8141 ET de délégué 7702) :
   - storage namespacé ERC-7201 : `scheme`, `pkHash`, `relayVerifier` (ERC-7913), `proofVerifier` (8141), `relayNonce`.
+  - v28 : pour le scheme 1, le vérifieur peut renvoyer un second mot (hash de la clé étendue), comparé à `pkHash`.
   - `initialize(uint8 scheme, bytes32 pkHash, address relayVerifier, address proofVerifier)` : une fois,
     `msg.sender == address(this)` (7702 : l'EOA s'appelle elle-même dans sa tx type 4) ou via factory/constructeur.
   - `verify()` (frame VERIFY) : `HASCLAIM(proofVerifier, pkHash, TXPARAM(sig hash))` sinon revert ; `APPROVE(scope)`.

@@ -18,6 +18,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { resolveRpcUrl } from "../config";
 import { switchToHegota } from "./wallet";
 import { PQ_ACCOUNT_ABI, PQ_ACCOUNT_VIEWS } from "./account";
+import { SLAB_REGISTRY_ABI } from "./keydata";
 import type { Fees } from "./types";
 
 /**
@@ -53,6 +54,8 @@ export interface AccountState {
   scheme: number | null;
   pkHash: Hex | null;
   relayNonce: bigint | null;
+  /** ERC-7913 verifier the account calls (null: unreadable) */
+  relayVerifier: Address | null;
   balance: bigint;
 }
 
@@ -60,6 +63,8 @@ export interface EvmTxRequest {
   to?: Address;
   data: Hex;
   value?: bigint;
+  /** gas limit; default: eth_estimateGas */
+  gas?: bigint;
   /** Si présent : tx type 4, autorisation 7702 signée par l'EOA vers ce contrat (executor = self). */
   delegateTo?: Address;
 }
@@ -75,10 +80,13 @@ export interface Chain {
   readRelayNonce(account: Address): Promise<bigint | null>;
   /** frameOps() de l'implémentation PQAccount (argument du constructeur d'un compte dédié). */
   readFrameOps(impl: Address): Promise<Address>;
+  /** Address of the per-key instance of a compiled ML-DSA-65p key (ZKNOX_mldsa65p_slab_7913.instanceOf). */
+  readSlabInstance(registry: Address, root: Address): Promise<Address>;
   /** État PQAccount lisible (null si le getter échoue : pas de code, pas initialisé…). */
   readAccountState(account: Address): Promise<AccountState>;
   sendRawTransaction(raw: Hex): Promise<Hex>;
-  waitForReceipt(hash: Hex, timeoutMs?: number): Promise<RawReceipt>;
+  /** `frames`: 0x06 tx, whose receipt is asked again for up to 45 s while the RPC omits its frameReceipts. */
+  waitForReceipt(hash: Hex, opts?: { timeoutMs?: number; frames?: boolean }): Promise<RawReceipt>;
   evmAddress(signer: EvmSigner): Promise<Address>;
   sendEvmTx(signer: EvmSigner, req: EvmTxRequest): Promise<Hex>;
 }
@@ -116,25 +124,31 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
       }
     },
     readFrameOps: (impl) => client.readContract({ address: impl, abi: PQ_ACCOUNT_VIEWS, functionName: "frameOps" }),
+    readSlabInstance: (registry, root) => client.readContract({ address: registry, abi: SLAB_REGISTRY_ABI, functionName: "instanceOf", args: [root] }),
     async readAccountState(account) {
       const opt = <T,>(p: Promise<T>) => p.catch(() => null);
-      const [code, scheme, pkHash, relayNonce, balance] = await Promise.all([
+      const [code, scheme, pkHash, relayNonce, relayVerifier, balance] = await Promise.all([
         client.getCode({ address: account }).then((c) => c ?? "0x"),
         opt(client.readContract({ address: account, abi: PQ_ACCOUNT_VIEWS, functionName: "scheme" })),
         opt(client.readContract({ address: account, abi: PQ_ACCOUNT_VIEWS, functionName: "pkHash" })),
         opt(client.readContract({ address: account, abi: PQ_ACCOUNT_ABI, functionName: "relayNonce" })),
+        opt(client.readContract({ address: account, abi: PQ_ACCOUNT_VIEWS, functionName: "relayVerifier" })),
         client.getBalance({ address: account }),
       ]);
-      return { code: code as Hex, scheme, pkHash, relayNonce, balance };
+      return { code: code as Hex, scheme, pkHash, relayNonce, relayVerifier, balance };
     },
     sendRawTransaction: (raw) => client.request({ method: "eth_sendRawTransaction", params: [raw] }),
-    async waitForReceipt(hash, timeoutMs = 180_000) {
+    async waitForReceipt(hash, { timeoutMs = 180_000, frames = false } = {}) {
       const start = Date.now();
+      let incomplete: { receipt: RawReceipt; since: number } | undefined;
       while (Date.now() - start < timeoutMs) {
         const r = (await client.request({ method: "eth_getTransactionReceipt", params: [hash] } as never)) as RawReceipt | null;
-        if (r) return r;
-        await new Promise((res) => setTimeout(res, 1_500));
+        if (r && (!frames || r.frameReceipts?.length)) return r;
+        if (r) incomplete ??= { receipt: r, since: Date.now() };
+        if (incomplete && Date.now() - incomplete.since >= 45_000) break;
+        await new Promise((res) => setTimeout(res, incomplete ? 3_000 : 1_500));
       }
+      if (incomplete) return incomplete.receipt;
       throw new Error(`no receipt for ${hash} after ${timeoutMs / 1000} s`);
     },
     evmAddress: async (s) => evmAddressSync(s),
@@ -146,7 +160,7 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
           const authorization = await wallet.signAuthorization({ account, contractAddress: req.delegateTo, executor: "self" });
           return wallet.sendTransaction({ account, chain, to: req.to, data: req.data, value: req.value, authorizationList: [authorization] });
         }
-        return wallet.sendTransaction({ account, chain, to: req.to ?? null, data: req.data, value: req.value });
+        return wallet.sendTransaction({ account, chain, to: req.to ?? null, data: req.data, value: req.value, gas: req.gas });
       }
       const wallet = createWalletClient({ account: signer.address, chain, transport: custom(signer.provider) });
       if (req.delegateTo) {
@@ -166,7 +180,7 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
       } catch {
         /* user refused or unknown method: try anyway, the wallet will say if it is on another chain */
       }
-      return wallet.sendTransaction({ account: signer.address, chain, to: req.to ?? null, data: req.data, value: req.value });
+      return wallet.sendTransaction({ account: signer.address, chain, to: req.to ?? null, data: req.data, value: req.value, gas: req.gas });
     },
   };
 }

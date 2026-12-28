@@ -40,7 +40,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
   const setVerifier = (s: Scheme, k: "relayVerifier" | "proofVerifier", v: string) =>
     setDraft({ ...draft, verifiers: { ...draft.verifiers, [s]: { ...draft.verifiers[s], [k]: v } } });
 
-  const invalid = [draft.pqAccountImpl, draft.keyDataFactory, ...SCHEMES.flatMap((s) => [draft.verifiers[s].relayVerifier, draft.verifiers[s].proofVerifier])].some(
+  const invalid = [draft.pqAccountImpl, ...SCHEMES.flatMap((s) => [draft.verifiers[s].relayVerifier, draft.verifiers[s].proofVerifier])].some(
     (a) => a !== "" && !isAddress(a),
   );
 
@@ -110,19 +110,19 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       ) : (
         <p className="hint">No <code>contracts/deployments/&lt;chain id&gt;.json</code> for this network in this build: enter the addresses.</p>
       )}
-      <Field label="PQAccount implementation (8141 account and 7702 delegate; V6 accepts every scheme, ETHSHRINCS included; V5 all but ETHSHRINCS)">
+      <Field label="PQAccount implementation (8141 account and 7702 delegate; V7 accepts every scheme and compact ML-DSA-65 keys; V6 every scheme with 38 kB ML-DSA-65 keys)">
         <AddrInput
           value={draft.pqAccountImpl}
           placeholder={fromDeployment(deployment?.pqAccountImpl)}
           onChange={(v) => setDraft({ ...draft, pqAccountImpl: v as AppConfig["pqAccountImpl"] })}
         />
       </Field>
-      <Field label="KeyDataFactory (ML-DSA-65p: on-chain deposit of the expanded key)">
-        <AddrInput
-          value={draft.keyDataFactory}
-          placeholder={fromDeployment(deployment?.keyDataFactory)}
-          onChange={(v) => setDraft({ ...draft, keyDataFactory: v as AppConfig["keyDataFactory"] })}
-        />
+      <Field label="ML-DSA-65p key layout (must match the implementation behind its verifier)">
+        <select value={draft.mldsa65pLayout} onChange={(e) => setDraft({ ...draft, mldsa65pLayout: e.target.value as AppConfig["mldsa65pLayout"] })}>
+          <option value="">{deployment?.mldsa65pLayout ? `DFQ65${deployment.mldsa65pLayout} (deployments/${deployment.chainId}.json)` : "from the deployment"}</option>
+          <option value="G3">DFQ65G3 (2 contracts, Amsterdam chains)</option>
+          <option value="X2">DFQ65X2 (4 contracts, Osaka chains)</option>
+        </select>
       </Field>
       {SCHEMES.map((s) => (
         <div className="grid2" key={s}>
@@ -191,7 +191,7 @@ function DefaultView({ deployment, chainId }: { deployment?: Deployment | null; 
           <table className="kv">
             <tbody>
               <tr><th>PQAccount implementation</th><td>{a(eff.pqAccountImpl)}</td></tr>
-              <tr><th>KeyDataFactory</th><td>{a(eff.keyDataFactory)}</td></tr>
+              <tr><th>ML-DSA-65p key layout</th><td>{eff.mldsa65pLayout ? `DFQ65${eff.mldsa65pLayout}` : "not deployed"}</td></tr>
               {SCHEMES.map((s) => (
                 <tr key={s}>
                   <th>{SIZES[s].label}</th>

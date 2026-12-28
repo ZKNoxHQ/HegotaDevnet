@@ -18,22 +18,23 @@ interface Props {
   onChange: (i: SignerInfo | null) => void;
   /** test hook */
   keyBackend?: KeyBackend;
-  /** ML-DSA-65p: KeyDataFactory of the effective config (the key-data addresses derive from it) */
-  keyDataFactory?: string;
+  /** ML-DSA-65p: verifier (key registry) and layout of the effective config: the key addresses derive from them */
+  slabRegistry?: string;
+  mldsa65pLayout?: "" | "G3" | "X2";
 }
 
 
 /** One line per scheme: what it costs and which routes it has. */
 const SCHEME_TAGLINE: Record<Scheme, string> = {
-  mldsa65: "NIST ML-DSA (FIPS 204). Large key and signature: ≈ 2.7 M gas per transaction, sponsored 8141 or relayer.",
-  mldsa65p: "ML-DSA-65 with the key stored on chain once: ≈ 1.0 M gas per transaction after a ≈ 59 M gas deposit.",
+  mldsa65: "NIST ML-DSA (FIPS 204). Large key and signature: ≈ 1.7 M gas per transaction, sponsored 8141 or relayer.",
+  mldsa65p: "ML-DSA-65 with the key compiled on chain once: ≈ 0.6 M gas per transaction after a ≈ 137 M gas installation.",
   falcon1024: "Falcon-1024 (FN-DSA). ≈ 0.85 M gas per transaction, sponsored 8141 or relayer.",
   shrincs: "Hash-based, stateful (SHA-256). Cheapest PQ route: direct 8141 transaction, no sponsor, ≈ 0.3 M gas.",
   ethshrincs: "SHRINCS with Keccak-256: same as SHRINCS, 2.5× cheaper verification (≈ 0.27 M gas direct 8141).",
   hss: "Hash-based, stateful (LMS/HSS, Keycard-compatible). 1,024 signatures, ≈ 0.5 M gas, sponsored 8141 or relayer.",
 };
 
-export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactory }: Props) {
+export function SignerPanel({ backend, info, onChange, keyBackend, slabRegistry, mldsa65pLayout }: Props) {
   const [scheme, setScheme] = useState<Scheme>(info?.scheme ?? "mldsa65");
   const [kind, setKind] = useState<SignerKind>(info?.kind ?? "noble");
   const [seed, setSeed] = useState(() => loadSecret("seed"));
@@ -168,7 +169,7 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
           extras = { stateNote: async () => `${HSS_MAX - (await dev.remaining())} of ${HSS_MAX} signatures used on the device` };
         }
       }
-      const described = await describeSigner(backend, signer, extras, { keyDataFactory: keyDataFactory as `0x${string}` | "" | undefined });
+      const described = await describeSigner(backend, signer, extras, { slabRegistry: slabRegistry as `0x${string}` | "" | undefined, mldsa65pLayout });
       const origin =
         kind === "noble" ? { source: src, path: src === "phrase" ? usedPath : undefined } : kind === "ledger" ? { source: "ledger" as const, path: usedPath, link } : { source: "keystore" as const, path: selected?.path };
       onChange(kind === "software" && selected ? { ...described, ...origin, keyId: selected.id } : { ...described, ...origin });
@@ -325,9 +326,9 @@ export function SignerPanel({ backend, info, onChange, keyBackend, keyDataFactor
       <p className="hint">{SCHEME_TAGLINE[scheme]}</p>
       {scheme === "mldsa65p" && (
         <More summary="About ML-DSA-65p">
-          ML-DSA-65p: same key and signers as ML-DSA-65, but the 38,112-byte expanded key is deposited on chain once (2 contracts,
-          ≈ 59 M gas, paid at account creation) instead of riding in every transaction: ≈ 1.0 M gas per transaction instead of ≈ 2.7 M,
-          worth it after ≈ 36 transactions. Relayed and sponsored 8141 routes only (no PROOF verifier).
+          ML-DSA-65p: same key and signers as ML-DSA-65, but the key is compiled into contracts once (2 or 4 contracts,
+          ≈ 137 M gas, paid at account creation) instead of riding in every transaction: ≈ 0.6 M gas per transaction instead of ≈ 1.7 M,
+          worth it after ≈ 130 transactions. Relayed and sponsored 8141 routes only (no PROOF verifier).
         </More>
       )}
       <div className="radios">

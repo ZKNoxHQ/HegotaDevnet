@@ -4,7 +4,7 @@
  */
 import type { Address, Hex } from "viem";
 
-/** mldsa65p: ML-DSA-65 with the expanded key deposited on chain (scheme 5); same keys and signers as mldsa65. */
+/** mldsa65p: ML-DSA-65 with the key compiled into contracts, once per key (scheme 5); same keys and signers as mldsa65. */
 export type Scheme = "mldsa65" | "falcon1024" | "shrincs" | "hss" | "mldsa65p" | "ethshrincs";
 /** noble: ML-DSA-65 / Falcon-1024 in software; software: SHRINCS / HSS in software (stateful, counter in IndexedDB). */
 export type SignerKind = "noble" | "ledger" | "software";
@@ -15,6 +15,14 @@ export interface PQSigner {
   kind: SignerKind;
   getPublicKey(): Promise<Uint8Array>;
   signHash(hash: Uint8Array): Promise<Uint8Array>;
+}
+
+/** DFQ65 layouts of a compiled ML-DSA-65 key: G3 (2 contracts of 44 kB, Amsterdam chains), X2 (4 of 22 kB). */
+export type Mldsa65pLayout = "G3" | "X2";
+export interface Mldsa65pPrograms {
+  layout: Mldsa65pLayout;
+  programs: Uint8Array[];
+  tr: Uint8Array;
 }
 
 /** Transport Ledger (interface @ledgerhq/hw-transport). */
@@ -46,6 +54,10 @@ export interface SdkApi {
   hybridSoftSeed?(bip39Seed: Uint8Array, scheme: Exclude<Scheme, "hss">, path?: string): Uint8Array;
   /** Software signer with the HybridSigner key (Falcon: the device keygen and signer compiled to WebAssembly). */
   hybridSoftSigner?(bip39Seed: Uint8Array, scheme: "mldsa65" | "mldsa65p" | "falcon1024", opts?: { path?: string }): Promise<PQSigner>;
+  /** compact ML-DSA-65 key for ZKNOX_mldsa_wire, sent instead of the 38,112-byte expanded key */
+  mldsa65WirePk?(rawPk: Uint8Array, blocks?: number): Uint8Array;
+  mldsa65pCompile?(rawPk: Uint8Array, layout: Mldsa65pLayout): Promise<Mldsa65pPrograms>;
+  mldsa65pRoot?(c: Mldsa65pPrograms, children: readonly string[]): Uint8Array;
   toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array;
   toVerifierSig(scheme: Scheme, rawSig: Uint8Array): Uint8Array;
   pkHash(verifierPk: Uint8Array): Hex;

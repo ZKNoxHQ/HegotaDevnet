@@ -24,7 +24,10 @@ export const SCHEME_SIZES: Record<Scheme, { verifierPk: number; verifierSig: num
   shrincs: { verifierPk: 48, verifierSig: 0 },
   /** HSS, Keycard set (L = 2, LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2): raw RFC 8554 key and signature */
   hss: { verifierPk: 52, verifierSig: 5_212 },
-  /** ML-DSA-65p: verifierPk = addresses of the key-data contracts (20 bytes each, 1 to 8), see keydata.ts */
+  /**
+   * ML-DSA-65p: verifierPk = address of the root contract of the compiled key (20 bytes, slabkey.ts), or addresses of
+   * the key-data contracts of the former layout (20 bytes each, 1 to 8, keydata.ts)
+   */
   mldsa65p: { verifierPk: 0, verifierSig: 3_309 },
   /** ETHSHRINCS (SHRINCS with Keccak-256): same sizes as SHRINCS. schemeOfVerifierPk cannot tell them apart. */
   ethshrincs: { verifierPk: 48, verifierSig: 0 },
@@ -46,8 +49,18 @@ export function sigLengthOk(scheme: Scheme, n: number): boolean {
  */
 export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 };
 
+/**
+ * Wire key of ML-DSA-65 (ZKNOX_mldsa_wire, ETHDILITHIUM main), sent instead of the 38,112-byte expanded key by the
+ * accounts whose relayVerifier is `mldsaWire`: first byte 0x80 / 0x81 (level 65, 13- / 10-bit t1), variable length.
+ */
+export function isMldsa65WireKey(verifierPk: Hex): boolean {
+  const n = (verifierPk.length - 2) / 2;
+  return n >= 2_100 && n <= 25_000 && /^0x8[01]/i.test(verifierPk);
+}
+
 export function schemeOfVerifierPk(verifierPk: Hex): Scheme | undefined {
   const n = (verifierPk.length - 2) / 2;
+  if (isMldsa65WireKey(verifierPk)) return 'mldsa65';
   if (n > 0 && n <= 160 && n % 20 === 0) return 'mldsa65p';
   return (Object.keys(SCHEME_SIZES) as Scheme[]).find((s) => SCHEME_SIZES[s].verifierPk === n);
 }

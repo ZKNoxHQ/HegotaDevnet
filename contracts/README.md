@@ -8,7 +8,8 @@ selon `docs/SPEC.md` §1-2. Les écarts et précisions par rapport à la spec so
 | Chemin | Rôle |
 |---|---|
 | `src/vendor/ethfalcon/` | `ZKNOX_falcon1024` et ses dépendances, copie à l'identique d'ETHFALCON `exp/pq-verifier-gas` @ `78e591fd` |
-| `src/vendor/ethdilithium/` | `ZKNOX_dilithium65` et ses dépendances, copie à l'identique d'ETHDILITHIUM `perf/dot-kernels` @ `3c8a728c` |
+| `src/vendor/ethdilithium/` | `ZKNOX_dilithium65` et ses dépendances, copie à l'identique d'ETHDILITHIUM `perf/dot-kernels` @ `3c8a728c` (vérifieur PROOF dérivé et comptes d'avant v28) |
+| `src/vendor/ethdilithium-main/` | `ZKNOX_dilithium65` V22, `ZKNOX_mldsa_wire` V25 et leurs dépendances, copie à l'identique d'ETHDILITHIUM `main` @ `9ddb1955` ; `bin/` : DFQ65G3, DFQ65X2, helper Keccak-f V20 |
 | `src/ZKNOX_falcon1024_7913.sol` | Enveloppe ERC-7913 autour d'un `ZKNOX_falcon1024` déployé |
 | `src/PQAccount.sol` | Le compte |
 | `src/proof/ZKNOX_falcon1024_proof.sol`, `src/proof/ZKNOX_dilithium65_proof.sol` | Vérifieurs de frame PROOF EIP-8141 (contexte pur), sans helper : voir « Vérifieurs PROOF » |
@@ -373,6 +374,18 @@ Pas de vérifieur PROOF (appel au précompilé : pas de contexte pur). Déploiem
   - ERC-1271 sur un compte de scheme 5.
 - Coût de dépôt (EIP-8037) : 19 057 o de code + 1 compte, soit 29,34 M de state gas par morceau de 19 056 o,
   29,64 M de gasUsed. Total : 59,28 M par clé.
+
+## ML-DSA-65 et 65p sur ETHDILITHIUM main (v28)
+- `PQAccount` V7 : `_checkRelay` accepte, pour le scheme 1 seulement, un vérifieur qui renvoie un second mot, le
+  keccak256 de la clé étendue qu'il a reconstruite. Ce mot est comparé au `pkHash` du compte. Sans second mot, la
+  règle reste `keccak256(pk) == pkHash`. Le vérifieur est choisi par le propriétaire du compte et fait donc foi.
+- `src/mldsa65p/ZKNOX_mldsa65p_slab_7913.sol` : registre et vérifieur ERC-7913 des clés compilées. `deployCode` crée un
+  contrat (CREATE2, sel 0), `register(root)` crée l'instance de la clé (proxy EIP-1167 dont le slot 0 est la racine).
+  Le registre ne vérifie pas qu'une racine compile bien une clé publique : celui qui fixe le `pkHash` compile la clé et
+  compare les adresses (`frametx/src/slabkey.ts` et le front le font).
+- `script/DeployMldsaMain.s.sol` : déploiement incrémental, choix automatique de G3 ou X2.
+- `test/MldsaMain.t.sol` : 9 tests (clé wire, clé étendue, mauvaise clé, ERC-1271, clé compilée X2, instance absente).
+  G3 utilise EIP-8024, que forge n'exécute pas : il est testé par les e2e sur ethrex.
 
 ## Audit externe (2026-12-16)
 

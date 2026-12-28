@@ -4,7 +4,7 @@
  */
 import { isAddress, type Address } from "viem";
 import { SCHEMES } from "./lib/sizes";
-import type { Scheme } from "./lib/types";
+import type { Mldsa65pLayout, Scheme } from "./lib/types";
 
 export const STORAGE_KEY = "pqh.config.v1";
 
@@ -34,8 +34,8 @@ export interface AppConfig {
    * PQAccount.sol (SCHEME_MLDSA65 = 1, SCHEME_FALCON1024 = 2) et @pqh/frametx (SCHEME_ID) utilisent 1 et 2.
    */
   schemeIds: Record<Scheme, number>;
-  /** KeyDataFactory (ML-DSA-65p: deposit of the expanded key). Vide : celle de deployments/<chainid>.json. */
-  keyDataFactory: Address | "";
+  /** ML-DSA-65p: layout of the compiled key, fixed by the implementation behind the verifier. Vide : celui de deployments/<chainid>.json. */
+  mldsa65pLayout: Mldsa65pLayout | "";
 }
 
 /** Public hegota-devnet-0 RPC. Browsers cannot call it directly (no CORS headers), hence the same-origin proxy below. */
@@ -63,7 +63,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     ethshrincs: { relayVerifier: "", proofVerifier: "" },
   },
   schemeIds: { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 },
-  keyDataFactory: "",
+  mldsa65pLayout: "",
 };
 
 /** VITE_MOCK=1 : SDK, frame tx et chaîne simulés. */
@@ -96,7 +96,7 @@ export function normalizeConfig(raw: unknown): AppConfig {
       SCHEMES.map((s) => [s, { relayVerifier: addr(v[s]?.relayVerifier), proofVerifier: addr(v[s]?.proofVerifier) }]),
     ) as Record<Scheme, SchemeAddresses>,
     schemeIds: Object.fromEntries(SCHEMES.map((s) => [s, num(ids[s], DEFAULT_CONFIG.schemeIds[s])])) as Record<Scheme, number>,
-    keyDataFactory: addr(r.keyDataFactory),
+    mldsa65pLayout: r.mldsa65pLayout === "G3" || r.mldsa65pLayout === "X2" ? r.mldsa65pLayout : "",
   };
   // no stored mode (config saved before v18): custom only if something differs from the defaults
   out.mode = r.mode === "default" || r.mode === "custom" ? r.mode : isDefaultSettings(out) ? "default" : "custom";
@@ -110,7 +110,7 @@ export function isDefaultSettings(c: AppConfig): boolean {
     c.rpcUrl === d.rpcUrl &&
     c.explorerUrl === d.explorerUrl &&
     c.pqAccountImpl === "" &&
-    c.keyDataFactory === "" &&
+    c.mldsa65pLayout === "" &&
     SCHEMES.every((s) => c.verifiers[s].relayVerifier === "" && c.verifiers[s].proofVerifier === "" && c.schemeIds[s] === d.schemeIds[s])
   );
 }

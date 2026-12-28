@@ -7,7 +7,7 @@
 import { isAddress, type Address } from "viem";
 import type { AppConfig } from "../config";
 import { SCHEMES } from "./sizes";
-import type { Scheme } from "./types";
+import type { Mldsa65pLayout, Scheme } from "./types";
 
 export interface Deployment {
   chainId: number;
@@ -17,8 +17,8 @@ export interface Deployment {
   relayVerifier: Partial<Record<Scheme, Address>>;
   /** Vérifieurs de frame PROOF 8141 (ZKNOX_dilithium65_proof, ZKNOX_falcon1024_proof). */
   proofVerifier: Partial<Record<Scheme, Address>>;
-  /** KeyDataFactory (DeployMldsa65p.s.sol). */
-  keyDataFactory?: Address;
+  /** Layout of the compiled ML-DSA-65p keys (DeployMldsaMain.s.sol). */
+  mldsa65pLayout?: Mldsa65pLayout;
 }
 
 /**
@@ -26,13 +26,16 @@ export interface Deployment {
  * DeploySponsored.s.sol or a full Deploy.s.sol) is preferred: new accounts then support the sponsored 8141 route.
  */
 const KEYS = {
+  pqAccountImplV7: "pqAccountImplementationV7",
   pqAccountImplV6: "pqAccountImplementationV6",
   pqAccountImplV5: "pqAccountImplementationV5",
   pqAccountImplV4: "pqAccountImplementationV4",
   pqAccountImplV3: "pqAccountImplementationV3",
   pqAccountImplV2: "pqAccountImplementationV2",
   pqAccountImpl: "pqAccountImplementation",
-  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", shrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65p_7913", ethshrincs: "ethshrincs_7913" },
+  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", shrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65pSlab_7913", ethshrincs: "ethshrincs_7913" },
+  /** ZKNOX_mldsa_wire: takes a compact ML-DSA-65 key; only with the V7 account implementation */
+  mldsaWire: "mldsaWire",
   // HSS and ML-DSA-65p have no PROOF verifier (relayed / sponsored routes only)
   proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof", shrincs: "shrincsProof", ethshrincs: "ethshrincsProof" },
 } as const;
@@ -52,13 +55,16 @@ export function deploymentFor(all: Record<string, unknown>, chainId: number | nu
   const o = raw as Record<string, unknown>;
   // le fichier porte son chain id (Deploy.s.sol) : il doit correspondre au nom
   if (o.chainId !== undefined && Number(o.chainId) !== chainId) return null;
+  const v7 = addr(o, KEYS.pqAccountImplV7);
+  // a verifier that takes wire keys needs an account that accepts the key hash it returns (V7)
+  const relay = (s: Scheme) => (s === "mldsa65" && v7 ? addr(o, KEYS.mldsaWire) : undefined) ?? addr(o, KEYS.relayVerifier[s]);
   return {
     chainId,
-    // V6 (DeployEthShrincs) accepts schemes 1 to 6, V5 (DeployAccountV5) 1 to 5 (audit fixes), V4 (DeployMldsa65p) 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
-    pqAccountImpl: addr(o, KEYS.pqAccountImplV6) ?? addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
+    // V7 (DeployMldsaMain) = V6 + wire ML-DSA-65 keys, V6 (DeployEthShrincs) accepts schemes 1 to 6, V5 (DeployAccountV5) 1 to 5 (audit fixes), V4 (DeployMldsa65p) 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
+    pqAccountImpl: v7 ?? addr(o, KEYS.pqAccountImplV6) ?? addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
     frameOpsV2: addr(o, "frameOpsV2"),
-    keyDataFactory: addr(o, "keyDataFactory"),
-    relayVerifier: Object.fromEntries(SCHEMES.map((s) => [s, addr(o, KEYS.relayVerifier[s])])),
+    mldsa65pLayout: o.mldsa65pLayout === "G3" || o.mldsa65pLayout === "X2" ? o.mldsa65pLayout : undefined,
+    relayVerifier: Object.fromEntries(SCHEMES.map((s) => [s, relay(s)])),
     proofVerifier: Object.fromEntries(SCHEMES.map((s) => [s, s in KEYS.proofVerifier ? addr(o, KEYS.proofVerifier[s as keyof typeof KEYS.proofVerifier]) : undefined])),
   };
 }
@@ -70,7 +76,7 @@ export function withDeployment(cfg: AppConfig, d: Deployment | null): AppConfig 
   return {
     ...cfg,
     pqAccountImpl: pick(cfg.pqAccountImpl, d.pqAccountImpl),
-    keyDataFactory: pick(cfg.keyDataFactory, d.keyDataFactory),
+    mldsa65pLayout: cfg.mldsa65pLayout || (d.mldsa65pLayout ?? ""),
     verifiers: Object.fromEntries(
       SCHEMES.map((s) => [
         s,

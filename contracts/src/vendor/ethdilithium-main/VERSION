@@ -1,0 +1,3 @@
+ETHDILITHIUM main 9ddb1955fb7b01c7bcd5a75cd9d59403cae69391 (2026-12-28), src/, unmodified.
+ZKNOX_dilithium65 = V22, ZKNOX_mldsa_wire = V25. bin/ : bench/key-specific/artifacts/DFQ65{G3,X2}.bin and
+test/f1600_65.hex (Keccak-f[1600] helper V20), same commit, unmodified.

@@ -96,14 +96,15 @@ export const SPONSORED_REJECT_REASON: Record<number, string> = {
  *  - pay:    the sponsor's default code: cold access to the sponsor (3,000) and nothing else. 6,000.
  *  Prefix total 50,000 (half of MAX_VERIFY_GAS).
  *  - sender: executeRelayed, measured (forge, 2 calls) 1,059,228 ML-DSA-65 / 741,233 Falcon-1024 execution;
- *            1,500,000 / 1,100,000 + 50,000 per call, refunded if unused.
+ *            ML-DSA-65 with a wire key ~1.25M (14 SHAKE128 blocks rebuilt on chain; the expanded key needs 1.06M);
+ *            1,800,000 / 1,100,000 + 50,000 per call, refunded if unused.
  */
 export const SPONSORED_GAS = {
   proof: 4_000n,
   verify: 40_000n,
   pay: 6_000n,
   /** shrincs: executeRelayed measured 184k (forge, 2 calls, stateful); stateless signatures ~0.45M more */
-  sender: { mldsa65: 1_500_000n, falcon1024: 1_100_000n, shrincs: 800_000n, hss: 700_000n, mldsa65p: 1_300_000n, ethshrincs: 500_000n } as Record<Scheme, bigint>, // HSS: 327,389 measured (forge, 2 calls)
+  sender: { mldsa65: 1_800_000n, falcon1024: 1_100_000n, shrincs: 800_000n, hss: 700_000n, mldsa65p: 1_300_000n, ethshrincs: 500_000n } as Record<Scheme, bigint>, // HSS: 327,389 measured (forge, 2 calls)
   senderPerCall: 50_000n,
   /** relayNonce slot (0 -> 1 the first time: one new slot, 64 B) + up to 1 new account (120 B) + 1 slot, at CPSB */
   senderState: (2n * 64n + 120n) * CPSB,

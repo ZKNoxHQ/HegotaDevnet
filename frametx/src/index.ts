@@ -7,4 +7,5 @@ export * from './relay.ts';
 export * from './sponsored.ts';
 export * from './gas-report.ts';
 export * from './keydata.ts';
+export * from './slabkey.ts';
 export * from './onboard.ts';

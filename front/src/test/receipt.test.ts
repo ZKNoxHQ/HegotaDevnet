@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { big, checkAccountSigner, describeSigner } from "../lib/flows";
+import { big, checkAccountSigner, describeSigner, receiptSteps } from "../lib/flows";
 import { mockSdk } from "../lib/mock/sdk";
 import { mockFrametx } from "../lib/mock/frametx";
 import { DEFAULT_CONFIG } from "../config";
@@ -13,6 +13,22 @@ describe("receipts of the hegota devnet", () => {
     expect(big(7)).toBe(7n);
     expect(big(undefined)).toBeUndefined();
     expect(big("nope")).toBeUndefined();
+  });
+});
+
+describe("0x06 receipt returned without its frames", () => {
+  const run = (status: "0x0" | "0x1", names?: string[]) => {
+    const steps: { label: string; value: string; kind?: string }[] = [];
+    receiptSteps(DEFAULT_CONFIG, { transactionHash: "0xaa", blockNumber: "0x1", status }, (s) => steps.push(s as never), names);
+    return steps;
+  };
+  it("warns, and does not call a 0x0 status a failure", () => {
+    expect(run("0x1").find((s) => s.label === "Frame details")?.kind).toBe("warn");
+    expect(run("0x0")[0]).toMatchObject({ value: "block 1", kind: "warn" });
+  });
+  it("leaves classic transactions alone", () => {
+    expect(run("0x0", [])[0]).toMatchObject({ value: "block 1, FAILED", kind: "error" });
+    expect(run("0x1", []).some((s) => s.label === "Frame details")).toBe(false);
   });
 });
 

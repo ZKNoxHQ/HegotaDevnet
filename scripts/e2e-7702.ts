@@ -9,8 +9,9 @@
  *   6. envoi relayed n°2 : marche toujours ;
  *   7. soldes de l'EOA et du destinataire.
  *
- * Lancement depuis la racine, après Deploy.s.sol :
+ * Lancement depuis la racine, après Deploy.s.sol (et DeployMldsaMain.s.sol pour mldsa65 et mldsa65p) :
  *   npm run e2e:7702                    # ML-DSA-65
+ *   SCHEME=mldsa65p npm run e2e:7702    # ML-DSA-65p (clé compilée on-chain)
  *   SCHEME=falcon1024 npm run e2e:7702  # Falcon-1024
  *   SCHEME=hss npm run e2e:7702         # HSS (Keycard set) : HSS_SIGNER=soft | ledger | keycard (scripts/lib/hss-signer.ts)
  *
@@ -57,7 +58,7 @@ import {
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript } from './lib/shrincs-e2e.ts';
-import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
+import { depositMldsa65pKey, mldsa65RelayPk, mldsa65pLayoutOf, MLDSA65_DEPLOYMENT_KEYS, MLDSA65P_DEPLOYMENT_KEYS, MLDSA_MAIN_SCRIPT } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -102,26 +103,31 @@ async function main() {
   const shr = isShrincsFamily(scheme) ? scheme : undefined;
   // HSS (scheme 4) : implémentation V3 (accepte les schémas 1 à 4) et vérifieur ERC-7913 seul (pas de vérifieur PROOF)
   const isHss = scheme === 'hss';
-  // ML-DSA-65p (scheme 5) : implémentation V4, vérifieur ERC-7913 à clé stockée, pas de vérifieur PROOF
+  // ML-DSA-65p (scheme 5) : vérifieur ERC-7913 à clé compilée (ETHDILITHIUM main), pas de vérifieur PROOF
   const isP = scheme === 'mldsa65p';
   const ZERO = '0x0000000000000000000000000000000000000000';
   // Audit 2026-12-16 : l'implémentation V5 (ERC-1271 lié au compte, rotateKey, schémas 1 à 5) est préférée.
-  // V6 (DeployEthShrincs.s.sol) = le même code, qui accepte aussi le schéma 6 : préférée quand elle existe
+  // V6 (DeployEthShrincs.s.sol) = le même code, qui accepte aussi le schéma 6 ; V7 (DeployMldsaMain.s.sol) accepte en
+  // plus les clés wire ML-DSA-65 : la plus récente présente est préférée
+  const v7 = dep.pqAccountImplementationV7 as Address | undefined;
+  if ((scheme === 'mldsa65' || isP) && !v7) throw new Error(`pqAccountImplementationV7 absent : lance contracts/script/${MLDSA_MAIN_SCRIPT}.s.sol`);
   const v6 = dep.pqAccountImplementationV6 as Address | undefined;
-  if (shr === 'ethshrincs' && !v6) throw new Error('pqAccountImplementationV6 absent : lance contracts/script/DeployEthShrincs.s.sol');
-  const v5 = (v6 ?? dep.pqAccountImplementationV5) as Address | undefined;
+  if (shr === 'ethshrincs' && !v6 && !v7) throw new Error('pqAccountImplementationV6 absent : lance contracts/script/DeployEthShrincs.s.sol');
+  const v5 = (v7 ?? v6 ?? dep.pqAccountImplementationV5) as Address | undefined;
   if (!v5) console.warn('⚠ pqAccountImplementationV5 absent : implémentation SANS les correctifs d\'audit (lance contracts/script/DeployAccountV5.s.sol)');
-  const implementation = v5 ?? (shr ? dep[shrincsKeys(shr).implementation] : isHss ? dep.pqAccountImplementationV3 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.implementation] : dep.pqAccountImplementation) as Address;
-  const relayVerifier = (shr ? dep[shrincsKeys(shr).relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep.mldsa65 : dep.falcon1024_7913) as Address;
+  const implementation = v5 ?? (shr ? dep[shrincsKeys(shr).implementation] : isHss ? dep.pqAccountImplementationV3 : dep.pqAccountImplementation) as Address;
+  const relayVerifier = (shr ? dep[shrincsKeys(shr).relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep[MLDSA65_DEPLOYMENT_KEYS.relayVerifier] : dep.falcon1024_7913) as Address;
   const proofVerifier = (shr ? dep[shrincsKeys(shr).proofVerifier] : isHss || isP ? ZERO : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
-  const implKey = v6 ? 'pqAccountImplementationV6' : v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : isP ? 'pqAccountImplementationV4' : 'pqAccountImplementation';
+  const implKey = v7 ? 'pqAccountImplementationV7' : v6 ? 'pqAccountImplementationV6' : v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
   const needed: Record<string, string> = isHss
     ? { [implKey]: implementation, hss_7913: relayVerifier }
     : isP
-      ? { [implKey]: implementation, mldsa65p_7913: relayVerifier, keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
+      ? { [implKey]: implementation, [MLDSA65P_DEPLOYMENT_KEYS.relayVerifier]: relayVerifier }
+      : scheme === 'mldsa65'
+      ? { [implKey]: implementation, [MLDSA65_DEPLOYMENT_KEYS.relayVerifier]: relayVerifier, proofVerifier }
       : { [implKey]: implementation, relayVerifier, proofVerifier };
   for (const [k, v] of Object.entries(needed)) {
-    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : isP ? ' : lance contracts/script/DeployMldsa65p.s.sol' : shr ? ` : lance contracts/script/${shrincsDeployScript(shr)}.s.sol` : ''}`);
+    if (!v) throw new Error(`${k} absent de ${depFile}${isHss ? ' : lance contracts/script/DeployHss.s.sol' : isP || scheme === 'mldsa65' ? ` : lance contracts/script/${MLDSA_MAIN_SCRIPT}.s.sol` : shr ? ` : lance contracts/script/${shrincsDeployScript(shr)}.s.sol` : ''}`);
     if (((await pub.getCode({ address: v as Address })) ?? '0x') === '0x')
       throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : relance Deploy.s.sol avec --skip-simulation`);
   }
@@ -152,17 +158,18 @@ async function main() {
     console.log(`signer PQ : ${d.label}`);
     signer = d.signer;
   } else signer = shrincs ? shrincs.signer : nobleSigner(scheme, hexToBytes(pqSeed));
-  let verifierPk: Hex;
+  let verifierPk: Hex; // envoyée dans la calldata : pour ML-DSA-65, la clé wire (le compte s'engage sur la clé étendue)
   let pkh: Hex;
   if (isP) {
-    // la clé étendue (38 112 o) est déposée on-chain une fois ; le compte ne connaît que les adresses des morceaux
-    step('1a. Dépôt de la clé ML-DSA-65 étendue on-chain (KeyDataFactory)');
-    const k = await depositMldsa65pKey({ pub, wallet: relayer, factory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] as Address, signer, gas, name: 'EOA' });
+    // la clé publique est compilée en contrats installés une fois ; le compte ne connaît que l'adresse de la racine
+    const layout = mldsa65pLayoutOf(dep);
+    step(`1a. Installation on-chain de la clé ML-DSA-65 compilée (DFQ65${layout})`);
+    const k = await depositMldsa65pKey({ pub, wallet: relayer, registry: relayVerifier, layout, signer, gas, name: 'EOA' });
     verifierPk = k.verifierPk;
     pkh = k.pkHash;
   } else {
     const verifierPkBytes = toVerifierPk(scheme, await signer.getPublicKey());
-    verifierPk = bytesToHex(verifierPkBytes);
+    verifierPk = scheme === 'mldsa65' ? await mldsa65RelayPk(signer) : bytesToHex(verifierPkBytes);
     pkh = pkHash(verifierPkBytes) as Hex;
   }
   const to = (env.TO as Address | undefined) ?? privateKeyToAccount(generatePrivateKey()).address;

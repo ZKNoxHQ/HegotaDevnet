@@ -64,6 +64,7 @@ for (const [name, mut] of cases) {
   await gas.frame('signature PQ invalide, forme correcte (SENDER revert)', h, {
     role: '8141 sponsorisée rejouée',
     tx,
+    receipt: r,
     labels: ['PROOF secp256k1 (sponsor)', 'VERIFY only_verify (A)', 'VERIFY pay (sponsor)', 'SENDER executeRelayed (revert)'],
   });
 }

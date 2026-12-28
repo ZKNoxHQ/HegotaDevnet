@@ -19,9 +19,73 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    (ajoute `pqAccountImplementationV5` : ERC-1271 lié au compte et à la chaîne, `rotateKey`). Les e2e 7702 et le
    front la préfèrent ; les comptes 8141 créés par les e2e utilisent le code compilé. Les comptes existants gardent
    l'ancien code. Détails : `contracts/README.md`, section « Audit externe ».
+   **ML-DSA-65 et ML-DSA-65p** : `script/DeployMldsaMain.s.sol` en plus, voir « v28 ».
 3. Route 7702 + relayer (CLI) : `frametx/SUBMISSION.md` §6, commandes `setup-7702`, `send-relayed`,
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
+
+## v29 : reçus 0x06 incomplets de la RPC publique
+
+La RPC publique peut renvoyer, pour une tx 0x06 bien incluse, un reçu sans `payer` ni `frameReceipts`. Les e2e, `bench:all`
+et le front redemandent alors le reçu (60 s, 45 s dans le front). S'il reste incomplet, les e2e contrôlent les soldes exacts, le
+code et les nonces au lieu des frames, et le rapport de gas signale un écart faute du détail par frame. Aucun contrat ne change.
+
+## v30 : comptes réutilisés rechargés avant l'envoi
+
+`e2e:8141` réutilisait un compte A déjà activé sans regarder son solde. Après un lancement interrompu avant l'étape 5 (ou avec
+`GAS_COMPARE=0`), A n'avait plus 0,5 ETH et la frame 3 échouait. A est maintenant rechargé si besoin, aussi dans
+`e2e:8141:direct`. Ne concerne pas `e2e:mldsa` (recharge toujours) ni `e2e:7702` (EOA neuve). Aucun contrat ne change.
+
+## v28 : ML-DSA-65 et ML-DSA-65p sur ETHDILITHIUM main (9ddb195)
+
+- **`mldsa65`** (scheme 1) : vérifieur V22 derrière `ZKNOX_mldsa_wire` (V25). La calldata porte une clé « wire »
+  (≈ 21,9 Ko au lieu de 38 112 o), étendue on-chain ; le compte s'engage toujours sur la clé étendue (même pkHash).
+- **`mldsa65p`** (scheme 5) : la clé publique est compilée en contrats (layouts DFQ65 du main), installés une fois par clé
+  dans `ZKNOX_mldsa65p_slab_7913`. DFQ65G3 (2 contrats de 44 Ko) si le nœud exécute EIP-8024 et accepte 110 M gas par
+  bloc, sinon DFQ65X2 (4 contrats de 22 Ko). Le verifierPk est l'adresse du contrat racine (20 o).
+- **PQAccount V7** : accepte le hash de clé renvoyé par le vérifieur wire. Le reste est identique à V6.
+
+Mise à jour d'une chaîne déjà déployée (≈ 243 M gas en G3, ≈ 216 M en X2), puis les e2e :
+
+```
+npm install && (cd contracts && forge build)
+(cd contracts && forge script script/DeployMldsaMain.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY \
+  --broadcast --slow --skip-simulation --disable-code-size-limit)
+
+npm run e2e:mldsa                      # ML-DSA-65, comptes déployés, relayed
+SCHEME=mldsa65  npm run e2e:7702
+SCHEME=mldsa65  npm run e2e:8141
+SCHEME=mldsa65p npm run e2e:7702       # une clé neuve à chaque lancement : ≈ 137 M gas
+SCHEME=mldsa65p npm run e2e:8141       # deux clés au premier lancement : ≈ 274 M gas, retrouvées ensuite
+# ou tout d'un coup, avec rapport :
+npm run bench:all -- --schemes mldsa65,mldsa65p --dry-run
+npm run bench:all -- --schemes mldsa65,mldsa65p
+```
+
+Le script ajoute `f1600HelperMldsaV20`, `mldsa65V22`, `mldsaWire`, `mldsa65pSlabImpl`, `mldsa65pLayout`,
+`mldsa65pSlab_7913` et `pqAccountImplementationV7`, et garde toutes les clés existantes. `MLDSA65P_LAYOUT=G3|X2` force le
+layout, `FORCE=1` redéploie tout. Les plus grosses créations portent un gas limit explicite (contrat `BigCreate`,
+`script/Tagged.sol`), car beaucoup de nœuds plafonnent `eth_estimateGas` à 50 M gas.
+
+Mesuré sur ethrex `hegota-devnet-0` local (28 déc.) :
+
+| tx | ML-DSA-65 v27 | ML-DSA-65 v28 | ML-DSA-65p v27 | ML-DSA-65p v28 (G3) | v28 (X2) |
+|:--|--:|--:|--:|--:|--:|
+| installation de la clé (une fois) | 0 | 0 | 59 284 146 | 136 894 702 | 137 793 412 |
+| relayed (sans slot neuf) | 2 694 040 | 1 653 656 | 1 017 324 | 594 288 | 610 195 |
+| 0x06 sponsorisée (slot de nonce neuf) | 2 803 488 | 1 763 104 | 1 125 343 | 704 262 | |
+
+ML-DSA-65p est rentable face à ML-DSA-65 après ≈ 130 tx (36 en v27) : la clé compilée coûte plus cher à installer et
+l'écart par tx s'est réduit.
+
+- Clé wire : `WIRE_BLOCKS=n` choisit le nombre de blocs SHAKE128 recalculés on-chain (défaut 14). Relayed mesuré à 13,
+  14 et 15 blocs : 1 663 896, 1 653 656 et 1 660 132 gas.
+- **Comptes existants** : ils gardent leur ancien vérifieur et leur coût. Une délégation 0xef0101 est figée, donc un
+  compte 8141 délégué d'avant v28 ne peut pas prendre la V7 : les e2e créent de nouveaux comptes. Le front lit le
+  vérifieur du compte et envoie la clé étendue aux anciens comptes ML-DSA-65. Il ne pilote plus les anciens comptes
+  ML-DSA-65p (autre pkHash).
+- Le vérifieur PROOF ML-DSA-65 est inchangé (V22 appelle d'autres contrats, interdit en contexte pur).
+- `DeployMldsa65p.s.sol`, `KeyDataFactory` et `ZKNOX_dilithium65_stored_7913` restent pour les comptes existants.
 
 ## v27 : sponsor = EOA de déploiement par défaut
 
@@ -207,8 +271,9 @@ les écrans (API 5055, `SPECULOS_API` pour changer) ; avec `ledger`, il faut con
 
 ```
 cd contracts && forge build
-for s in Deploy DeployShrincs DeployHss DeployMldsa65p DeployAccountV5 DeployEthShrincs; do
-  forge script script/$s.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation || break
+for s in Deploy DeployShrincs DeployAccountV5 DeployEthShrincs DeployMldsaMain; do
+  forge script script/$s.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation \
+    --disable-code-size-limit || break
 done
 cd .. && npm run bench:all -- --dry-run && npm run bench:all
 # signers matériels émulés
@@ -256,7 +321,7 @@ aucun risque sur les fonds) : `frametx/SUBMISSION.md` §0. Dans le front : route
 ## Test post-déploiement : deux comptes ML-DSA-65
 
 Prérequis : `.env` à la racine (copier `.env.example` : `RPC_URL`, `PRIVATE_KEY`, `ADDRESS` ; fichier ignoré par git),
-`forge build` et `Deploy.s.sol` déjà lancés (adresses dans `contracts/deployments/<chainid>.json`), environ 2,1 ETH sur l'EOA.
+`forge build`, `Deploy.s.sol` et `DeployMldsaMain.s.sol` déjà lancés (adresses dans `contracts/deployments/<chainid>.json`), environ 2,1 ETH sur l'EOA.
 
 ```
 npm install
@@ -360,7 +425,9 @@ signature HSS, construction et signature sponsor). **Lancé en entier sur ethrex
 signer logiciel) : `e2e:7702` (type 4 394 382, relayed 637 247 puis 379 800 = plancher, `disableEcdsa` 28 999) et
 `e2e:8141` (0x06 sponsorisée 489 248, plancher contraignant) passent. Pas encore lancé sur le devnet.
 
-## ML-DSA-65p (scheme 5, `mldsa65p`) : clé ML-DSA-65 stockée on-chain
+## ML-DSA-65p (scheme 5, `mldsa65p`) : clé ML-DSA-65 stockée on-chain (layout d'avant v28)
+
+> Depuis la v28, les e2e et le front installent une clé compilée (voir « v28 ») : cette section décrit les comptes créés avant.
 
 Même clé, mêmes signers (noble, Ledger ECML) et mêmes signatures que ML-DSA-65. Seul change l'endroit où se trouve
 la clé étendue de 38 112 octets :
@@ -510,12 +577,12 @@ npm run bench:all -- --yes --with-rejects      # + e2e:8141:rejects (un par sch�
 
 Matrice : `e2e:mldsa`, `e2e:7702` × 6, `e2e:8141` × 6, `e2e:8141:direct` × 2 (SHRINCS, ETHSHRINCS), et `e2e:8141:rejects` × 4 avec
 `--with-rejects`. Prérequis : ceux des e2e (`.env` à la racine, `forge build`, `Deploy.s.sol`, `DeployShrincs.s.sol`,
-`DeployMldsa65p.s.sol`, `DeployAccountV5.s.sol`, `DeployEthShrincs.s.sol`). summary.md contient une section **Coûts de déploiement** :
+`DeployAccountV5.s.sol`, `DeployEthShrincs.s.sol`, `DeployMldsaMain.s.sol`). summary.md contient une section **Coûts de déploiement** :
 - les contrats partagés, avec le gas des reçus de `contracts/broadcast/<script>/<chainid>/run-latest.json` ;
 - le coût par compte et par tx de chaque schéma ;
 - la rentabilité de ML-DSA-65p face à ML-DSA-65.
 
-Les cas ML-DSA-65p déposent une clé neuve à chaque e2e:7702 (≈ 59 M gas). e2e:8141 réutilise ses comptes, et donc
+Les cas ML-DSA-65p déposent une clé neuve à chaque e2e:7702 (≈ 137 M gas). e2e:8141 réutilise ses comptes, et donc
 ses clés.
 
 | option | effet |

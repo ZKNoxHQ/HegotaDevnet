@@ -24,7 +24,7 @@ function sponsoredBody(tx: MockSponsoredTx, elide: boolean): Hex {
 }
 const isSponsored = (tx: unknown): tx is MockSponsoredTx => !!(tx as MockSponsoredTx).sponsored;
 
-/** Mock onboarding tx: 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme id (1 B) ‖ pkHash ‖ proof (65 B). */
+/** Mock onboarding tx: 0x06 ‖ 0b0a4d ‖ account ‖ implementation ‖ scheme id (1 B) ‖ pkHash ‖ relayVerifier ‖ proof (65 B). */
 interface MockOnboardTx {
   onboard: BuildOnboardFrameTxParams;
   proof: Uint8Array;
@@ -33,7 +33,7 @@ const isOnboard = (tx: unknown): tx is MockOnboardTx => !!(tx as MockOnboardTx).
 const MOCK_SCHEME_ID: Record<string, number> = { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 };
 function onboardBody(tx: MockOnboardTx, elide: boolean): Hex {
   const o = tx.onboard;
-  return concat(["0x0b0a4d", o.account, o.implementation, toHex(MOCK_SCHEME_ID[o.scheme] ?? 0, { size: 1 }), o.pkHash, elide ? "0x" : toHex(tx.proof)]);
+  return concat(["0x0b0a4d", o.account, o.implementation, toHex(MOCK_SCHEME_ID[o.scheme] ?? 0, { size: 1 }), o.pkHash, o.relayVerifier, elide ? "0x" : toHex(tx.proof)]);
 }
 
 interface MockFrameTx {

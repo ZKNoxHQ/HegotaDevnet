@@ -14,7 +14,7 @@ solc_version = "0.8.30"
 # cancun (no CLZ), so osaka yields the same code for both and matches hegota-devnet-0.
 evm_version = "osaka"
 ffi = true
-fs_permissions = [{ access = "read", path = "./test/vectors" }, { access = "read", path = "../sdk/vectors" }, { access = "read-write", path = "./deployments" }]
+fs_permissions = [{ access = "read", path = "./src/vendor/ethdilithium-main/bin" }, { access = "read", path = "./test/vectors" }, { access = "read", path = "../sdk/vectors" }, { access = "read-write", path = "./deployments" }]
 gas_limit = 9223372036854775807
 memory_limit = 2147483648
 remappings = [

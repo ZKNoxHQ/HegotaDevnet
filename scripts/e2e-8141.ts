@@ -16,7 +16,9 @@
  *      est le sponsor et que le solde de A n'a baissé que des 0,5 ETH (A ne paie pas de gas).
  *
  * Lancement depuis la racine, après Deploy.s.sol (ou DeploySponsored.s.sol sur une chaîne qui a déjà la V1) :
+ * ML-DSA-65 et ML-DSA-65p : DeployMldsaMain.s.sol en plus (vérifieurs d'ETHDILITHIUM main, implémentation V7).
  *   npm run e2e:8141                      # ML-DSA-65
+ *   SCHEME=mldsa65p npm run e2e:8141      # ML-DSA-65p (clé compilée on-chain)
  *   SCHEME=falcon1024 npm run e2e:8141    # Falcon-1024
  *   SCHEME=hss npm run e2e:8141           # HSS (Keycard set) : HSS_SIGNER=soft | ledger | keycard (scripts/lib/hss-signer.ts)
  *   SCHEME=shrincs npm run e2e:8141    # SHRINCS (DeployShrincs.s.sol ; SIGNER=software|speculos|ledger, voir scripts/lib/shrincs-e2e.ts)
@@ -67,14 +69,15 @@ import {
   signSponsoredFrameTx,
   validationPrefixGas,
   waitForFrameReceipt,
+  hasFrameReceipts,
   MAX_VERIFY_GAS,
   SCHEME_ID,
   SPONSORED_REJECT_REASON,
 } from '../frametx/src/index.ts';
 import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsDeployScript } from './lib/shrincs-e2e.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
-import { depositMldsa65pKey, MLDSA65P_DEPLOYMENT_KEYS } from './lib/mldsa65p-e2e.ts';
-import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated } from './lib/delegated-8141.ts';
+import { depositMldsa65pKey, mldsa65RelayPk, mldsa65pLayoutOf, MLDSA65_DEPLOYMENT_KEYS, MLDSA65P_DEPLOYMENT_KEYS, MLDSA_MAIN_SCRIPT } from './lib/mldsa65p-e2e.ts';
+import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated, topUp } from './lib/delegated-8141.ts';
 import { deviceKind, hybridDevice, closeDevice } from './lib/hybrid-device.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -122,17 +125,19 @@ async function main() {
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
   // HSS (scheme 4) : vérifieur ERC-7913 seul, pas de vérifieur PROOF (la route sponsorisée n'en a pas besoin)
   const isHss = scheme === 'hss';
-  // ML-DSA-65p (scheme 5) : vérifieur ERC-7913 à clé stockée et KeyDataFactory, pas de vérifieur PROOF
+  // ML-DSA-65p (scheme 5) : vérifieur ERC-7913 à clé compilée (ETHDILITHIUM main), pas de vérifieur PROOF
   const isP = scheme === 'mldsa65p';
-  const relayKey = isP ? MLDSA65P_DEPLOYMENT_KEYS.relayVerifier : isHss ? 'hss_7913' : isShrincsFamily(scheme) ? shrincsKeys(scheme).relayVerifier : scheme === 'mldsa65' ? 'mldsa65' : 'falcon1024_7913';
+  const relayKey = isP ? MLDSA65P_DEPLOYMENT_KEYS.relayVerifier : isHss ? 'hss_7913' : isShrincsFamily(scheme) ? shrincsKeys(scheme).relayVerifier : scheme === 'mldsa65' ? MLDSA65_DEPLOYMENT_KEYS.relayVerifier : 'falcon1024_7913';
   const proofKey = isShrincsFamily(scheme) ? shrincsKeys(scheme).proofVerifier : scheme === 'mldsa65' ? 'mldsa65Proof' : 'falcon1024Proof';
   const need8141: Record<string, string> = isP
-    ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey], keyDataFactory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] }
+    ? { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV7: dep.pqAccountImplementationV7, [relayKey]: dep[relayKey] }
     : isHss
     ? { frameOpsV2: dep.frameOpsV2, [relayKey]: dep[relayKey] }
+    : scheme === 'mldsa65'
+    ? { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV7: dep.pqAccountImplementationV7, [relayKey]: dep[relayKey], [proofKey]: dep[proofKey] }
     : { frameOpsV2: dep.frameOpsV2, pqAccountImplementationV2: dep.pqAccountImplementationV2, [relayKey]: dep[relayKey], [proofKey]: dep[proofKey] };
   for (const [k, v] of Object.entries(need8141)) {
-    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${isShrincsFamily(scheme) ? shrincsDeployScript(scheme) : isHss ? 'DeployHss' : isP ? 'DeployMldsa65p' : 'DeploySponsored'}.s.sol`);
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${isShrincsFamily(scheme) ? shrincsDeployScript(scheme) : isHss ? 'DeployHss' : (isP || scheme === 'mldsa65') && k !== 'frameOpsV2' && k !== proofKey ? MLDSA_MAIN_SCRIPT : 'DeploySponsored'}.s.sol`);
     const code = (await pub.getCode({ address: v as Address })) ?? '0x';
     if (code === '0x') throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : déploiement incomplet (relance avec --skip-simulation)`);
     ok(`${k} ${v} : ${(code.length - 2) / 2} octets de code`);
@@ -192,14 +197,15 @@ async function main() {
       signer = d.signer;
     } else signer = nobleSigner(scheme, hexToBytes(seed));
     if (isP) {
-      // clé étendue déposée on-chain (une fois par clé : un compte déjà créé la retrouve sans rien payer)
-      const k = await depositMldsa65pKey({ pub, wallet, factory: dep[MLDSA65P_DEPLOYMENT_KEYS.factory] as Address, signer, gas, name });
+      // clé compilée installée on-chain (une fois par clé : un compte déjà créé la retrouve sans rien payer)
+      const k = await depositMldsa65pKey({ pub, wallet, registry: relayVerifier, layout: mldsa65pLayoutOf(dep), signer, gas, name });
       return { signer, verifierPk: k.verifierPk, pkHash: k.pkHash };
     }
     const verifierPk = toVerifierPk(scheme, await signer.getPublicKey());
-    return { signer, verifierPk: bytesToHex(verifierPk), pkHash: pkHash(verifierPk) as Hex };
+    // ML-DSA-65 : la calldata porte la clé wire, le compte s'engage toujours sur la clé étendue
+    return { signer, verifierPk: scheme === 'mldsa65' ? await mldsa65RelayPk(signer) : bytesToHex(verifierPk), pkHash: pkHash(verifierPk) as Hex };
   };
-  if (isP) step('0b. Clés ML-DSA-65 étendues de A et B déposées on-chain (KeyDataFactory)');
+  if (isP) step(`0b. Clés ML-DSA-65 de A et B compilées et installées on-chain (DFQ65${mldsa65pLayoutOf(dep)})`);
   const kA = await material(keys.A.seed, 'A');
   const kB = await material(keys.B.seed, 'B');
   if (device && keys.A.account) {
@@ -236,8 +242,12 @@ async function main() {
     for (const [name, k] of [['A', kA], ['B', kB]] as const) {
       const slot = keys[name];
       if (slot.account && ((await pub.getCode({ address: slot.account })) ?? '0x') !== '0x') {
-        console.log(`${name} existe déjà : ${slot.account}`);
-        continue;
+        const rv = (await pub.readContract({ address: slot.account, abi: art.abi, functionName: 'relayVerifier' }).catch(() => undefined)) as Address | undefined;
+        if (rv?.toLowerCase() === relayVerifier.toLowerCase()) {
+          console.log(`${name} existe déjà : ${slot.account}`);
+          continue;
+        }
+        console.log(`${name} ${slot.account} utilise un autre vérifieur (${rv ?? '?'}) : nouveau compte`);
       }
       const hash = await wallet.deployContract({
         abi: art.abi,
@@ -261,7 +271,7 @@ async function main() {
   };
 
   // ---- 2. financement
-  step(mode === 'delegated' ? '2. Financement : fait avant l\'activation (étape 1)' : `2. Envoi de ${eth(fund)} du sponsor vers A et vers B`);
+  step(mode === 'delegated' ? '2. Financement : fait avant l\'activation (étape 1), complété si le compte est réutilisé et trop peu doté' : `2. Envoi de ${eth(fund)} du sponsor vers A et vers B`);
   for (const [name, to] of mode === 'delegated' ? [] : ([['A', A], ['B', B]] as const)) {
     const hash = await wallet.sendTransaction({ to, value: fund });
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
@@ -269,6 +279,8 @@ async function main() {
     console.log(`${name} financé : tx ${hash}`);
     await gas.classic(`financement ${name}`, hash, { role: 'financement' });
   }
+  // un compte réutilisé peut ne plus avoir de quoi envoyer (executeRelayed échouerait, gas payé par le sponsor)
+  await topUp({ pub, wallet, name: 'A', account: A, required: amount, fund, gas });
   const before = await balances('soldes après financement :');
 
   // ---- 3. A -> B, tx 0x06 sponsorisée
@@ -316,6 +328,7 @@ async function main() {
   await gas.frame(frameLabel, got, {
     role: '8141 sponsorisée',
     tx,
+    receipt: r,
     labels: ['PROOF secp256k1 (sponsor)', 'VERIFY only_verify (A)', 'VERIFY pay (sponsor)', 'SENDER executeRelayed (A)'],
     verification: [{ label: `signature ${scheme} de A`, verifier: relayVerifier, input: erc7913Input(kA.verifierPk, digest, verifierSig), kind: 'ERC-7913' }],
   });
@@ -329,11 +342,19 @@ async function main() {
   const gasUsed = receiptGasUsed(r);
   const price = toBigOpt(r.effectiveGasPrice);
   if (gasUsed !== undefined && price !== undefined) console.log(`frais : ${gasUsed} gas × ${price} wei = ${eth(gasUsed * price)}`);
-  if ((r.frameReceipts ?? []).length !== 4) throw new Error(`reçu avec ${(r.frameReceipts ?? []).length} frames, 4 attendues`);
+  const complete = hasFrameReceipts(r);
+  if (!complete) console.log('ATTENTION : la RPC ne renvoie pas les reçus par frame de cette tx ; contrôle par les soldes et le nonce');
+  if (complete && (r.frameReceipts ?? []).length !== 4) throw new Error(`reçu avec ${(r.frameReceipts ?? []).length} frames, 4 attendues`);
   if (frameStatus.some((s) => s !== 1)) throw new Error(`frames en échec : statuts ${frameStatus.join(', ')}`);
-  ok('les 4 frames ont réussi');
-  if (!r.payer || r.payer.toLowerCase() !== sponsor.address.toLowerCase()) throw new Error(`payer ${r.payer} != sponsor ${sponsor.address}`);
-  ok(`payer = sponsor ${r.payer}`);
+  if (complete) ok('les 4 frames ont réussi');
+  if (complete || r.payer) {
+    if (!r.payer || r.payer.toLowerCase() !== sponsor.address.toLowerCase()) throw new Error(`payer ${r.payer} != sponsor ${sponsor.address}`);
+    ok(`payer = sponsor ${r.payer}`);
+  } else {
+    if (gasUsed === undefined || price === undefined || before.s - after.s !== gasUsed * price)
+      throw new Error(`reçu sans payer, et le sponsor a perdu ${eth(before.s - after.s)} au lieu des frais exacts`);
+    ok(`payer absent du reçu, mais le sponsor a perdu exactement les frais (${eth(gasUsed * price)})`);
+  }
   if (after.b - before.b !== amount) throw new Error(`B n'a pas reçu exactement ${eth(amount)}`);
   ok(`B a reçu exactement ${eth(amount)}`);
   if (before.a - after.a !== amount) throw new Error(`A a perdu ${eth(before.a - after.a)}, attendu ${eth(amount)} (A ne doit pas payer de gas)`);

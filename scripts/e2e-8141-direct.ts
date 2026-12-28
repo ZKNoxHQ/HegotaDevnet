@@ -62,6 +62,7 @@ import {
   toBigOpt,
   validationPrefixGas,
   waitForFrameReceipt,
+  hasFrameReceipts,
   MAX_VERIFY_GAS,
   SCHEME_ID,
   encodeExecuteRelayed,
@@ -71,7 +72,7 @@ import {
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { shrincsDevice, shrincsSoftware, fileShrincsState, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript, type ShrincsMaterial } from './lib/shrincs-e2e.ts';
-import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated } from './lib/delegated-8141.ts';
+import { accountMode, delegatedImplementation, delegatedImplementations, onboardDelegated, topUp } from './lib/delegated-8141.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -196,13 +197,10 @@ async function main() {
 
   // ---- 2. financement
   step(`2. Financement de A`);
-  if ((await pub.getBalance({ address: A })) < fund / 2n) {
-    const hash = await wallet.sendTransaction({ to: A, value: fund });
-    const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
-    if (r.status !== 'success') throw new Error(`financement échoué (${hash})`);
-    ok(`A financé de ${eth(fund)} (tx ${hash})`);
-    await gas.classic('financement A', hash, { role: 'financement' });
-  } else ok(`A a déjà ${eth(await pub.getBalance({ address: A }))}`);
+  // A paie le montant et le gas, puis une seconde fois le montant pour la comparaison (étape 5)
+  const forSends = 2n * amount + parseEther('0.005');
+  const required = forSends > fund / 2n ? forSends : fund / 2n;
+  if (!(await topUp({ pub, wallet, name: 'A', account: A, required, fund, gas }))) ok(`A a déjà ${eth(await pub.getBalance({ address: A }))}`);
   const a0 = await pub.getBalance({ address: A });
   const b0 = await pub.getBalance({ address: B });
 
@@ -268,6 +266,7 @@ async function main() {
   await gas.frame(frameLabel, got, {
     role: '8141 directe',
     tx,
+    receipt: r,
     labels: [`PROOF ${NAME} (ZKNOX_${scheme}_proof)`, 'VERIFY verify() (A)', 'SENDER execute (A)'],
     verification: [{ label: `signature ${NAME} (frame PROOF)`, verifier: proofVerifier, input: GasReport.proofInput(tx, 0), kind: 'PROOF' }],
   });
@@ -282,13 +281,17 @@ async function main() {
   const price = toBigOpt(r.effectiveGasPrice);
   if (gasUsed !== undefined && price !== undefined) console.log(`frais : ${gasUsed} gas × ${price} wei = ${eth(gasUsed * price)} (payés par A)`);
   console.log(`A ${A} : ${eth(a0)} -> ${eth(a1)} ; B ${B} : ${eth(b0)} -> ${eth(b1)}`);
-  if ((r.frameReceipts ?? []).length !== 3) throw new Error(`reçu avec ${(r.frameReceipts ?? []).length} frames, 3 attendues`);
+  const complete = hasFrameReceipts(r);
+  if (!complete) console.log('ATTENTION : la RPC ne renvoie pas les reçus par frame de cette tx ; contrôle par les soldes');
+  if (complete && (r.frameReceipts ?? []).length !== 3) throw new Error(`reçu avec ${(r.frameReceipts ?? []).length} frames, 3 attendues`);
   if (frameStatus.some((s) => s !== 1)) throw new Error(`frames en échec : statuts ${frameStatus.join(', ')}`);
-  ok('les 3 frames ont réussi');
+  if (complete) ok('les 3 frames ont réussi');
   if (r.payer && r.payer.toLowerCase() !== A.toLowerCase()) throw new Error(`payer ${r.payer} != A ${A}`);
   ok(`payer = A ${r.payer ?? '(champ absent du reçu)'}`);
   if (b1 - b0 !== amount) throw new Error(`B a reçu ${eth(b1 - b0)}, attendu ${eth(amount)}`);
   ok(`B a reçu exactement ${eth(amount)}`);
+  if (!complete && (gasUsed === undefined || price === undefined || a0 - a1 !== amount + gasUsed * price))
+    throw new Error(`reçu sans payer, et A a perdu ${eth(a0 - a1)} au lieu du montant plus les frais exacts`);
   if (a0 - a1 <= amount) throw new Error('A n\'a pas payé de gas ?');
   ok(`A a payé ${eth(a0 - a1 - amount)} de gas lui-même : aucune clé ECDSA dans la transaction`);
 

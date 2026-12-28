@@ -1,7 +1,7 @@
 /**
  * Parcours métier, indépendants de React. Chaque étape est rapportée par `onStep` pour l'affichage.
  */
-import { bytesToHex, concat, formatEther, formatGwei, hexToBytes, isAddress, isHex, keccak256, type Address, type Hex } from "viem";
+import { bytesToHex, concat, formatEther, formatGwei, hexToBytes, isAddress, isHex, keccak256, toFunctionSelector, type Address, type Hex } from "viem";
 import { privateKeyToAddress } from "viem/accounts";
 import { generateTestMnemonic, mnemonicSigner } from "./wallet";
 import type { AppConfig } from "../config";
@@ -17,8 +17,8 @@ import {
 import { evmAddressSync, type Chain, type EvmSigner, type RawReceipt } from "./chain";
 import { ledgerConfirmHint, ledgerErrorMessage } from "./ledger";
 import { DIRECT_8141, isShrincsFamily, MAX_VERIFY_GAS, rawPkSize, SHRINCS_SL_SIG_BYTES, sigLengthOk, SIZES } from "./sizes";
-import type { Backend, Call, PQSigner, Scheme, StepFn } from "./types";
-import { depositGasEstimate, encodeDeposit, planKeyData, type KeyDataPlan } from "./keydata";
+import type { Backend, Call, Mldsa65pLayout, PQSigner, Scheme, StepFn } from "./types";
+import { encodeDeployCode, encodeRegister, planKeyData, slabDeployGas, SLAB_REGISTER_GAS, type KeyDataPlan } from "./keydata";
 
 export interface SignerInfo {
   signer: PQSigner;
@@ -33,7 +33,9 @@ export interface SignerInfo {
   keyId?: string;
   /** Stateful signers: human-readable counter state (signatures used / left). */
   stateNote?: () => Promise<string>;
-  /** ML-DSA-65p: the key-data contracts (verifierPk = their addresses); deposited by ensureKeyData. */
+  /** ML-DSA-65: compact key for the accounts whose verifier is ZKNOX_mldsa_wire (see relayPk) */
+  wirePk?: Uint8Array;
+  /** ML-DSA-65p: the contracts of the compiled key (verifierPk = address of the root); installed by ensureKeyData. */
   keyData?: KeyDataPlan;
   /** where the key comes from: seed phrase (HybridSigner derivation), raw hex seed, browser keystore or Ledger */
   source?: "phrase" | "raw" | "keystore" | "ledger";
@@ -59,7 +61,7 @@ export async function describeSigner(
   backend: Backend,
   signer: PQSigner,
   extras: Pick<SignerInfo, "nextSigLength" | "stateNote"> = {},
-  opts: { keyDataFactory?: Address | "" } = {},
+  opts: { slabRegistry?: Address | ""; mldsa65pLayout?: Mldsa65pLayout | "" } = {},
 ): Promise<SignerInfo> {
   const rawPk = await signer.getPublicKey();
   const expectRaw = rawPkSize(signer.scheme, signer.kind);
@@ -67,12 +69,10 @@ export async function describeSigner(
     throw new Error(`raw key of ${rawPk.length} bytes, expected ${expectRaw} for ${SIZES[signer.scheme].label} (${signer.kind})`);
   }
   if (signer.scheme === "mldsa65p") {
-    // the expanded key is the ML-DSA-65 verifierPk; on chain it is replaced by the addresses of its key-data contracts
-    if (!opts.keyDataFactory || !isAddress(opts.keyDataFactory))
-      throw new Error("ML-DSA-65p: KeyDataFactory address unknown (run DeployMldsa65p.s.sol, or set it in \"Network & contracts\")");
-    const keyBytes = backend.sdk.toVerifierPk("mldsa65", rawPk);
-    if (keyBytes.length !== SIZES.mldsa65.verifierPk) throw new Error(`ML-DSA-65 expanded key of ${keyBytes.length} bytes, expected ${SIZES.mldsa65.verifierPk}`);
-    const keyData = planKeyData(opts.keyDataFactory, bytesToHex(keyBytes));
+    // the key is compiled into contracts; the account commits to the address of the root one
+    if (!opts.slabRegistry || !isAddress(opts.slabRegistry) || !opts.mldsa65pLayout)
+      throw new Error("ML-DSA-65p: verifier address or key layout unknown (run DeployMldsaMain.s.sol, or set them in \"Network & contracts\")");
+    const keyData = await planKeyData(backend.sdk, opts.slabRegistry, opts.mldsa65pLayout, rawPk);
     const verifierPk = hexToBytes(keyData.verifierPk);
     return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), keyData, ...extras };
   }
@@ -80,7 +80,26 @@ export async function describeSigner(
   if (verifierPk.length !== SIZES[signer.scheme].verifierPk) {
     throw new Error(`verifierPk of ${verifierPk.length} bytes, expected ${SIZES[signer.scheme].verifierPk}`);
   }
-  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), ...extras };
+  const wirePk = signer.scheme === "mldsa65" ? backend.sdk.mldsa65WirePk?.(rawPk) : undefined;
+  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), ...(wirePk && { wirePk }), ...extras };
+}
+
+/** Selector of ZKNOX_mldsa_wire.verifier65(), a getter only that front end has. */
+const WIRE_MARKER = toFunctionSelector("function verifier65()").slice(2);
+
+/**
+ * Key to put in executeRelayed. ML-DSA-65: the wire key if the account's verifier is ZKNOX_mldsa_wire, the expanded
+ * key otherwise (accounts created before, which keep their verifier). The account's pkHash is the same in both cases.
+ */
+export async function relayPk(chain: Chain, info: SignerInfo, account: Address, onStep: StepFn): Promise<Uint8Array> {
+  if (info.scheme !== "mldsa65") return info.verifierPk;
+  const { relayVerifier } = await chain.readAccountState(account);
+  if (!relayVerifier) throw new Error("relayVerifier() unreadable on the account: cannot tell which ML-DSA-65 key format it takes. Nothing sent.");
+  const wire = (await chain.getCode(relayVerifier)).toLowerCase().includes(WIRE_MARKER);
+  if (wire && !info.wirePk) throw new Error("this @pqh/sdk build cannot encode an ML-DSA-65 wire key (mldsa65WirePk)");
+  const pk = wire ? info.wirePk! : info.verifierPk;
+  onStep({ label: "ML-DSA-65 key in calldata", value: `${fmtBytes(pk.length)} (${wire ? "wire key, expanded on chain" : "expanded key: account created with the previous verifier"})`, kind: "info" });
+  return pk;
 }
 
 /** Signe un hash de 32 octets et renvoie la signature au format vérifieur, avec contrôle de taille. */
@@ -162,16 +181,18 @@ function frameGasParts(f: Record<string, unknown>): { total?: bigint; execution?
 
 const fmtGas = (x: bigint) => x.toLocaleString("en-US");
 
-function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn, names = ["PROOF", "VERIFY", "SENDER"]) {
+export function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn, names = ["PROOF", "VERIFY", "SENDER"]) {
   const top = big(r.status);
   const frames = (r.frameReceipts ?? []) as unknown as Record<string, unknown>[];
   // 0x06 tx: the top-level status is unreliable on the devnet (0x0 with every frame ok): the frames decide
-  const ok = frames.length ? frames.every((f) => big(f.status) === 1n) : top === undefined ? undefined : top === 1n;
+  // (names is empty for a classic tx). Without its frames, a 0x0 says nothing.
+  const incomplete = !frames.length && names.length > 0;
+  const ok = frames.length ? frames.every((f) => big(f.status) === 1n) : top === undefined || (incomplete && top !== 1n) ? undefined : top === 1n;
   const blockNo = big(r.blockNumber);
   onStep({
     label: "Receipt",
     value: `block ${blockNo ?? "?"}${ok === undefined ? "" : ok ? ", success" : ", FAILED"}`,
-    kind: ok === false ? "error" : "ok",
+    kind: ok === false ? "error" : incomplete ? "warn" : "ok",
   });
   const used = big(r.gasUsed);
   if (used !== undefined) {
@@ -179,6 +200,9 @@ function receiptSteps(cfg: AppConfig, r: RawReceipt, onStep: StepFn, names = ["P
     onStep({ label: "Gas used", value: `${fmtGas(used)}${price !== undefined ? ` at ${formatGwei(price)} gwei` : ""}`, kind: "info" });
   }
   if (r.payer) onStep({ label: "Payer", value: r.payer, kind: "info" });
+  if (incomplete) {
+    onStep({ label: "Frame details", value: "the RPC returned this receipt without its frames: check the explorer", kind: "warn" });
+  }
   frames.forEach((f, i) => {
     const st = big(f.status);
     const status = st === 1n ? "success" : st === 2n ? "skipped (atomic batch)" : st === undefined ? "?" : "failed";
@@ -199,38 +223,42 @@ async function sendAndWait(chain: Chain, cfg: AppConfig, signer: EvmSigner, req:
   onStep({ label: "Transaction hash", value: hash, kind: "hash" });
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
   const r = await chain.waitForReceipt(hash);
-  receiptSteps(cfg, r, onStep);
+  receiptSteps(cfg, r, onStep, []);
   if (r.status !== undefined && big(r.status) !== 1n) throw new Error(`transaction ${hash} revert`);
   return r;
 }
 
 /**
- * ML-DSA-65p: deposits the key-data contracts that have no code yet (one tx per chunk to KeyDataFactory, paid by
- * `payer`). About 29.6M gas per 19,056-byte chunk (EIP-8037 code deposit), once per key: a key already on chain
- * costs nothing. No-op for the other schemes.
+ * ML-DSA-65p: creates the contracts of the compiled key that have no code yet (one tx each to the registry, paid by
+ * `payer`), then registers the root. About 137M gas in all (EIP-8037 code deposit), once per key: a key already on
+ * chain costs nothing. No-op for the other schemes.
  */
 export async function ensureKeyData(p: { chain: Chain; cfg: AppConfig; info: SignerInfo; payer: EvmSigner; onStep: StepFn }) {
   const plan = p.info.keyData;
   if (p.info.scheme !== "mldsa65p") return;
-  if (!plan) throw new Error("ML-DSA-65p signer without key-data plan: activate the signer again");
-  for (const [i, c] of plan.chunks.entries()) {
+  if (!plan) throw new Error("ML-DSA-65p signer without compiled key: activate the signer again");
+  const total = plan.contracts.length;
+  for (const [i, c] of plan.contracts.entries()) {
+    const label = `Key contract ${i + 1}/${total}`;
     const code = await p.chain.getCode(c.address);
-    const n = (c.data.length - 2) / 2;
+    const n = (c.code.length - 2) / 2;
     if (code !== "0x") {
-      const same = code.toLowerCase() === concat(["0x00", c.data]).toLowerCase();
-      p.onStep({ label: `Key chunk ${i + 1}/${plan.chunks.length}`, value: `${c.address}: ${same ? "already on chain" : "UNEXPECTED code"}`, kind: same ? "ok" : "error" });
-      if (!same) throw new Error(`key-data address ${c.address} holds other code`);
+      const same = code.toLowerCase() === c.code.toLowerCase();
+      p.onStep({ label, value: `${c.address}: ${same ? "already on chain" : "UNEXPECTED code"}`, kind: same ? "ok" : "error" });
+      if (!same) throw new Error(`${c.address} holds other code than this key`);
       continue;
     }
-    p.onStep({
-      label: `Key chunk ${i + 1}/${plan.chunks.length}`,
-      value: `deposit of ${fmtBytes(n)} at ${c.address} via ${plan.factory}, ≈ ${depositGasEstimate(n).toLocaleString("en-US")} gas (once per key)`,
-      kind: "warn",
-    });
-    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.factory, data: encodeDeposit(c.data) }, p.onStep);
-    const after = await p.chain.getCode(c.address);
-    if (after.toLowerCase() !== concat(["0x00", c.data]).toLowerCase()) throw new Error(`key chunk ${i + 1}: no code at ${c.address} after the deposit`);
+    const gas = slabDeployGas(n);
+    p.onStep({ label, value: `${fmtBytes(n)} at ${c.address} via ${plan.registry}, ≈ ${gas.toLocaleString("en-US")} gas (once per key)`, kind: "warn" });
+    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.registry, data: encodeDeployCode(c.code), gas }, p.onStep);
+    if ((await p.chain.getCode(c.address)).toLowerCase() !== c.code.toLowerCase()) throw new Error(`key contract ${i + 1}: unexpected code at ${c.address} after its creation`);
   }
+  const instance = await p.chain.readSlabInstance(plan.registry, plan.root);
+  if ((await p.chain.getCode(instance)) === "0x") {
+    p.onStep({ label: "Key registration", value: `register(${plan.root}) on ${plan.registry}`, kind: "info" });
+    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.registry, data: encodeRegister(plan.root), gas: SLAB_REGISTER_GAS }, p.onStep);
+    if ((await p.chain.getCode(instance)) === "0x") throw new Error(`key registration: no code at ${instance}`);
+  } else p.onStep({ label: "Key registration", value: `${instance}: already on chain`, kind: "ok" });
 }
 
 /**
@@ -316,7 +344,7 @@ export async function onboardAccount8141(p: {
   const raw = toHexAny(backend.frametx.serialize(tx));
   const sent = await chain.sendRawTransaction(raw);
   onStep({ label: "Onboarding tx (0x06)", value: sent, kind: "hash" });
-  const r = await chain.waitForReceipt(sent);
+  const r = await chain.waitForReceipt(sent, { frames: true });
   receiptSteps(p.cfg, r, onStep, ONBOARD_FRAME_NAMES);
   const after = (await chain.getCode(account)).toLowerCase();
   const st = await chain.readAccountState(account);
@@ -450,7 +478,7 @@ export async function sendFrameTx(p: {
   const sent = await chain.sendRawTransaction(raw);
   onStep({ label: "Hash returned by the RPC", value: sent, kind: sent.toLowerCase() === txHash.toLowerCase() ? "hash" : "warn" });
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
-  const r = await chain.waitForReceipt(sent);
+  const r = await chain.waitForReceipt(sent, { frames: true });
   receiptSteps(p.cfg, r, onStep);
   return r;
 }
@@ -498,13 +526,14 @@ export async function sendSponsoredFrameTx(p: {
     value: `account nonce ${nonce}, relay nonce ${relayNonce}, base fee ${formatGwei(fees.baseFeePerGas)} gwei, tip ${formatGwei(fees.maxPriorityFeePerGas)} gwei`,
     kind: "info",
   });
+  const verifierPk = await relayPk(chain, info, p.account.address, onStep);
   // 1. PQ signature over the EIP-712 relayed digest (it goes into the SENDER frame, which the sig hash covers)
   const digest = relayedDigest({ chainId: p.chainId, account: p.account.address, calls: p.calls, nonce: relayNonce, deadline });
   const verifierSig = await signForVerifier(backend, info, digest, onStep);
   // 2. the frame tx, then the sponsor's secp256k1 signature over its sig hash
   const built = build({
     chainId: BigInt(p.chainId), sender: p.account.address, nonce, sponsor: sponsorAddr, fees, calls: p.calls,
-    relayNonce, deadline, verifierPk: info.verifierPk, verifierSig,
+    relayNonce, deadline, verifierPk, verifierSig,
   });
   onStep({
     label: "Frames",
@@ -528,7 +557,7 @@ export async function sendSponsoredFrameTx(p: {
   const sent = await chain.sendRawTransaction(raw);
   onStep({ label: "Hash returned by the RPC", value: sent, kind: sent.toLowerCase() === txHash.toLowerCase() ? "hash" : "warn" });
   onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
-  const r = await chain.waitForReceipt(sent);
+  const r = await chain.waitForReceipt(sent, { frames: true });
   receiptSteps(p.cfg, r, onStep, SPONSORED_FRAME_NAMES);
   if (r.payer) {
     const isSponsor = r.payer.toLowerCase() === sponsorAddr.toLowerCase();
@@ -555,8 +584,9 @@ export async function sendRelayed(p: {
   const deadline = BigInt(Math.floor(Date.now() / 1000) + (p.deadlineSec ?? 3600));
   onStep({ label: "Relayer nonce / deadline", value: `${nonce} / ${new Date(Number(deadline) * 1000).toLocaleString("en-US")}`, kind: "info" });
   const digest = relayedDigest({ chainId: p.chainId, account: p.account.address, calls: p.calls, nonce, deadline });
+  const verifierPk = await relayPk(chain, p.info, p.account.address, onStep);
   const verifierSig = await signForVerifier(p.backend, p.info, digest, onStep);
-  const data = encodeExecuteRelayed(p.calls, nonce, deadline, bytesToHex(p.info.verifierPk), bytesToHex(verifierSig));
+  const data = encodeExecuteRelayed(p.calls, nonce, deadline, bytesToHex(verifierPk), bytesToHex(verifierSig));
   onStep({ label: "Calldata executeRelayed", value: `${fmtBytes((data.length - 2) / 2)} : ${short(data, 30)}`, kind: "info" });
   onStep({ label: "Relayer", value: evmAddressSync(p.relayer), kind: "info" });
   return sendAndWait(chain, p.cfg, p.relayer, { to: p.account.address, data }, onStep);

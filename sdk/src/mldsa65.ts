@@ -1,4 +1,4 @@
-// ML-DSA-65 public key -> on-chain key of ZKNOX_dilithium65 (ETHDILITHIUM, branch perf/dot-kernels).
+// ML-DSA-65 public key -> on-chain key of ZKNOX_dilithium65 (ETHDILITHIUM main; same bytes since perf/dot-kernels).
 // Faithful port of js/mldsa65.js `publicKeyToBlob65`:
 //   36 polynomials (f < 30: aHat[f/5][f%5] = ExpandA(rho), f >= 30: NTT(t1[f-30] * 2^13)),
 //   each = length word 32 || 32 words, coefficient 8m + k in the 32-bit field k (bits 32k..32k+31)
@@ -65,7 +65,7 @@ export function nttMldsa(w: ArrayLike<number>): Int32Array {
 }
 
 /** RejNTTPoly(rho || j || i) (FIPS 204 Alg. 30 / ExpandA). */
-function rejNttPoly(rho: Uint8Array, i: number, j: number): Int32Array {
+export function rejNttPoly(rho: Uint8Array, i: number, j: number): Int32Array {
   const seed = new Uint8Array(34);
   seed.set(rho, 0);
   seed[32] = j;
@@ -85,7 +85,7 @@ function rejNttPoly(rho: Uint8Array, i: number, j: number): Int32Array {
 }
 
 /** SimpleBitUnpack of t1: 10-bit coefficients, little-endian bit packing. */
-function unpackT1(b: Uint8Array): Int32Array {
+export function unpackT1(b: Uint8Array): Int32Array {
   const p = new Int32Array(N);
   for (let i = 0; i < N; i += 4) {
     const o = (i / 4) * 5;

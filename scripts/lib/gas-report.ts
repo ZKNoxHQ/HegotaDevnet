@@ -32,11 +32,13 @@ import {
   stateGasFromPrestateDiff,
   toBigOpt,
   toJson,
+  waitForFrameReceipt,
   isProof,
   type ClassicBreakdown,
   type ClassicTx,
   type FrameBreakdown,
   type FrameTx,
+  type FrameTxReceiptJson,
   type Measured,
   type PrestateDiff,
 } from '../../frametx/src/index.ts';
@@ -333,11 +335,11 @@ export class GasReport {
   async frame(
     label: string,
     hash: Hex,
-    o: { role?: string; tx?: FrameTx; labels?: string[]; verification?: VerificationHint[]; refund?: Measured } = {},
+    o: { role?: string; tx?: FrameTx; receipt?: FrameTxReceiptJson; labels?: string[]; verification?: VerificationHint[]; refund?: Measured } = {},
   ): Promise<Entry> {
     const notes: string[] = [];
-    const receipt = await rpc<Record<string, any>>(this.opts.rpcUrl, 'eth_getTransactionReceipt', [hash]);
-    if (!receipt) throw new Error(`gas-report: reçu introuvable pour ${hash}`);
+    // le reçu déjà lu par l'appelant, sinon on attend un reçu avec ses frames
+    const receipt: Record<string, any> = o.receipt ?? (await waitForFrameReceipt(this.opts.rpcUrl, hash));
     let tx = o.tx;
     if (!tx) tx = frameTxFromJson(await rpc<Record<string, any>>(this.opts.rpcUrl, 'eth_getTransactionByHash', [hash]));
     const blockNumber = BigInt(receipt.blockNumber);

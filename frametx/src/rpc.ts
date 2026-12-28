@@ -72,18 +72,49 @@ export type FrameTxReceiptJson = {
 export const getFrameReceipt = (rpcUrl: string, hash: Hex): Promise<FrameTxReceiptJson | null> =>
   rpc<FrameTxReceiptJson | null>(rpcUrl, 'eth_getTransactionReceipt', [hash]);
 
+/** A frame tx has at least one frame, so a receipt without frame receipts is incomplete, not "0 frames". */
+export const hasFrameReceipts = (r: Partial<FrameTxReceiptJson> | null | undefined): boolean =>
+  Array.isArray(r?.frameReceipts) && r.frameReceipts.length > 0;
+
+/** The same receipt through eth_getBlockReceipts (another code path, possibly another node); null if unavailable. */
+async function receiptFromBlock(rpcUrl: string, r: FrameTxReceiptJson): Promise<FrameTxReceiptJson | null> {
+  try {
+    const all = await rpc<FrameTxReceiptJson[] | null>(rpcUrl, 'eth_getBlockReceipts', [r.blockNumber]);
+    return all?.find((x) => x.transactionHash?.toLowerCase() === r.transactionHash.toLowerCase()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Waits for the receipt, then for its frame receipts: the public RPC can return a receipt without `payer` and
+ * `frameReceipts` for an included frame tx. It is asked again for `incompleteMs`, also through eth_getBlockReceipts;
+ * after that the incomplete receipt is returned, and the caller must check `hasFrameReceipts`.
+ */
 export async function waitForFrameReceipt(
   rpcUrl: string,
   hash: Hex,
-  { timeoutMs = 180_000, pollMs = 2_000 } = {},
+  { timeoutMs = 180_000, pollMs = 2_000, incompleteMs = 60_000 } = {},
 ): Promise<FrameTxReceiptJson> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const r = await getFrameReceipt(rpcUrl, hash);
-    if (r) return r;
+    if (r) return hasFrameReceipts(r) ? r : completeReceipt(rpcUrl, r, pollMs, incompleteMs);
     await new Promise((ok) => setTimeout(ok, pollMs));
   }
   throw new Error(`no receipt for ${hash} after ${timeoutMs / 1000}s (still pending, dropped, or never admitted)`);
+}
+
+async function completeReceipt(rpcUrl: string, first: FrameTxReceiptJson, pollMs: number, incompleteMs: number) {
+  const start = Date.now();
+  for (let wait = pollMs; ; wait = Math.min(wait * 2, 10_000)) {
+    const viaBlock = await receiptFromBlock(rpcUrl, first);
+    if (viaBlock && hasFrameReceipts(viaBlock)) return viaBlock;
+    if (Date.now() - start >= incompleteMs) return first;
+    await new Promise((ok) => setTimeout(ok, wait));
+    const again = await getFrameReceipt(rpcUrl, first.transactionHash).catch(() => null);
+    if (again && hasFrameReceipts(again)) return again;
+  }
 }
 
 const FRAME_STATUS = ['failed', 'success', 'skipped'];
@@ -142,6 +173,7 @@ export function describeFrameReceipt(r: FrameTxReceiptJson, labels: string[] = [
     `tx ${r.transactionHash} block ${show(toBigOpt(r.blockNumber))} gasUsed ${show(receiptGasUsed(r))} payer ${r.payer ?? '?'}` +
       (price !== undefined ? ` effectiveGasPrice ${price}` : ''),
   ];
+  if (!hasFrameReceipts(r)) lines.push(`  no frame receipts in the RPC reply (fields: ${Object.keys(r).join(', ')})`);
   (r.frameReceipts ?? []).forEach((f, i) => {
     const g = frameGas(f as never);
     lines.push(

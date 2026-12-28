@@ -33,6 +33,24 @@ describe("deployments/<chainid>.json", () => {
     expect(deploymentFor({ "7": file(7) }, 7)!.pqAccountImpl).toBe("0x00000000000000000000000000000000000000a1");
   });
 
+  it("V7 + mldsaWire (DeployMldsaMain.s.sol) replace the previous ML-DSA-65 verifier, only together", () => {
+    const main = {
+      ...file(7),
+      pqAccountImplementationV6: "0x00000000000000000000000000000000000000b6",
+      mldsaWire: "0x00000000000000000000000000000000000000c1",
+      mldsa65p_7913: "0x00000000000000000000000000000000000000c2",
+      mldsa65pSlab_7913: "0x00000000000000000000000000000000000000c3",
+      mldsa65pLayout: "G3",
+    };
+    const without = deploymentFor({ "7": main }, 7)!;
+    expect(without.relayVerifier.mldsa65).toBe("0x00000000000000000000000000000000000000d2");
+    const d = deploymentFor({ "7": { ...main, pqAccountImplementationV7: "0x00000000000000000000000000000000000000b7" } }, 7)!;
+    expect(d.pqAccountImpl).toBe("0x00000000000000000000000000000000000000b7");
+    expect(d.relayVerifier.mldsa65).toBe("0x00000000000000000000000000000000000000c1");
+    expect(d.relayVerifier.mldsa65p).toBe("0x00000000000000000000000000000000000000c3");
+    expect(withDeployment(normalizeConfig({}), d).mldsa65pLayout).toBe("G3");
+  });
+
   it("lit l'entrée du chain id : vérifieurs PROOF, ERC-7913, implémentation", () => {
     const d = deploymentFor({ "7": file(7) }, 7)!;
     expect(d.proofVerifier).toEqual({

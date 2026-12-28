@@ -1,46 +1,56 @@
 /**
- * ML-DSA-65p (scheme 5): the expanded ML-DSA-65 key (38,112 bytes) lives on chain, in KEY_DATA_CHUNKS key-data
- * contracts (runtime 0x00 || chunk) created by KeyDataFactory with CREATE2, salt 0. Their addresses depend only on
- * the factory and the key, so the front computes the account's verifierPk (the addresses, 20 bytes each) before any
- * deposit, and deposits only the chunks that have no code yet. Same encoding as frametx/src/keydata.ts.
+ * ML-DSA-65p (scheme 5): the public key is compiled into executable contracts (DFQ65 layouts of ETHDILITHIUM main,
+ * two for G3, four for X2) that ZKNOX_mldsa65p_slab_7913 (the ERC-7913 verifier, also the key registry) creates with
+ * CREATE2, salt 0. The last one, the root, holds the addresses of the others: its address, the account's verifierPk
+ * (20 bytes), fixes the whole key. The addresses are predicted from the key compiled here, and the code found on
+ * chain is compared with it. Same encoding as frametx/src/slabkey.ts.
  */
-import { concat, encodeFunctionData, getContractAddress, keccak256, parseAbi, size, sliceHex, toHex, type Address, type Hex } from "viem";
+import { bytesToHex, concat, encodeFunctionData, getContractAddress, keccak256, parseAbi, size, toHex, type Address, type Hex } from "viem";
+import type { Mldsa65pLayout, SdkApi } from "./types";
 
-/** Fixed split for the front (2 x 19,056 B, under the 24 KiB code limit of chains without EIP-7954). */
-export const KEY_DATA_CHUNKS = 2;
+export const SLAB_REGISTRY_ABI = parseAbi([
+  "function deployCode(bytes code) returns (address)",
+  "function register(address root) returns (address)",
+  "function instanceOf(address root) view returns (address)",
+]);
 
-const factoryAbi = parseAbi(["function deposit(bytes data) returns (address)"]);
-
-export function keyDataInitcode(chunk: Hex): Hex {
-  const n = size(chunk);
-  return concat([`0x61${(n + 1).toString(16).padStart(4, "0")}80600a3d393df300` as Hex, chunk]);
+export function slabInitcode(code: Hex): Hex {
+  return concat([`0x61${size(code).toString(16).padStart(4, "0")}80600a3d393df3` as Hex, code]);
 }
 
-export function keyDataAddress(factory: Address, chunk: Hex): Address {
-  return getContractAddress({ opcode: "CREATE2", from: factory, salt: toHex(0, { size: 32 }), bytecodeHash: keccak256(keyDataInitcode(chunk)) });
-}
-
-export function splitKeyData(data: Hex, n = KEY_DATA_CHUNKS): Hex[] {
-  const len = size(data);
-  const step = Math.ceil(len / n);
-  const out: Hex[] = [];
-  for (let a = 0; a < len; a += step) out.push(sliceHex(data, a, Math.min(len, a + step)));
-  return out;
+export function slabAddress(registry: Address, code: Hex): Address {
+  return getContractAddress({ opcode: "CREATE2", from: registry, salt: toHex(0, { size: 32 }), bytecodeHash: keccak256(slabInitcode(code)) });
 }
 
 export interface KeyDataPlan {
-  factory: Address;
-  chunks: { data: Hex; address: Address }[];
-  /** verifierPk of the account: the addresses, concatenated */
+  registry: Address;
+  layout: Mldsa65pLayout;
+  /** in deployment order: the root is the last one */
+  contracts: { code: Hex; address: Address }[];
+  root: Address;
+  /** verifierPk of the account: the root address */
   verifierPk: Hex;
 }
 
-export function planKeyData(factory: Address, keyData: Hex): KeyDataPlan {
-  const chunks = splitKeyData(keyData).map((data) => ({ data, address: keyDataAddress(factory, data) }));
-  return { factory, chunks, verifierPk: concat(chunks.map((c) => c.address.toLowerCase() as Hex)) };
+export async function planKeyData(sdk: SdkApi, registry: Address, layout: Mldsa65pLayout, rawPk: Uint8Array): Promise<KeyDataPlan> {
+  if (!sdk.mldsa65pCompile || !sdk.mldsa65pRoot) throw new Error("this @pqh/sdk build cannot compile an ML-DSA-65p key (mldsa65pCompile)");
+  const compiled = await sdk.mldsa65pCompile(rawPk, layout);
+  const contracts = compiled.programs.slice(1).map((p) => {
+    const code = bytesToHex(p);
+    return { code, address: slabAddress(registry, code) };
+  });
+  const rootCode = bytesToHex(sdk.mldsa65pRoot(compiled, contracts.map((c) => c.address)));
+  const root = slabAddress(registry, rootCode);
+  contracts.push({ code: rootCode, address: root });
+  return { registry, layout, contracts, root, verifierPk: root.toLowerCase() as Hex };
 }
 
-export const encodeDeposit = (chunk: Hex): Hex => encodeFunctionData({ abi: factoryAbi, functionName: "deposit", args: [chunk] });
+export const encodeDeployCode = (code: Hex): Hex => encodeFunctionData({ abi: SLAB_REGISTRY_ABI, functionName: "deployCode", args: [code] });
+export const encodeRegister = (root: Address): Hex => encodeFunctionData({ abi: SLAB_REGISTRY_ABI, functionName: "register", args: [root] });
 
-/** Upper bound of one deposit's gas (EIP-8037: 1,530 gas per byte of code + new account), to show before sending. */
-export const depositGasEstimate = (chunkBytes: number): bigint => BigInt(chunkBytes + 1 + 120) * 1_530n + 64n * BigInt(chunkBytes + 100) + 60_000n;
+/**
+ * Gas limit of one deployCode (EIP-8037: 1,530 gas per byte of code and of new account, plus the calldata). Sent
+ * explicitly: a G3 contract costs about 68M gas, over the 50M cap that many RPCs put on eth_estimateGas.
+ */
+export const slabDeployGas = (codeBytes: number): bigint => BigInt(codeBytes + 120) * 1_530n + 64n * BigInt(codeBytes + 200) + 500_000n;
+export const SLAB_REGISTER_GAS = (120n + 64n + 45n) * 1_530n + 250_000n;

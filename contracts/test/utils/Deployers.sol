@@ -34,4 +34,23 @@ library Deployers {
         h = deployRaw(runtime(vm, "test/vectors/f1600_170.hex"));
         require(h.codehash == F1600_170_CODEHASH, "f1600_170 codehash");
     }
+
+    // ---- ETHDILITHIUM main (src/vendor/ethdilithium-main) ----
+
+    string internal constant MAIN = "src/vendor/ethdilithium-main/bin/";
+    bytes32 internal constant F1600_V20_CODEHASH = 0xae0a741ae4e522baeb93134dfa0378854516e1b9e06f049761997f800becac11;
+
+    function mldsaMainHelper(Vm vm) internal returns (address h) {
+        h = deployRaw(runtime(vm, string.concat(MAIN, "f1600_65.hex")));
+        require(h.codehash == F1600_V20_CODEHASH, "f1600_65 codehash");
+    }
+
+    /// DFQ65X2 (Osaka): creation code || abi.encode(helper)
+    function dfq65x2(Vm vm, address helper) internal returns (address a) {
+        bytes memory init = abi.encodePacked(runtime(vm, string.concat(MAIN, "DFQ65X2.bin")), abi.encode(helper));
+        assembly {
+            a := create(0, add(init, 32), mload(init))
+        }
+        require(a != address(0), "DFQ65X2 CREATE failed");
+    }
 }

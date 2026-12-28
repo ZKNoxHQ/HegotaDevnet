@@ -51,7 +51,8 @@ describe('matrice', () => {
       '8141-direct-ethshrincs',
     ]);
     expect(buildMatrix({ withRejects: true }).filter((c) => c.route === 'rejects')).toHaveLength(4);
-    expect(requiredDeployments('7702', 'mldsa65p')).toEqual(['pqAccountImplementationV4', 'mldsa65p_7913', 'keyDataFactory']);
+    expect(requiredDeployments('7702', 'mldsa65p')).toEqual(['pqAccountImplementationV7', 'mldsa65pSlab_7913']);
+    expect(requiredDeployments('8141', 'mldsa65')).toEqual(['frameOpsV2', 'pqAccountImplementationV7', 'mldsaWire', 'mldsa65Proof']);
     // rejects après les 8141
     const all = buildMatrix({ withRejects: true }).map((c) => c.id);
     expect(all.indexOf('rejects-mldsa65')).toBeGreaterThan(all.indexOf('8141-hss'));
@@ -98,11 +99,11 @@ describe('estimation du coût', () => {
   it('matrice complète à 2 gwei : ordre de grandeur', () => {
     const t = sumCosts(buildMatrix().map((c) => costOf(estimateCase(c), prices, 0)));
     // 15 cas (ETHSHRINCS compris) : comptes 8141 délégués (0,51 M payés par le compte) au lieu de 11 PQAccount à 11,07 M ; restent 2 PQAccount
-    // (e2e:mldsa) + 3 dépôts de clé ML-DSA-65p à ≈ 59,3 M : ≈ 0,46 ETH à 2 gwei sans marge
+    // (e2e:mldsa) + 3 dépôts de clé ML-DSA-65p à ≈ 136,9 M : ≈ 0,9 ETH à 2 gwei sans marge
     expect(t.gasSponsor).toBeGreaterThan(2 * GAS_V10.deployPQAccount + 3 * MLDSA65P_GAS.keyDeposit);
     expect(t.gasAccount).toBeGreaterThan(11 * GAS_V10.onboardDelegated);
-    expect(Number(t.sponsorWei) / 1e18).toBeGreaterThan(0.4);
-    expect(Number(t.sponsorWei) / 1e18).toBeLessThan(0.5);
+    expect(Number(t.sponsorWei) / 1e18).toBeGreaterThan(0.85);
+    expect(Number(t.sponsorWei) / 1e18).toBeLessThan(0.95);
     expect(t.immobilizedWei).toBe(2n * ETH + 6n * (2n * ETH) / 10n + 12n * ETH + 2n * ETH);
   });
   it('prix : tx 0x06 au baseFee + tip, override pour tout', () => {

@@ -6,7 +6,10 @@
  *   3. envoie 0,5 ETH de A vers B, signé par la clé ML-DSA-65 de A ;
  *   4. affiche les soldes de A et B avant et après.
  *
- * Lancement, depuis la racine du repo, après `Deploy.s.sol` :
+ * Vérifieur ERC-7913 : ZKNOX_mldsa_wire d'ETHDILITHIUM main (DeployMldsaMain.s.sol) ; la route relayed envoie une clé
+ * « wire » (WIRE_BLOCKS), la route frame (vérifieur PROOF, inchangé) la clé étendue.
+ *
+ * Lancement, depuis la racine du repo, après `Deploy.s.sol` et `DeployMldsaMain.s.sol` :
  *   npx tsx scripts/e2e-mldsa.ts
  *
  * Variables (fichier `.env` à la racine, lu automatiquement, ou environnement) :
@@ -62,6 +65,7 @@ import {
   encodeExecuteRelayed,
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
+import { mldsa65RelayPk, MLDSA65_DEPLOYMENT_KEYS, MLDSA_MAIN_SCRIPT } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -102,14 +106,14 @@ async function main() {
   if (!existsSync(depFile)) throw new Error(`${depFile} introuvable : lance d'abord contracts/script/Deploy.s.sol`);
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Record<string, string>;
   const frameOps = dep.frameOps as Address;
-  const relayVerifier = dep.mldsa65 as Address;
+  const relayVerifier = dep[MLDSA65_DEPLOYMENT_KEYS.relayVerifier] as Address;
   const proofVerifier = dep.mldsa65Proof as Address;
-  for (const [k, v] of Object.entries({ frameOps, mldsa65: relayVerifier, mldsa65Proof: proofVerifier }))
-    if (!v) throw new Error(`${k} absent de ${depFile}`);
+  for (const [k, v] of Object.entries({ frameOps, mldsaWire: relayVerifier, mldsa65Proof: proofVerifier }))
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${k === 'mldsaWire' ? MLDSA_MAIN_SCRIPT : 'Deploy'}.s.sol`);
   // Deploy.s.sol écrit le fichier dès la simulation : vérifier que le code existe vraiment on-chain.
-  for (const [k, v] of Object.entries({ frameOps, mldsa65: relayVerifier, mldsa65Proof: proofVerifier }))
+  for (const [k, v] of Object.entries({ frameOps, mldsaWire: relayVerifier, mldsa65Proof: proofVerifier }))
     if (((await pub.getCode({ address: v })) ?? '0x') === '0x')
-      throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : le déploiement n'est pas allé au bout, relance Deploy.s.sol avec --skip-simulation`);
+      throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : le déploiement n'est pas allé au bout, relance le script forge avec --skip-simulation`);
 
   const artifact = resolve(root, 'contracts/out/PQAccount.sol/PQAccount.json');
   if (!existsSync(artifact)) throw new Error(`${artifact} introuvable : lance \`forge build\` dans contracts/`);
@@ -119,7 +123,7 @@ async function main() {
 
   step(`Réseau chain id ${chainId}, EOA ${deployer.address}, solde ${eth(await pub.getBalance({ address: deployer.address }))}`);
   console.log(`déploiements : ${depFile}`);
-  console.log(`vérifieur ERC-7913 ML-DSA-65 ${relayVerifier}, vérifieur PROOF ${proofVerifier}, PQFrameOps ${frameOps}`);
+  console.log(`vérifieur ERC-7913 ML-DSA-65 (clé wire) ${relayVerifier}, vérifieur PROOF ${proofVerifier}, PQFrameOps ${frameOps}`);
 
   // ---- clés ML-DSA-65 de A et B (seeds conservées pour pouvoir relancer)
   const keysFile = env.KEYS_FILE ?? resolve(root, 'e2e-out/mldsa-keys.json');
@@ -145,14 +149,19 @@ async function main() {
   };
   const kA = await material(keys.A.seed);
   const kB = await material(keys.B.seed);
+  const relayPkA = await mldsa65RelayPk(kA.signer);
 
   // ---- 1. création des comptes
   step('1. Création des comptes ML-DSA-65 A et B');
   for (const [name, k] of [['A', kA], ['B', kB]] as const) {
     const slot = keys[name];
     if (slot.account && ((await pub.getCode({ address: slot.account })) ?? '0x') !== '0x') {
-      console.log(`${name} existe déjà : ${slot.account} (pkHash ${k.pkHash})`);
-      continue;
+      const rv = (await pub.readContract({ address: slot.account, abi, functionName: 'relayVerifier' }).catch(() => undefined)) as Address | undefined;
+      if (rv?.toLowerCase() === relayVerifier.toLowerCase()) {
+        console.log(`${name} existe déjà : ${slot.account} (pkHash ${k.pkHash})`);
+        continue;
+      }
+      console.log(`${name} ${slot.account} utilise un autre vérifieur (${rv ?? '?'}) : nouveau compte`);
     }
     const hash = await wallet.deployContract({
       abi,
@@ -218,6 +227,7 @@ async function main() {
       await gas.frame('8141 auto-vérifiée A → B', got, {
         role: '8141 PROOF PQ',
         tx,
+        receipt: r,
         labels: ['PROOF ML-DSA-65', 'VERIFY verify() (A)', 'SENDER execute (A)'],
         verification: [{ label: 'signature ML-DSA-65 (frame PROOF)', verifier: proofVerifier, input: GasReport.proofInput(tx, 0), kind: 'PROOF' }],
       });
@@ -236,14 +246,14 @@ async function main() {
     const digest = relayedExecutionDigest({ chainId, account: A, calls, nonce, deadline });
     const verifierSig = bytesToHex(toVerifierSig('mldsa65', await kA.signer.signHash(hexToBytes(digest))));
     console.log(`executeRelayed : nonce ${nonce}, digest EIP-712 ${digest}, signature ${(verifierSig.length - 2) / 2} o`);
-    const hash = await sendRelayed(wallet as never, { account: A, calls, nonce, deadline, verifierPk: kA.verifierPk, verifierSig });
+    const hash = await sendRelayed(wallet as never, { account: A, calls, nonce, deadline, verifierPk: relayPkA, verifierSig });
     const r = await pub.waitForTransactionReceipt({ hash, timeout: 300_000 });
     if (r.status !== 'success') throw new Error(`executeRelayed a échoué (${hash})`);
     console.log(`tx ${hash} : gas ${r.gasUsed} (payé par l'EOA)`);
     await gas.classic('relayed A → B (type 2)', hash, {
       role: 'relayed',
-      call: { to: A, data: encodeExecuteRelayed(calls, nonce, deadline, kA.verifierPk, verifierSig) },
-      verification: [{ label: 'signature ML-DSA-65 de A', verifier: relayVerifier, input: erc7913Input(kA.verifierPk, digest, verifierSig), kind: 'ERC-7913' }],
+      call: { to: A, data: encodeExecuteRelayed(calls, nonce, deadline, relayPkA, verifierSig) },
+      verification: [{ label: 'signature ML-DSA-65 de A', verifier: relayVerifier, input: erc7913Input(relayPkA, digest, verifierSig), kind: 'ERC-7913' }],
     });
   }
 

@@ -3,7 +3,7 @@
  * Les « signatures » sont déterministes mais NE SONT PAS vérifiables. Stateful signers (SHRINCS, HSS) do move
  * their counters like the real ones.
  */
-import { concat, keccak256 } from "viem";
+import { concat, hexToBytes, keccak256 } from "viem";
 import { rawPkSize, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES } from "../sizes";
 import type { HssDeviceSigner, HssStateStore, HybridDeviceSigner, PQSigner, Scheme, SdkApi, ShrincsStateStore, ShrincsStructure, SignerKind } from "../types";
 import { expand } from "./bytes";
@@ -132,6 +132,16 @@ export const mockSdk: SdkApi = {
   },
   async hybridSoftSigner(bip39, scheme, opts = {}) {
     return fakeSigner(scheme, "noble", mockSdk.hybridSoftSeed!(bip39, scheme, opts.path));
+  },
+  mldsa65WirePk(rawPk) {
+    return concat([new Uint8Array([0x81]), expand(rawPk, "mock-wire", 14_000)]);
+  },
+  async mldsa65pCompile(rawPk, layout) {
+    const [n, size] = layout === "G3" ? [2, 43_930] : [4, 21_914];
+    return { layout, programs: Array.from({ length: n }, (_, i) => expand(rawPk, `mock-slab-${i}`, size)), tr: expand(rawPk, "mock-tr", 64) };
+  },
+  mldsa65pRoot(c, children) {
+    return concat([c.programs[0], ...children.map((a) => hexToBytes(a as `0x${string}`)), c.tr]);
   },
   toVerifierPk(scheme, rawPk) {
     if (scheme === "shrincs" || scheme === "ethshrincs" || scheme === "hss") return Uint8Array.from(rawPk);

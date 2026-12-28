@@ -52,6 +52,24 @@ describe.skipIf(backend.mock)(`vrais packages (${backend.mockReason ?? "chargés
     }, 60_000);
   }
 
+  it("ML-DSA-65p: compiled key, same addresses as @pqh/frametx (G3 and X2); ML-DSA-65 has a wire key", async () => {
+    const { planSlabKey } = await import("@pqh/frametx");
+    const registry = "0x00000000000000000000000000000000000000e1" as const;
+    const signer = backend.sdk.nobleSigner("mldsa65p", new Uint8Array(32).fill(3));
+    for (const [layout, n] of [["G3", 2], ["X2", 4]] as const) {
+      const info = await describeSigner(backend, signer, {}, { slabRegistry: registry, mldsa65pLayout: layout });
+      expect(info.keyData!.contracts).toHaveLength(n);
+      expect(info.verifierPk.length).toBe(20);
+      const c = await backend.sdk.mldsa65pCompile!(info.rawPk, layout);
+      const plan = planSlabKey(registry, c.programs.map((p) => toHexAny(p)), (ch) => toHexAny(backend.sdk.mldsa65pRoot!(c, ch)));
+      expect(info.keyData!.contracts.map((x) => x.address)).toEqual(plan.addresses);
+      expect(toHexAny(info.verifierPk)).toBe(plan.verifierPk);
+    }
+    const ml = await describeSigner(backend, backend.sdk.nobleSigner("mldsa65", new Uint8Array(32).fill(3)));
+    expect(ml.wirePk![0]).toBe(0x81);
+    expect(ml.wirePk!.length).toBeLessThan(23_000);
+  });
+
   it("8141 sponsored: real frametx builds and sponsor-signs, prefix 50,000 <= MAX_VERIFY_GAS", async () => {
     const scheme: Scheme = "falcon1024";
     const info = await describeSigner(backend, backend.sdk.nobleSigner(scheme, new Uint8Array(SIZES[scheme].seed).fill(9)));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type AppConfig } from "../config";
-import { ensureKeyData, delegate7702, deployAccount8141, onboardAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
+import { ensureKeyData, relayPk, delegate7702, deployAccount8141, onboardAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
 import { createMockChain, MOCK_CHAIN_ID } from "../lib/mock/chain";
 import { mockFrametx } from "../lib/mock/frametx";
 import { mockSdk } from "../lib/mock/sdk";
@@ -18,7 +18,7 @@ const cfg: AppConfig = {
     hss: { relayVerifier: "0x00000000000000000000000000000000000000d1", proofVerifier: "" },
     mldsa65p: { relayVerifier: "0x00000000000000000000000000000000000000e1", proofVerifier: "" },
   },
-  keyDataFactory: "0x00000000000000000000000000000000000000e2",
+  mldsa65pLayout: "G3",
 };
 // Clés de test publiques (anvil #1, #2) : jamais de fonds réels.
 const EOA_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as const;
@@ -55,6 +55,12 @@ describe("parcours en mode mock", () => {
 
     await sendRelayed({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 0n, data: "0x" }], relayer: { kind: "local", privateKey: RELAYER_KEY }, onStep });
     expect(await chain.readRelayNonce(account.address)).toBe(1n);
+    // the account's verifier is the wire front end: compact key in calldata, not the 38,112-byte one
+    expect(steps.find((s) => s.label === "ML-DSA-65 key in calldata")!.value).toMatch(/wire key/);
+    expect((await relayPk(chain, info, account.address, () => {})).length).toBe(info.wirePk!.length);
+    // an account created before keeps a verifier that takes the expanded key
+    const old = { ...chain, getCode: async () => "0x6080" as const };
+    expect((await relayPk(old, info, account.address, () => {})).length).toBe(38_112);
 
     await disableEcdsa({ chain, cfg, account, onStep });
     expect((await chain.getCode(account.address)).startsWith("0xef0101")).toBe(true);
@@ -114,22 +120,22 @@ describe("parcours en mode mock", () => {
     ).rejects.toThrow(/local ECDSA key/);
   });
 
-  it("ML-DSA-65p : clé déposée on-chain (2 morceaux, une seule fois), verifierPk = adresses", async () => {
+  it("ML-DSA-65p : clé compilée installée on-chain (une seule fois), verifierPk = adresse de la racine", async () => {
     const chain = createMockChain();
-    await expect(describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)))).rejects.toThrow(/KeyDataFactory/);
-    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)), {}, { keyDataFactory: cfg.keyDataFactory });
-    expect(info.verifierPk.length).toBe(40);
-    expect(info.keyData?.chunks.map((c) => (c.data.length - 2) / 2)).toEqual([19_056, 19_056]);
+    await expect(describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)))).rejects.toThrow(/DeployMldsaMain/);
+    const info = await describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)), {}, { slabRegistry: cfg.verifiers.mldsa65p.relayVerifier, mldsa65pLayout: "G3" });
+    expect(info.verifierPk.length).toBe(20);
+    expect(info.keyData?.contracts).toHaveLength(2);
     const steps: Step[] = [];
     const account = await delegate7702({ chain, cfg, info, eoa: { kind: "local", privateKey: EOA_KEY }, onStep: (s) => steps.push(s) });
     expect((await chain.readAccountState(account.address)).scheme).toBe(5);
-    for (const c of info.keyData!.chunks) expect(await chain.getCode(c.address)).toBe(`0x00${c.data.slice(2)}`);
-    expect(steps.filter((s) => s.label.startsWith("Key chunk") && s.kind === "warn")).toHaveLength(2);
+    for (const c of info.keyData!.contracts) expect(await chain.getCode(c.address)).toBe(c.code);
+    expect(steps.filter((s) => s.label.startsWith("Key contract") && s.kind === "warn")).toHaveLength(2);
     // second time: nothing to deposit
     const again: Step[] = [];
     await ensureKeyData({ chain, cfg, info, payer: { kind: "local", privateKey: RELAYER_KEY }, onStep: (s) => again.push(s) });
     expect(again.every((s) => s.kind === "ok")).toBe(true);
-    // relayed send with the 40-byte verifierPk
+    // relayed send with the 20-byte verifierPk
     const r = await sendRelayed({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 1n, data: "0x" }], relayer: { kind: "local", privateKey: RELAYER_KEY }, onStep: () => {} });
     expect(r.status).toBe("0x1");
     // no PROOF verifier: the direct 8141 route is refused

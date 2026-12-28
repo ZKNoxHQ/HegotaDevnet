@@ -202,7 +202,7 @@ contract PQAccount {
     // ---- relayer route ----------------------------------------------------------------------------------------
 
     /// @notice Runs `calls` signed by the account's PQ key, submitted by anyone (the relayer pays the gas).
-    /// @param pk the verifierPk (SPEC §1): keccak256(pk) must be pkHash
+    /// @param pk the verifierPk (SPEC §1): keccak256(pk) must be pkHash; ML-DSA-65: or a wire key (see _checkRelay)
     /// @param sig the verifierSig (SPEC §1) over relayDigest(calls, nonce, deadline)
     function executeRelayed(
         Call[] calldata calls,
@@ -216,9 +216,10 @@ contract PQAccount {
         if (block.timestamp > deadline) revert Expired(deadline);
         uint256 expected = s.relayNonce;
         if (nonce != expected) revert BadNonce(nonce, expected);
-        if (keccak256(pk) != s.pkHash) revert WrongKey();
         bytes32 digest = relayDigest(hashCalls(calls), nonce, deadline);
-        if (!_verifyRelay(s.relayVerifier, pk, digest, sig)) revert BadSignature();
+        (bool rightKey, bool valid) = _checkRelay(s, pk, digest, sig);
+        if (!rightKey) revert WrongKey();
+        if (!valid) revert BadSignature();
         s.relayNonce = expected + 1;
         _executeBatch(calls);
         emit RelayedExecuted(nonce, msg.sender, calls.length);
@@ -252,7 +253,7 @@ contract PQAccount {
 
     // ---- ERC-1271 ---------------------------------------------------------------------------------------------
 
-    /// @notice signature = abi.encode(bytes verifierPk, bytes verifierSig), checked by relayVerifier on
+    /// @notice signature = abi.encode(bytes verifierPk or ML-DSA-65 wire key, bytes verifierSig), checked by relayVerifier on
     ///         messageDigest(hash) (not on `hash`): the key signs a digest bound to this account and chain, in its own
     ///         EIP-712 type, so a message signature is neither valid for another account holding the same key, nor on
     ///         another chain, nor a RelayedExecution authorization (audit 2026-12-16).
@@ -260,8 +261,8 @@ contract PQAccount {
         AccountStorage storage s = _s();
         if (s.pkHash == bytes32(0)) return ERC1271_INVALID;
         (bytes memory pk, bytes memory sig) = abi.decode(signature, (bytes, bytes));
-        if (keccak256(pk) != s.pkHash) return ERC1271_INVALID;
-        return _verifyRelay(s.relayVerifier, pk, messageDigest(hash), sig) ? ERC1271_MAGIC : ERC1271_INVALID;
+        (, bool valid) = _checkRelay(s, pk, messageDigest(hash), sig);
+        return valid ? ERC1271_MAGIC : ERC1271_INVALID;
     }
 
     /// @notice What the PQ key signs for an ERC-1271 message `hash`: EIP-712, domain ("PQAccount", "1", chainid,
@@ -302,6 +303,27 @@ contract PQAccount {
 
     function _frameOpsCodehash() internal pure virtual returns (bytes32) {
         return PQFrameOpsCode.CODEHASH;
+    }
+
+    /// @dev Key commitment and signature. Either `pk` is the committed verifierPk (keccak256(pk) == pkHash, every
+    ///      scheme), or, for ML-DSA-65 only (V7), `pk` is a compact transport of it ("wire key", ETHDILITHIUM
+    ///      ZKNOX_mldsa_wire): the verifier rebuilds the expanded key and returns its keccak256 as a second word,
+    ///      which must equal pkHash. The commitment, so the account's key, is the same in both cases.
+    ///      `valid` implies `rightKey`.
+    function _checkRelay(AccountStorage storage s, bytes memory pk, bytes32 digest, bytes memory sig)
+        internal
+        view
+        returns (bool rightKey, bool valid)
+    {
+        if (keccak256(pk) == s.pkHash) return (true, _verifyRelay(s.relayVerifier, pk, digest, sig));
+        if (s.scheme != SCHEME_MLDSA65) return (false, false);
+        (bool ok, bytes memory ret) =
+            s.relayVerifier.staticcall(abi.encodeCall(IERC7913SignatureVerifier.verify, (pk, digest, sig)));
+        // exactly two words: an ordinary ERC-7913 verifier returns one, an address without code none
+        if (!ok || ret.length != 64) return (false, false);
+        (bytes32 r, bytes32 keyHash) = abi.decode(ret, (bytes32, bytes32));
+        rightKey = keyHash == s.pkHash;
+        valid = rightKey && bytes4(r) == ERC7913_SUCCESS;
     }
 
     function _verifyRelay(address verifier, bytes memory pk, bytes32 digest, bytes memory sig)
