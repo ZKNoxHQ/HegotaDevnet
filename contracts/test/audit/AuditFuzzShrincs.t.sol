@@ -41,7 +41,7 @@ contract AuditFuzzShrincs is Test {
     }
 
     function _proof(bytes32 h, bytes memory sig) internal view returns (bool ok) {
-        (ok,) = address(shrProof).staticcall(bytes.concat(keccak256(shPk), h, shPk, sig));
+        (ok,) = address(shrProof).staticcall(bytes.concat(hex"2020", keccak256(shPk), h, shPk, sig));
     }
 
     function testFuzz_shrincs_bitflip_sig(uint256 which, uint256 bit) public view {

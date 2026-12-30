@@ -131,7 +131,7 @@ describe('state gas from a prestate diff (EIP-8037, CPSB 1,530)', () => {
 
 // A small frame tx whose numbers are computed by hand below.
 const verifyData: Hex = '0x8bb4de11';
-const proofFrameData: Hex = `0x${'00'.repeat(12)}${SPONSOR.slice(2)}${'00'.repeat(32)}${'ab'.repeat(65)}`;
+const proofFrameData: Hex = `0x2020${'00'.repeat(12)}${SPONSOR.slice(2)}${'00'.repeat(32)}${'ab'.repeat(65)}`;
 const smallTx = (senderLimit = 20_000n, verifyLimit = 5_000n): FrameTx => ({
   chainId: 31337n,
   nonceKeys: [],
@@ -147,30 +147,30 @@ const smallTx = (senderLimit = 20_000n, verifyLimit = 5_000n): FrameTx => ({
 });
 
 describe('EIP-8141 intrinsic and floor, by hand', () => {
-  test('intrinsic = 12,000 + 3 × 475 + claim 4 × (12 + 20 × 4 + 32) + proof 4 × 4 × 65 + VERIFY 4 × 16 = 15,025', () => {
+  test('intrinsic = 12,000 + 3 × 475 + claim 4 × (2 × 4 + 12 + 20 × 4 + 32) + proof 4 × 4 × 65 + VERIFY 4 × 16 = 15,057', () => {
     const i = frameIntrinsicDetail(smallTx());
     expect(i.base).toBe(12_000n);
     expect(i.perFrame).toBe(1_425n);
-    expect(i.dataWeighted).toBe(4n * (12n + 80n + 32n) + 64n); // 496 + 64
+    expect(i.dataWeighted).toBe(4n * (8n + 12n + 80n + 32n) + 64n); // 528 + 64
     expect(i.proofUniform).toBe(1_040n);
-    expect(i.total).toBe(15_025n);
+    expect(i.total).toBe(15_057n);
   });
-  test('floor = 12,000 + 64 × (162 + 15 + 12) = 24,096 (RLP lengths by hand)', () => {
+  test('floor = 12,000 + 64 × (164 + 15 + 15 − 65) + 48 × 65 = 23,376 (RLP lengths by hand)', () => {
     const tx = smallTx(100_000n, 40_000n);
-    // PROOF: [0x03, 0x80, 21 B target, [0x820fa0, 0x80] (5), 0x80, 0xb881 + 129 B (131)] = 160 B payload -> 0xf8a0 -> 162
+    // PROOF: [0x03, 0x80, 21 B target, [0x820fa0, 0x80] (5), 0x80, 0xb883 + 131 B (133)] = 162 B payload -> 0xf8a2 -> 164
     // VERIFY: [0x01, 0x02, 0x80, [0x829c40, 0x80] (5), 0x80, 0x84 + 4 B (5)] = 14 -> 15
     // SENDER: [0x02, 0x80, 0x80, [0x830186a0, 0x83 0186a0] (9), 0x80, 0x80] = 14 -> 15
     const lens = tx.frames.map((f) => (toRlp(frameItem(f) as never).length - 2) / 2);
-    expect(lens).toEqual([162, 15, 15]);
-    expect(gasBreakdown(tx).calldataFloor).toBe(12_000n + 64n * 192n);
+    expect(lens).toEqual([164, 15, 15]);
+    expect(gasBreakdown(tx).calldataFloor).toBe(23_376n);
   });
 });
 
 describe('EIP-8141 settlement and reconciliation', () => {
-  test('exact: max(15,025 + 4,000 + 4,318 + 20,000, floor) + 97,920', () => {
+  test('exact: max(15,057 + 4,000 + 4,318 + 20,000, floor) + 97,920', () => {
     const tx = smallTx();
     const state = 97_920n;
-    const expected = 15_025n + 4_000n + 4_318n + 18_000n + state;
+    const expected = 15_057n + 4_000n + 4_318n + 18_000n + state;
     const b = reconcileFrame(tx, {
       gasUsed: expected,
       frames: [
@@ -187,7 +187,7 @@ describe('EIP-8141 settlement and reconciliation', () => {
   test('floor binds: the execution side is lifted to the floor, state stays on top', () => {
     const tx = smallTx(2_000n, 200n);
     const floor = gasBreakdown(tx).calldataFloor;
-    const execSide = 15_025n + 4_000n + 100n + 1_000n;
+    const execSide = 15_057n + 4_000n + 100n + 1_000n;
     expect(floor > execSide).toBe(true);
     const b = reconcileFrame(tx, {
       gasUsed: floor + 64n * 1530n,
@@ -212,7 +212,7 @@ describe('EIP-8141 settlement and reconciliation', () => {
     });
     expect(b.warnings.join()).toMatch(/PROOF/);
     expect(b.reconciliation.status).toBe('écart');
-    expect(b.reconciliation.gap).toBe(50_000n - (15_025n + 3_100n + 4_318n + 18_000n));
+    expect(b.reconciliation.gap).toBe(50_000n - (15_057n + 3_100n + 4_318n + 18_000n));
   });
 });
 
@@ -239,7 +239,7 @@ describe("replay: reth receipt of a sponsored Falcon-1024 frame tx (Renaud, hego
   });
 });
 
-// Real receipts captured on a local ethrex hegota-devnet-0 node by the e2e scripts (see the README), replayed here.
+// Real receipts captured on a local ethrex node by the e2e scripts (frames: devnet-1, classic: devnet-0), replayed here.
 const fixture = new URL('./vectors/gas-receipts-ethrex.json', import.meta.url);
 describe.skipIf(!existsSync(fixture))('replay: ethrex receipts captured by the e2e scripts', () => {
   type Fx = { label: string; kind: 'frame' | 'classic'; tx: any; receipt: any; state?: string; callGas?: string; refund?: string };

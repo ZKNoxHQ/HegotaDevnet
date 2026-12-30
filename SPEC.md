@@ -1,7 +1,7 @@
 # pq-hegota — spec d'interfaces (v0, 2026-12-15)
 
 Objectif : un compte PQ (ML-DSA-65 ou Falcon-1024) signé par noble-post-quantum ou un Ledger ZKNOX,
-sur hegota-devnet-0, utilisable (1) en transaction de frames EIP-8141 et (2) comme compte EIP-7702
+sur hegota-devnet-0 (v1 à v32 ; écarts de hegota-devnet-1 : README, « v33 »), utilisable (1) en transaction de frames EIP-8141 et (2) comme compte EIP-7702
 dont l'ECDSA est désactivé par EIP-7851, piloté par un relayer.
 
 Monorepo : `/home/claude/pqh` (npm workspaces `sdk`, `frametx`, `front` ; `contracts` = Foundry).
@@ -25,6 +25,9 @@ La RPC du devnet est inaccessible depuis ce conteneur : Renaud lance lui-même l
 | `pkHash` | `keccak256(verifierPk)` | `keccak256(verifierPk)` |
 
 Toutes les tailles sont fixes (exigence 8141 : la longueur des preuves est signée).
+
+**ML-DSA-65p** (`scheme` 5, v31) : `verifierPk` = adresse du contrat racine de la clé compilée (20 o) ; `verifierSig` =
+signature FIPS 204 (3 309 o) ‖ hint (600 o) = 3 909 o. Le hint est calculé par l'hôte à partir de données publiques.
 
 **HSS** (`scheme` 4, ajout 2026-12-16) : jeu de la Keycard ZKNOX (`keycard-hss` 0.1.0) : HSS L = 2,
 LMS_SHA256_M24_H5 / LMOTS_SHA256_N24_W2 aux deux niveaux. Clé brute = `verifierPk` = clé publique HSS RFC 8554

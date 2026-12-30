@@ -52,6 +52,22 @@ export function loadReal(): { sdk: SdkApi; frametx: FrameTxApi; problems: string
       typeof f.signSponsoredFrameTx === "function"
         ? (tx, key) => f.signSponsoredFrameTx(tx, key) as Promise<{ tx: unknown; sigHash: `0x${string}` }>
         : undefined,
+    buildGasKeyFrameTx:
+      typeof f.buildGasKeyFrameTx === "function"
+        ? (p) =>
+            f.buildGasKeyFrameTx({
+              ...p,
+              verifierPk: hex(p.verifierPk),
+              verifierSig: hex(p.verifierSig),
+              fees: { maxPriorityFeePerGas: p.fees.maxPriorityFeePerGas, baseFeePerGas: p.fees.baseFeePerGas },
+            })
+        : undefined,
+    signGasKeyFrameTx:
+      typeof f.signGasKeyFrameTx === "function"
+        ? (tx, key) => f.signGasKeyFrameTx(tx, key) as Promise<{ tx: unknown; sigHash: `0x${string}` }>
+        : undefined,
+    publicMempoolRejection:
+      typeof f.publicMempoolRejection === "function" ? (tx) => f.publicMempoolRejection(tx) as string | undefined : undefined,
     buildOnboardFrameTx: typeof f.buildOnboardFrameTx === "function" ? (p) => f.buildOnboardFrameTx(p) : undefined,
     signOnboardFrameTx:
       typeof f.signOnboardFrameTx === "function"

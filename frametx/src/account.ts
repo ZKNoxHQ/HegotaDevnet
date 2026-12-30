@@ -26,9 +26,9 @@ export const SCHEME_SIZES: Record<Scheme, { verifierPk: number; verifierSig: num
   hss: { verifierPk: 52, verifierSig: 5_212 },
   /**
    * ML-DSA-65p: verifierPk = address of the root contract of the compiled key (20 bytes, slabkey.ts), or addresses of
-   * the key-data contracts of the former layout (20 bytes each, 1 to 8, keydata.ts)
+   * the key-data contracts of the former layout (20 bytes each, 1 to 8, keydata.ts). verifierSig = signature (3,309) || hint (600)
    */
-  mldsa65p: { verifierPk: 0, verifierSig: 3_309 },
+  mldsa65p: { verifierPk: 0, verifierSig: 3_909 },
   /** ETHSHRINCS (SHRINCS with Keccak-256): same sizes as SHRINCS. schemeOfVerifierPk cannot tell them apart. */
   ethshrincs: { verifierPk: 48, verifierSig: 0 },
 };
@@ -50,8 +50,8 @@ export function sigLengthOk(scheme: Scheme, n: number): boolean {
 export const SCHEME_ID: Record<Scheme, number> = { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 };
 
 /**
- * Wire key of ML-DSA-65 (ZKNOX_mldsa_wire, ETHDILITHIUM main), sent instead of the 38,112-byte expanded key by the
- * accounts whose relayVerifier is `mldsaWire`: first byte 0x80 / 0x81 (level 65, 13- / 10-bit t1), variable length.
+ * Wire key of ML-DSA-65 (ZKNOX_mldsa_wire4x or ZKNOX_mldsa_wire, ETHDILITHIUM main), sent instead of the 38,112-byte expanded key by the
+ * accounts whose relayVerifier is `mldsaWire4x` or `mldsaWire`: first byte 0x80 / 0x81 (level 65, 13- / 10-bit t1), variable length.
  */
 export function isMldsa65WireKey(verifierPk: Hex): boolean {
   const n = (verifierPk.length - 2) / 2;

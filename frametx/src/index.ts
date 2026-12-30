@@ -9,3 +9,4 @@ export * from './gas-report.ts';
 export * from './keydata.ts';
 export * from './slabkey.ts';
 export * from './onboard.ts';
+export * from './gaskey.ts';

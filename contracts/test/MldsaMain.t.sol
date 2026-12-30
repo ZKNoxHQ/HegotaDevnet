@@ -4,6 +4,7 @@ pragma solidity ^0.8.25;
 import {Test, console} from "forge-std/Test.sol";
 import {ZKNOX_dilithium65} from "../src/vendor/ethdilithium-main/ZKNOX_dilithium65.sol";
 import {ZKNOX_mldsa_wire} from "../src/vendor/ethdilithium-main/ZKNOX_mldsa_wire.sol";
+import {ZKNOX_mldsa_wire4x} from "../src/vendor/ethdilithium-main/ZKNOX_mldsa_wire4x.sol";
 import {ZKNOX_mldsa65p_slab_7913} from "../src/mldsa65p/ZKNOX_mldsa65p_slab_7913.sol";
 import {PQAccount} from "../src/PQAccount.sol";
 import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
@@ -32,6 +33,7 @@ contract MldsaMainTest is Test {
 
     ZKNOX_dilithium65 v22;
     ZKNOX_mldsa_wire wire;
+    ZKNOX_mldsa_wire4x wire4x;
     ZKNOX_mldsa65p_slab_7913 slab;
     PQAccount impl;
     string relay;
@@ -45,6 +47,7 @@ contract MldsaMainTest is Test {
         address helper = Deployers.mldsaMainHelper(vm);
         v22 = new ZKNOX_dilithium65(helper);
         wire = new ZKNOX_mldsa_wire(address(0), address(v22), address(0));
+        wire4x = new ZKNOX_mldsa_wire4x(address(0), address(v22), address(0), Deployers.keccak4x(vm));
         slab = new ZKNOX_mldsa65p_slab_7913(Deployers.dfq65x2(vm, helper));
         impl = new PQAccount(PQFrameOpsCode.deploy(), 0, bytes32(0), address(0), address(0));
         relay = vm.readFile("test/vectors/relay_vectors.json");
@@ -118,6 +121,63 @@ contract MldsaMainTest is Test {
             assertEq(h, keccak256(blob));
             console.log("wire key bytes, verify gas:", w.length, g);
         }
+    }
+
+    function _wire4x(uint256 i) internal view returns (bytes memory) {
+        return vm.parseJsonBytes(main_, string.concat(".wires4x[", vm.toString(i), "]"));
+    }
+
+    function test_wire4x_returns_hash_of_expanded_key() public {
+        ZKNOX_mldsa_wire4x noHelper = new ZKNOX_mldsa_wire4x(address(0), address(v22), address(0), address(0));
+        for (uint256 i = 0; i < 5; i++) {
+            bytes memory w = _wire4x(i);
+            assertEq(keccak256(wire4x.expandKey(w)), keccak256(blob));
+            assertEq(keccak256(noHelper.expandKey(w)), keccak256(blob));
+            uint256 g = gasleft();
+            (bytes4 r, bytes32 h) = wire4x.verify(w, digest, sig);
+            g -= gasleft();
+            assertEq(r, OK);
+            assertEq(h, keccak256(blob));
+            console.log("4-way wire key bytes, verify gas:", w.length, g);
+        }
+        // no derived polynomial: the same key in both formats
+        assertEq(_wire4x(0), _wire(0));
+    }
+
+    function test_account_wire4x() public {
+        uint256 deadline = vm.parseJsonUint(relay, ".deadline");
+        PQAccount.Call[] memory c = _calls();
+        for (uint256 i = 0; i < 5; i++) {
+            uint256 snap = vm.snapshotState();
+            _account(1, keccak256(blob), address(wire4x)).executeRelayed(c, 0, deadline, _wire4x(i), sig);
+            vm.revertToState(snap);
+        }
+        PQAccount a = _account(1, keccak256(blob), address(wire4x));
+        bytes memory w = _wire4x(1);
+        bytes memory s = bytes.concat(sig);
+        s[100] ^= 0x01;
+        vm.expectRevert(PQAccount.BadSignature.selector);
+        a.executeRelayed(c, 0, deadline, w, s);
+        // a wire key of the former format does not decode to the committed key
+        vm.expectRevert(PQAccount.WrongKey.selector);
+        a.executeRelayed(c, 0, deadline, _wire(1), sig);
+        vm.expectRevert(PQAccount.WrongKey.selector);
+        a.executeRelayed(c, 0, deadline, hex"8100", sig);
+        a.executeRelayed(c, 0, deadline, w, sig);
+        assertEq(a.relayNonce(), 1);
+    }
+
+    /// Any changed byte of the wire key gives another key hash, or a revert: never the committed key.
+    function testFuzz_account_wire4x_key_bound(uint256 at, uint8 x) public {
+        bytes memory w = _wire4x(1);
+        x = uint8(bound(x, 1, 255));
+        at = bound(at, 0, w.length - 1);
+        w[at] ^= bytes1(x);
+        PQAccount a = _account(1, keccak256(blob), address(wire4x));
+        PQAccount.Call[] memory c = _calls();
+        uint256 deadline = vm.parseJsonUint(relay, ".deadline");
+        vm.expectRevert(PQAccount.WrongKey.selector);
+        a.executeRelayed(c, 0, deadline, w, sig);
     }
 
     function test_account_accepts_expanded_key_with_v22() public {

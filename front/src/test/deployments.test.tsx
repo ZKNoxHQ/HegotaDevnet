@@ -40,6 +40,8 @@ describe("deployments/<chainid>.json", () => {
       mldsaWire: "0x00000000000000000000000000000000000000c1",
       mldsa65p_7913: "0x00000000000000000000000000000000000000c2",
       mldsa65pSlab_7913: "0x00000000000000000000000000000000000000c3",
+      mldsa65pHinted_7913: "0x00000000000000000000000000000000000000c4",
+      mldsa65pKeyFactory: "0x00000000000000000000000000000000000000c3",
       mldsa65pLayout: "G3",
     };
     const without = deploymentFor({ "7": main }, 7)!;
@@ -47,7 +49,10 @@ describe("deployments/<chainid>.json", () => {
     const d = deploymentFor({ "7": { ...main, pqAccountImplementationV7: "0x00000000000000000000000000000000000000b7" } }, 7)!;
     expect(d.pqAccountImpl).toBe("0x00000000000000000000000000000000000000b7");
     expect(d.relayVerifier.mldsa65).toBe("0x00000000000000000000000000000000000000c1");
-    expect(d.relayVerifier.mldsa65p).toBe("0x00000000000000000000000000000000000000c3");
+    const d4 = deploymentFor({ "7": { ...main, pqAccountImplementationV7: "0x00000000000000000000000000000000000000b7", mldsaWire4x: "0x00000000000000000000000000000000000000c5" } }, 7)!;
+    expect(d4.relayVerifier.mldsa65).toBe("0x00000000000000000000000000000000000000c5");
+    expect(d.relayVerifier.mldsa65p).toBe("0x00000000000000000000000000000000000000c4");
+    expect(withDeployment(normalizeConfig({}), d).mldsa65pKeyFactory).toBe("0x00000000000000000000000000000000000000c3");
     expect(withDeployment(normalizeConfig({}), d).mldsa65pLayout).toBe("G3");
   });
 

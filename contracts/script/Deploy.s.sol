@@ -110,7 +110,12 @@ contract Deploy is Tagged {
         string memory json = vm.readFile(path);
         string memory o = "deployHss";
         vm.serializeJson(o, json);
-        vm.serializeAddress(o, "pqAccountImplementationV3", vm.parseJsonAddress(json, ".pqAccountImplementation"));
+        // same code under every later key: the incremental scripts then deploy verifiers only
+        address impl = vm.parseJsonAddress(json, ".pqAccountImplementation");
+        string[5] memory versions = ["V3", "V4", "V5", "V6", "V7"];
+        for (uint256 i = 0; i < versions.length; i++) {
+            vm.serializeAddress(o, string.concat("pqAccountImplementation", versions[i]), impl);
+        }
         vm.writeJson(vm.serializeAddress(o, "hss_7913", address(hss7913)), path);
     }
 }

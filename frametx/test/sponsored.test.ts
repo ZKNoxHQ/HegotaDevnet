@@ -1,6 +1,5 @@
 // Sponsored PQ frame tx (PROOF secp256k1 | VERIFY only_verify | VERIFY pay | SENDER executeRelayed).
-// The stored vector was also replayed against go-ethereum hegota-devnet-0 (test/gen/geth_sponsored_test.go:
-// same sig hash and tx hash, geth's SECP256K1_VERIFIER accepts the claim).
+// Not admitted by devnet-1 public mempools (see gaskey.test.ts for the route that is); still valid in blocks.
 import { readFileSync } from 'node:fs';
 import { decodeFunctionData, getAddress, keccak256, toFunctionSelector, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -65,7 +64,7 @@ describe('buildSponsoredPqFrameTx', () => {
     expect(tx.frames[1].target).toBeNull();
     expect(tx.frames[2].target).toBe(sponsor.address);
     expect(tx.frames[3].target).toBeNull();
-    expect(tx.frames[0].data.slice(0, 130)).toBe(`${secp256k1Key(sponsor.address)}${'00'.repeat(32)}`);
+    expect(tx.frames[0].data.slice(0, 134)).toBe(`0x2020${secp256k1Key(sponsor.address).slice(2)}${'00'.repeat(32)}`);
     expect(secp256k1Key(sponsor.address)).toBe(`0x${'00'.repeat(12)}${sponsor.address.slice(2).toLowerCase()}`);
     expect(encodeVerifySponsored()).toBe(toFunctionSelector('verifySponsored()'));
     expect(encodeVerifySponsored()).toBe('0x8bb4de11');
@@ -102,9 +101,9 @@ describe('sponsor signature (SECP256K1_VERIFIER claim)', () => {
     const { tx, sigHash, sponsor: who } = await signSponsoredFrameTx(unsigned, SPONSOR_KEY);
     expect(sigHash).toBe(computeSigHash(unsigned));
     expect(computeSigHash(tx)).toBe(sigHash);
-    expect(computeTxHash(tx)).not.toBe(computeTxHash(unsigned)); // the witness changed
+    expect(computeTxHash(tx)).toBe(sigHash); // proofs excluded
     expect(who).toBe(sponsor.address);
-    expect((tx.frames[0].data.length - 2) / 2).toBe(129);
+    expect((tx.frames[0].data.length - 2) / 2).toBe(131);
     expect(await checkSecp256k1Claim(tx)).toEqual({ ok: true, signer: sponsor.address });
     expect(serialize(deserialize(serialize(tx)))).toBe(serialize(tx));
   });
@@ -120,8 +119,8 @@ describe('sponsor signature (SECP256K1_VERIFIER claim)', () => {
     const unsigned = build();
     const { tx } = await signSponsoredFrameTx(unsigned, SPONSOR_KEY);
     const d = tx.frames[0].data;
-    const withProof = (p: Hex) => ({ ...tx, frames: tx.frames.map((f, i) => (i === 0 ? { ...f, data: `${d.slice(0, 130)}${p.slice(2)}` as Hex } : f)) });
-    const proof = `0x${d.slice(130)}` as Hex;
+    const withProof = (p: Hex) => ({ ...tx, frames: tx.frames.map((f, i) => (i === 0 ? { ...f, data: `${d.slice(0, 134)}${p.slice(2)}` as Hex } : f)) });
+    const proof = `0x${d.slice(134)}` as Hex;
     // another signer
     const other = await signSponsoredFrameTx(unsigned, `0x${'0'.repeat(60)}8142`).catch((e) => e);
     expect(String(other)).toMatch(/does not prove the claim/);
@@ -142,7 +141,7 @@ describe('sponsor signature (SECP256K1_VERIFIER claim)', () => {
     expect(secp256k1ProofFromSerialized(await sponsor.sign({ hash: keccak256('0x01') })).length).toBe(2 + 130);
   });
 
-  test('stored vector is reproduced (and was replayed on go-ethereum hegota-devnet-0)', async () => {
+  test('stored vector is reproduced', async () => {
     const v = await sponsoredVector();
     expect(v).toEqual(stored);
     const tx = deserialize(stored.rawTransaction);

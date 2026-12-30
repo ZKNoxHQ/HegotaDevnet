@@ -6,8 +6,8 @@
  *   3. envoie 0,5 ETH de A vers B, signé par la clé ML-DSA-65 de A ;
  *   4. affiche les soldes de A et B avant et après.
  *
- * Vérifieur ERC-7913 : ZKNOX_mldsa_wire d'ETHDILITHIUM main (DeployMldsaMain.s.sol) ; la route relayed envoie une clé
- * « wire » (WIRE_BLOCKS), la route frame (vérifieur PROOF, inchangé) la clé étendue.
+ * Vérifieur ERC-7913 : ZKNOX_mldsa_wire4x d'ETHDILITHIUM main (DeployMldsaMain.s.sol) ; la route relayed envoie une clé
+ * « wire » (WIRE4X), la route frame (vérifieur PROOF, inchangé) la clé étendue.
  *
  * Lancement, depuis la racine du repo, après `Deploy.s.sol` et `DeployMldsaMain.s.sol` :
  *   npx tsx scripts/e2e-mldsa.ts
@@ -19,7 +19,7 @@
  *   ROUTE         frame | relayed | auto (défaut auto) : route du transfert A -> B
  *                   frame   : transaction de frames EIP-8141 envoyée par A (PROOF + VERIFY + SENDER) ;
  *                   relayed : l'EOA appelle A.executeRelayed(...) avec la signature ML-DSA-65 de A ;
- *                   auto    : frame, puis relayed si la RPC refuse la tx 8141 (plafond MAX_VERIFY_GAS du mempool).
+ *                   auto    : frame, puis relayed si la RPC refuse la tx 8141 (sur devnet-1, toujours : vérifieur PROOF contrat).
  *   FUND_WEI      montant envoyé à chaque compte (défaut 1 ETH)
  *   SEND_WEI      montant A -> B (défaut 0,5 ETH)
  *   DEPLOYMENTS   fichier d'adresses (défaut contracts/deployments/<chainid>.json)
@@ -108,10 +108,10 @@ async function main() {
   const frameOps = dep.frameOps as Address;
   const relayVerifier = dep[MLDSA65_DEPLOYMENT_KEYS.relayVerifier] as Address;
   const proofVerifier = dep.mldsa65Proof as Address;
-  for (const [k, v] of Object.entries({ frameOps, mldsaWire: relayVerifier, mldsa65Proof: proofVerifier }))
-    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${k === 'mldsaWire' ? MLDSA_MAIN_SCRIPT : 'Deploy'}.s.sol`);
+  for (const [k, v] of Object.entries({ frameOps, mldsaWire4x: relayVerifier, mldsa65Proof: proofVerifier }))
+    if (!v) throw new Error(`${k} absent de ${depFile} : lance contracts/script/${k === 'mldsaWire4x' ? MLDSA_MAIN_SCRIPT : 'Deploy'}.s.sol`);
   // Deploy.s.sol écrit le fichier dès la simulation : vérifier que le code existe vraiment on-chain.
-  for (const [k, v] of Object.entries({ frameOps, mldsaWire: relayVerifier, mldsa65Proof: proofVerifier }))
+  for (const [k, v] of Object.entries({ frameOps, mldsaWire4x: relayVerifier, mldsa65Proof: proofVerifier }))
     if (((await pub.getCode({ address: v })) ?? '0x') === '0x')
       throw new Error(`${k} (${v}) n'a pas de code sur la chaîne ${chainId} : le déploiement n'est pas allé au bout, relance le script forge avec --skip-simulation`);
 

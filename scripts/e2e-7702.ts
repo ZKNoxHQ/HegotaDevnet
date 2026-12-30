@@ -58,7 +58,7 @@ import {
 } from '../frametx/src/index.ts';
 import { GasReport, erc7913Input } from './lib/gas-report.ts';
 import { shrincsDevice, shrincsSoftware, describeShrincsSig, isShrincsFamily, shrincsKeys, shrincsName, shrincsDeployScript } from './lib/shrincs-e2e.ts';
-import { depositMldsa65pKey, mldsa65RelayPk, mldsa65pLayoutOf, MLDSA65_DEPLOYMENT_KEYS, MLDSA65P_DEPLOYMENT_KEYS, MLDSA_MAIN_SCRIPT } from './lib/mldsa65p-e2e.ts';
+import { depositMldsa65pKey, mldsa65pFactoryOf, mldsa65RelayPk, mldsa65pLayoutOf, MLDSA65_DEPLOYMENT_KEYS, MLDSA65P_DEPLOYMENT_KEYS, MLDSA_MAIN_SCRIPT } from './lib/mldsa65p-e2e.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -113,12 +113,14 @@ async function main() {
   if ((scheme === 'mldsa65' || isP) && !v7) throw new Error(`pqAccountImplementationV7 absent : lance contracts/script/${MLDSA_MAIN_SCRIPT}.s.sol`);
   const v6 = dep.pqAccountImplementationV6 as Address | undefined;
   if (shr === 'ethshrincs' && !v6 && !v7) throw new Error('pqAccountImplementationV6 absent : lance contracts/script/DeployEthShrincs.s.sol');
-  const v5 = (v7 ?? v6 ?? dep.pqAccountImplementationV5) as Address | undefined;
+  // devnet-1 : PQGasGate (devant V7) quand il est déployé, pour que le compte puisse aussi avoir une clé de gas
+  const gate = dep.pqGasGate as Address | undefined;
+  const v5 = (gate ?? v7 ?? v6 ?? dep.pqAccountImplementationV5) as Address | undefined;
   if (!v5) console.warn('⚠ pqAccountImplementationV5 absent : implémentation SANS les correctifs d\'audit (lance contracts/script/DeployAccountV5.s.sol)');
   const implementation = v5 ?? (shr ? dep[shrincsKeys(shr).implementation] : isHss ? dep.pqAccountImplementationV3 : dep.pqAccountImplementation) as Address;
   const relayVerifier = (shr ? dep[shrincsKeys(shr).relayVerifier] : isHss ? dep.hss_7913 : isP ? dep[MLDSA65P_DEPLOYMENT_KEYS.relayVerifier] : scheme === 'mldsa65' ? dep[MLDSA65_DEPLOYMENT_KEYS.relayVerifier] : dep.falcon1024_7913) as Address;
   const proofVerifier = (shr ? dep[shrincsKeys(shr).proofVerifier] : isHss || isP ? ZERO : scheme === 'mldsa65' ? dep.mldsa65Proof : dep.falcon1024Proof) as Address;
-  const implKey = v7 ? 'pqAccountImplementationV7' : v6 ? 'pqAccountImplementationV6' : v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
+  const implKey = gate ? 'pqGasGate' : v7 ? 'pqAccountImplementationV7' : v6 ? 'pqAccountImplementationV6' : v5 ? 'pqAccountImplementationV5' : isHss ? 'pqAccountImplementationV3' : 'pqAccountImplementation';
   const needed: Record<string, string> = isHss
     ? { [implKey]: implementation, hss_7913: relayVerifier }
     : isP
@@ -164,7 +166,7 @@ async function main() {
     // la clé publique est compilée en contrats installés une fois ; le compte ne connaît que l'adresse de la racine
     const layout = mldsa65pLayoutOf(dep);
     step(`1a. Installation on-chain de la clé ML-DSA-65 compilée (DFQ65${layout})`);
-    const k = await depositMldsa65pKey({ pub, wallet: relayer, registry: relayVerifier, layout, signer, gas, name: 'EOA' });
+    const k = await depositMldsa65pKey({ pub, wallet: relayer, registry: relayVerifier, factory: mldsa65pFactoryOf(dep), layout, signer, gas, name: 'EOA' });
     verifierPk = k.verifierPk;
     pkh = k.pkHash;
   } else {

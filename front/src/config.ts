@@ -36,23 +36,31 @@ export interface AppConfig {
   schemeIds: Record<Scheme, number>;
   /** ML-DSA-65p: layout of the compiled key, fixed by the implementation behind the verifier. Vide : celui de deployments/<chainid>.json. */
   mldsa65pLayout: Mldsa65pLayout | "";
+  /** ML-DSA-65p: contract that creates the key contracts, from deployments/<chainid>.json only (empty: the verifier). */
+  mldsa65pKeyFactory: Address | "";
 }
 
-/** Public hegota-devnet-0 RPC. Browsers cannot call it directly (no CORS headers), hence the same-origin proxy below. */
-export const UPSTREAM_RPC_URL = "https://rpc.hegota-devnet-0.ethpandaops.io";
+/** Name shown in the UI and given to wallets. */
+export const NETWORK_NAME = "hegota-devnet-1";
+
+/** Public hegota-devnet-1 RPC. Browsers cannot call it directly (no CORS headers), hence the same-origin proxy below. */
+export const UPSTREAM_RPC_URL = "https://rpc.hegota-devnet-1.ethpandaops.io";
 /**
  * Same-origin RPC path, proxied to UPSTREAM_RPC_URL: by Vite in dev/preview (vite.config.ts, PQH_RPC_TARGET)
  * and by a Netlify rewrite in production (netlify.toml). Keeps the front 100 % static.
  */
 export const PROXY_RPC_PATH = "/rpc";
 
-/** hegota-devnet-0 faucet (ethpandaops naming: faucet.<devnet>.ethpandaops.io). */
-export const FAUCET_URL = "https://faucet.hegota-devnet-0.ethpandaops.io";
+/** hegota-devnet-1 faucet (ethpandaops naming: faucet.<devnet>.ethpandaops.io). */
+export const FAUCET_URL = "https://faucet.hegota-devnet-1.ethpandaops.io";
+
+/** hegota-devnet-0 URLs that an earlier version stored as defaults: replaced by the devnet-1 ones on load. */
+const OLD_NETWORK_URLS = ["https://rpc.hegota-devnet-0.ethpandaops.io", "https://dora.hegota-devnet-0.ethpandaops.io"];
 
 export const DEFAULT_CONFIG: AppConfig = {
   mode: "default",
   rpcUrl: PROXY_RPC_PATH,
-  explorerUrl: "https://dora.hegota-devnet-0.ethpandaops.io",
+  explorerUrl: "https://dora.hegota-devnet-1.ethpandaops.io",
   pqAccountImpl: "",
   verifiers: {
     mldsa65: { relayVerifier: "", proofVerifier: "" },
@@ -64,6 +72,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   schemeIds: { mldsa65: 1, falcon1024: 2, shrincs: 3, hss: 4, mldsa65p: 5, ethshrincs: 6 },
   mldsa65pLayout: "",
+  mldsa65pKeyFactory: "",
 };
 
 /** VITE_MOCK=1 : SDK, frame tx et chaîne simulés. */
@@ -89,14 +98,15 @@ export function normalizeConfig(raw: unknown): AppConfig {
   const out: AppConfig = {
     mode: "default",
     // the old default (direct upstream URL) fails in browsers (CORS): migrate it to the proxy
-    rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl && r.rpcUrl.replace(/\/$/, "") !== UPSTREAM_RPC_URL ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
-    explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
+    rpcUrl: typeof r.rpcUrl === "string" && r.rpcUrl && ![UPSTREAM_RPC_URL, ...OLD_NETWORK_URLS].includes(r.rpcUrl.replace(/\/$/, "")) ? r.rpcUrl : DEFAULT_CONFIG.rpcUrl,
+    explorerUrl: typeof r.explorerUrl === "string" && r.explorerUrl && !OLD_NETWORK_URLS.includes(r.explorerUrl.replace(/\/$/, "")) ? r.explorerUrl : DEFAULT_CONFIG.explorerUrl,
     pqAccountImpl: addr(r.pqAccountImpl),
     verifiers: Object.fromEntries(
       SCHEMES.map((s) => [s, { relayVerifier: addr(v[s]?.relayVerifier), proofVerifier: addr(v[s]?.proofVerifier) }]),
     ) as Record<Scheme, SchemeAddresses>,
     schemeIds: Object.fromEntries(SCHEMES.map((s) => [s, num(ids[s], DEFAULT_CONFIG.schemeIds[s])])) as Record<Scheme, number>,
     mldsa65pLayout: r.mldsa65pLayout === "G3" || r.mldsa65pLayout === "X2" ? r.mldsa65pLayout : "",
+    mldsa65pKeyFactory: "",
   };
   // no stored mode (config saved before v18): custom only if something differs from the defaults
   out.mode = r.mode === "default" || r.mode === "custom" ? r.mode : isDefaultSettings(out) ? "default" : "custom";

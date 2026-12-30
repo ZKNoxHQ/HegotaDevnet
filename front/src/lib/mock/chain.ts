@@ -4,6 +4,7 @@
  */
 import { SLAB_REGISTRY_ABI, slabAddress } from "../keydata";
 import { decodeFunctionData, getContractAddress, keccak256, toFunctionSelector, type Address, type Hex } from "viem";
+import { GAS_GATE_ABI, PQ_ACCOUNT_ABI, type GasKey } from "../account";
 import { evmAddressSync, type Chain, type RawReceipt } from "../chain";
 
 export const MOCK_CHAIN_ID = 7_011_893_082; // valeur arbitraire pour le mock
@@ -14,8 +15,10 @@ const RELAY_SELECTOR = toFunctionSelector(
 
 const INIT_SELECTOR = toFunctionSelector("function initialize(uint8,bytes32,address,address)");
 const SLAB_SELECTORS = ["function deployCode(bytes)", "function register(address)"].map((f) => toFunctionSelector(f));
-/** mock verifiers are all ZKNOX_mldsa_wire: the code holds the verifier65() selector */
-const WIRE_CODE = toFunctionSelector("function verifier65()");
+/** mock verifiers are all ZKNOX_mldsa_wire4x: the code holds the verifier65() and keccak4x() selectors */
+const WIRE_CODE: Hex = `${toFunctionSelector("function verifier65()")}${toFunctionSelector("function keccak4x()").slice(2)}`;
+/** ... and ZKNOX_mldsa65p_hinted_7913 for scheme 5 */
+const HINTED_CODE = toFunctionSelector("function hintBytes()");
 const mockInstance = (registry: Address, root: Address): Address => `0x${keccak256(`0x${registry.slice(2)}${root.slice(2)}`).slice(-40)}`;
 const DISABLE_SELECTOR = toFunctionSelector("function disableEcdsa()");
 export const MOCK_FRAME_OPS: Address = "0x00000000000000000000000000000000000f0a05";
@@ -32,8 +35,11 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
   const known = (scheme: number, pkHash: Hex, relayWord: string) => {
     const relayVerifier = `0x${relayWord.slice(-40)}` as Address;
     if (scheme === 1) code.set(relayVerifier.toLowerCase(), WIRE_CODE);
+    if (scheme === 5) code.set(relayVerifier.toLowerCase(), HINTED_CODE);
     return { scheme, pkHash, relayVerifier };
   };
+  /** gas keys (PQGasGate); an account created by a constructor has no gate */
+  const gasKeys = new Map<string, GasKey>();
   let block = 1000n;
 
   const bump = (a: Address) => {
@@ -52,6 +58,7 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
     getBalance: async () => 10n ** 18n,
     getCode: async (a) => code.get(a.toLowerCase()) ?? "0x",
     readRelayNonce: async (a) => relayNonces.get(a.toLowerCase()) ?? 0n,
+    readGasKey: async (a) => (code.get(a.toLowerCase())?.startsWith("0xef010") ? gasKeys.get(a.toLowerCase()) : null),
     readFrameOps: async () => MOCK_FRAME_OPS,
     readSlabInstance: async (registry, root) => mockInstance(registry, root),
     async readAccountState(a) {
@@ -70,17 +77,38 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
         bump(account as Address);
         code.set(account, `0xef0101${impl.slice(2)}` as Hex);
         accounts.set(account, known(parseInt(raw.slice(90, 92), 16), `0x${raw.slice(92, 156)}`, raw.slice(156, 196)));
-        const g = [4_000n, 100n, 9_100n, 54_722n];
-        const st = [0n, 0n, 35_190n, 391_680n];
+        const gasKey = `0x${raw.slice(196, 236)}` as Address;
+        const withKey = !/^0x0{40}$/.test(gasKey);
+        if (withKey) gasKeys.set(account, { key: gasKey, maxFeePerTx: BigInt(`0x${raw.slice(236, 260)}`) });
+        const g = [4_000n, 100n, 9_100n, 54_722n, ...(withKey ? [24_000n] : [])];
+        const st = [0n, 0n, 35_190n, 391_680n, ...(withKey ? [97_920n] : [])];
         const frames = g.map((x, i) => ({ status: "0x1" as Hex, gasUsed: hex(x + st[i]), executionGasUsed: hex(x), stateGasUsed: hex(st[i]), logs: [] }));
         receipts.set(hash, {
           transactionHash: hash,
           blockNumber: hex(++block),
           status: "0x1",
-          gasUsed: hex(512_040n),
+          gasUsed: hex(withKey ? 628_208n : 512_040n),
           effectiveGasPrice: hex(1_500_000_000n),
           payer: account as Address,
           frameReceipts: frames,
+        });
+        return hash;
+      }
+      if (raw.slice(4, 10) === "6a5e00") {
+        // gas-key tx (mock/frametx.ts): 0x06 ‖ 6a5e00 ‖ gas key ‖ account ‖ …; the account pays
+        const account = `0x${raw.slice(50, 90)}`.toLowerCase();
+        if (gasKeys.get(account)?.key.toLowerCase() !== `0x${raw.slice(10, 50)}`.toLowerCase()) throw new Error("mock: not the gas key of the account");
+        relayNonces.set(account, (relayNonces.get(account) ?? 0n) + 1n);
+        bump(account as Address);
+        const g = [4_000n, 5_658n, 760_000n];
+        receipts.set(hash, {
+          transactionHash: hash,
+          blockNumber: hex(++block),
+          status: "0x1",
+          gasUsed: hex(g.reduce((s, x) => s + x, 0n) + BigInt(len) * 16n),
+          effectiveGasPrice: hex(1_500_000_000n),
+          payer: account as Address,
+          frameReceipts: g.map((x) => ({ status: "0x1" as Hex, gasUsed: hex(x), executionGasUsed: hex(x), stateGasUsed: "0x0" as Hex, logs: [] })),
         });
         return hash;
       }
@@ -164,6 +192,13 @@ export function createMockChain(): Chain & { receipts: Map<Hex, RawReceipt> } {
       if (req.to && req.data.slice(0, 10) === RELAY_SELECTOR) {
         const k = req.to.toLowerCase();
         relayNonces.set(k, (relayNonces.get(k) ?? 0n) + 1n);
+        // a PQ-signed call of the account to itself: setGasKey
+        const { args } = decodeFunctionData({ abi: PQ_ACCOUNT_ABI, data: req.data });
+        for (const c of (args?.[0] ?? []) as readonly { to: Address; data: Hex }[])
+          if (c.to.toLowerCase() === k && c.data.length > 2) {
+            const f = decodeFunctionData({ abi: GAS_GATE_ABI, data: c.data });
+            if (f.functionName === "setGasKey") gasKeys.set(k, { key: f.args[0], maxFeePerTx: f.args[1] });
+          }
       }
       const hash = keccak256(`0x${from.slice(2)}${nonce.toString(16).padStart(16, "0")}${req.data.slice(2, 66)}` as Hex);
       receipts.set(hash, {

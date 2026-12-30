@@ -18,7 +18,7 @@ contract AuditForgery is Test {
         bytes memory sig = vm.parseJsonBytes(j, ".sig");
         assertEq(h, sha256("attacker: drain the account"));
         assertEq(new ZKNOX_shrincs().verify(pk, h, sig), bytes4(0x024ad318));
-        (bool ok,) = address(new ZKNOX_shrincs_proof()).staticcall(bytes.concat(keccak256(pk), h, pk, sig));
+        (bool ok,) = address(new ZKNOX_shrincs_proof()).staticcall(bytes.concat(hex"2020", keccak256(pk), h, pk, sig));
         assertTrue(ok);
     }
 }

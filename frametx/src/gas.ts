@@ -1,17 +1,20 @@
 /**
- * EIP-8141 @ 2a8d5a46 §Gas Accounting: intrinsic gas, EIP-7976 calldata floor, max_gas, fee budget.
+ * EIP-8141 @ 19ca3abf (hegota-devnet-1) §Gas Accounting: intrinsic gas, EIP-7976 calldata floor, max_gas, fee budget.
  * Everything here depends only on fields the signature hash commits to (proof bytes are priced by length),
  * so it can be computed with a placeholder proof of the final length, before signing.
  */
 import { toRlp, type Hex } from 'viem';
-import { byteLength, claimOf, frameItem, isProof, proofOf, type FrameTx } from './frametx.ts';
+import { byteLength, claimOf, frameItem, isProof, LEANSPHINCS_VERIFIER, proofOf, SECP256K1_VERIFIER, type Frame, type FrameTx } from './frametx.ts';
 
 export const FRAME_TX_INTRINSIC_COST = 12_000n;
 export const FRAME_TX_PER_FRAME_COST = 475n;
 export const TX_VALUE_COST = 6_000n;
 export const STANDARD_TOKEN_COST = 4n;
 export const FLOOR_GAS_PER_BYTE = 64n; // TOTAL_COST_FLOOR_PER_TOKEN (16) * 4
+/** Floor per proof byte of a PROOF frame whose explicit target is a protocol verifier (secp256k1, leanSPHINCS). */
+export const PROOF_FLOOR_GAS_PER_BYTE = 48n;
 export const TX_MAX_GAS_LIMIT = 16_777_216n; // EIP-7825
+export const TX_MAX_TOTAL_GAS_LIMIT = 4_294_967_295n; // EIP-8037, execution + state
 export const GAS_PER_BLOB = 131_072n;
 /** EIP-8037 cost per state byte; a new storage slot is 64 state bytes, a new account 120. */
 export const CPSB = 1_530n;
@@ -37,7 +40,9 @@ export type GasBreakdown = {
   standard: bigint;
   /** Σ len(rlp(frame)), frames as in the payload (proof bytes included) */
   contentBytes: bigint;
-  /** calldata_floor_gas = 12000 + 64 * content_bytes */
+  /** proof bytes billed 48 instead of 64 in the floor (protocol verifiers only) */
+  protocolProofBytes: bigint;
+  /** calldata_floor_gas = 12000 + 64 * (content_bytes - protocol_proof_bytes) + 48 * protocol_proof_bytes */
   calldataFloor: bigint;
   /** max_gas = max(standard, floor + Σstate) */
   maxGas: bigint;
@@ -47,17 +52,25 @@ export type GasBreakdown = {
   floorBinds: boolean;
 };
 
+/** Proof bytes priced at PROOF_FLOOR_GAS_PER_BYTE: 0 for a contract verifier (ours) and for every other frame. */
+export function protocolProofBytesOf(f: Frame): bigint {
+  const t = f.target?.toLowerCase();
+  return isProof(f) && (t === SECP256K1_VERIFIER || t === LEANSPHINCS_VERIFIER) ? BigInt(byteLength(proofOf(f))) : 0n;
+}
+
 export function gasBreakdown(tx: FrameTx): GasBreakdown {
   const sender = tx.sender.toLowerCase();
   let dataTokens = 0n;
   let valueCost = 0n;
   let contentBytes = 0n;
+  let protocolProofBytes = 0n;
   let sumExecution = 0n;
   let sumState = 0n;
   for (const f of tx.frames) {
     dataTokens += isProof(f) ? tokensIn(claimOf(f)) + floorTokensIn(proofOf(f)) : tokensIn(f.data);
     if (f.value > 0n && f.target !== null && f.target.toLowerCase() !== sender) valueCost += TX_VALUE_COST;
     contentBytes += BigInt(byteLength(toRlp(frameItem(f) as never)));
+    protocolProofBytes += protocolProofBytesOf(f);
     sumExecution += f.gasLimit;
     sumState += f.stateGasLimit;
   }
@@ -67,7 +80,8 @@ export function gasBreakdown(tx: FrameTx): GasBreakdown {
     STANDARD_TOKEN_COST * dataTokens +
     valueCost;
   const standard = intrinsic + sumExecution + sumState;
-  const calldataFloor = FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * contentBytes;
+  const calldataFloor =
+    FRAME_TX_INTRINSIC_COST + FLOOR_GAS_PER_BYTE * (contentBytes - protocolProofBytes) + PROOF_FLOOR_GAS_PER_BYTE * protocolProofBytes;
   const maxGas = standard > calldataFloor + sumState ? standard : calldataFloor + sumState;
   const execStd = intrinsic + sumExecution;
   const executionReservation = execStd > calldataFloor ? execStd : calldataFloor;
@@ -77,6 +91,7 @@ export function gasBreakdown(tx: FrameTx): GasBreakdown {
     sumState,
     standard,
     contentBytes,
+    protocolProofBytes,
     calldataFloor,
     maxGas,
     executionReservation,
@@ -86,9 +101,10 @@ export function gasBreakdown(tx: FrameTx): GasBreakdown {
 
 export const maxGas = (tx: FrameTx): bigint => gasBreakdown(tx).maxGas;
 
-/** Throws if max(intrinsic + Σexecution, floor) exceeds the EIP-7825 cap (consensus constraint). */
+/** Throws if max(intrinsic + Σexecution, floor) exceeds the EIP-7825 cap, or max_gas the EIP-8037 one (consensus). */
 export function checkTxGasCap(tx: FrameTx): void {
-  const { executionReservation } = gasBreakdown(tx);
+  const { executionReservation, maxGas: total } = gasBreakdown(tx);
+  if (total > TX_MAX_TOTAL_GAS_LIMIT) throw new Error(`max_gas ${total} > TX_MAX_TOTAL_GAS_LIMIT ${TX_MAX_TOTAL_GAS_LIMIT}`);
   if (executionReservation > TX_MAX_GAS_LIMIT)
     throw new Error(`execution reservation ${executionReservation} > TX_MAX_GAS_LIMIT ${TX_MAX_GAS_LIMIT}`);
 }

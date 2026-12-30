@@ -1,6 +1,6 @@
 {
   "name": "pq-hegota",
-  "version": "11.0.0",
+  "version": "33.0.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -9,6 +9,7 @@
     "front"
   ],
   "scripts": {
+    "deploy:all": "bash scripts/deploy-all.sh",
     "e2e:mldsa": "tsx scripts/e2e-mldsa.ts",
     "e2e:7702": "tsx scripts/e2e-7702.ts",
     "e2e:8141": "tsx scripts/e2e-8141.ts",

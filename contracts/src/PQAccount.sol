@@ -16,9 +16,13 @@ import {PQFrameOpsCode} from "./frame/PQFrameOpsCode.sol";
 ///         - sponsored frame transactions (relayed inside 8141): `verifySponsored()` approves EXECUTION only when
 ///           every SENDER frame is `executeRelayed` on this account; a sponsor's VERIFY frame approves payment; the
 ///           PQ signature is checked by executeRelayed in the SENDER frame, outside the validation prefix.
+///         hegota-devnet-1: both frame layouts above are valid in blocks but outside the public mempool, which only takes
+///         protocol PROOF verifiers and a self-paying sender. The delegate to use there is PQGasGate
+///         (yul/PQGasGate.yul), which forwards to this code and adds a secp256k1 gas key: that key pays, and
+///         executeRelayed still checks the PQ signature.
 /// @dev The EIP-8141 / EIP-7851 instructions (APPROVE, TXPARAM, FRAMEDATALOAD, FRAMEPARAM, HASCLAIM,
 ///      SETSELFDELEGATE) live in a
-///      separate module, PQFrameOps (yul/PQFrameOps.yul, 350 bytes in V2), reached by DELEGATECALL so that ADDRESS
+///      separate module, PQFrameOps (yul/PQFrameOps.yul, 370 bytes), reached by DELEGATECALL so that ADDRESS
 ///      stays this account, which is what APPROVE and SETSELFDELEGATE act on. Its address is an immutable of this
 ///      code, checked by codehash at construction. `_frameVerifyAndApprove`, `_frameApproveSponsored` and
 ///      `_setSelfDelegate` are the only places that use it; tests override them (revm does not know these instructions).
@@ -85,7 +89,7 @@ contract PQAccount {
     error WrongKey();
     error BadSignature();
     error NoProofVerifier();
-    error NotSignedByOwner(bytes32 sigHash); // also the revert of PQFrameOps.verifyAndApprove
+    error NotSignedByOwner(bytes32 key); // the revert of PQFrameOps.verifyAndApprove: no proof of `key` over the signature hash
     error CallFailed(uint256 index, bytes reason);
     error BadFrameOps();
     error FrameOpFailed(bytes reason);
@@ -161,7 +165,7 @@ contract PQAccount {
 
     // ---- EIP-8141 frames --------------------------------------------------------------------------------------
 
-    /// @notice VERIFY frame: requires HASCLAIM(proofVerifier, pkHash, TXPARAM(sig hash)), then APPROVE(the scope
+    /// @notice VERIFY frame: requires a proven claim (proofVerifier, pkHash, signature hash), tested with HASCLAIM, then APPROVE(the scope
     ///         the frame's flags allow): execution and payment when this account is the sender (flags 3), payment
     ///         only when it sponsors (flags 1). APPROVE ends the frame (inside PQFrameOps).
     function verify() external {

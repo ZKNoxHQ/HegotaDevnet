@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * pqh-frametx: send PQAccount transactions on hegota-devnet-0 (node >= 22.18 runs this .ts directly).
+ * pqh-frametx: send PQAccount transactions on hegota-devnet-1 (node >= 22.18 runs this .ts directly).
  *
  *   node bin/pqh-frametx.ts send-frame    [--dry-run]   EIP-8141 frame tx: PROOF / VERIFY / SENDER
  *   node bin/pqh-frametx.ts send-relayed  [--dry-run]   executeRelayed by a relayer EOA (7702 route)

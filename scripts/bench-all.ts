@@ -45,6 +45,7 @@ import {
   DEFAULT_MARGIN,
   benchJson,
   buildMatrix,
+  ROUTES,
   deployCommands,
   requiredDeployments,
   sharedDeploymentsFrom,
@@ -449,8 +450,8 @@ async function main(): Promise<number> {
   const id = `bench-${stamp()}`;
   const outDir = resolve(root, 'e2e-out', id);
   const keysDir = o.fresh ? resolve(root, 'e2e-out', `bench-keys-${id.slice(6)}`) : undefined;
-  // --only : identifiants exacts ; les routes optionnelles (rejects) sont incluses si nommées
-  let matrix = buildMatrix({ schemes: o.schemes, routes: o.routes, withRejects: o.withRejects || !!o.only?.some((x) => x.startsWith('rejects-')) });
+  // --only : identifiants exacts ; les routes optionnelles (rejects, 8141-direct) sont incluses si nommées
+  let matrix = buildMatrix({ schemes: o.schemes, routes: o.routes ?? (o.only ? [...ROUTES] : undefined), withRejects: o.withRejects });
   if (o.only) {
     const ids = new Set(matrix.map((c) => c.id));
     const unknown = o.only.filter((x) => !ids.has(x));

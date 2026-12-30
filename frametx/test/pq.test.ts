@@ -1,4 +1,5 @@
 import { bytesToHex, concat, encodeFunctionData, hexToBytes, keccak256, type Address, type Hex } from 'viem';
+import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import {
   CPSB,
@@ -12,6 +13,7 @@ import {
   attachProof,
   buildPqFrameTx,
   computeSigHash,
+  computePayloadHash,
   computeTxHash,
   deserialize,
   encodeExecute,
@@ -52,9 +54,10 @@ function rlp(x: Item): Uint8Array {
 const b = (h: Hex | null) => (h ? hexToBytes(h) : new Uint8Array());
 function indepSigHash(tx: FrameTx): Hex {
   const frames: Item[] = tx.frames.map((f) => {
-    const data: Item =
-      f.mode === 3 ? [b(f.data).slice(0, 64), beBytes(BigInt(b(f.data).length - 64))] : b(f.data);
-    return [beBytes(BigInt(f.mode)), beBytes(BigInt(f.flags)), b(f.target), [beBytes(f.gasLimit), beBytes(f.stateGasLimit)], beBytes(f.value), data];
+    const proof = f.mode === 3;
+    const n = b(f.data).length - 66;
+    const data: Item = proof ? cat(b(f.data).slice(0, 66), Uint8Array.of(n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255)) : b(f.data);
+    return [beBytes(BigInt(f.mode)), beBytes(BigInt(proof ? f.flags | 0x40 : f.flags)), b(f.target), [beBytes(f.gasLimit), beBytes(f.stateGasLimit)], beBytes(f.value), data];
   });
   const payload: Item = [
     beBytes(tx.chainId),
@@ -65,7 +68,8 @@ function indepSigHash(tx: FrameTx): Hex {
     [beBytes(tx.fees.maxFee), beBytes(tx.fees.maxPriorityFeePerGas)],
     [],
   ];
-  return keccak256(cat(Uint8Array.of(6), rlp(payload)));
+  // node:crypto's SHAKE256, not the @noble one under test
+  return `0x${createHash('shake256', { outputLength: 40 }).update(cat(Uint8Array.of(6), rlp(payload))).digest('hex').slice(0, 64)}`;
 }
 
 // ---- fixtures
@@ -97,8 +101,9 @@ describe.each(['mldsa65', 'falcon1024'] as Scheme[])('buildPqFrameTx %s', (s) =>
     expect(p.target).toBe(proofVerifier);
     expect(p.flags).toBe(0);
     expect(p.stateGasLimit).toBe(0n);
-    expect(p.data.slice(0, 66)).toBe(keccak256(pkFor(s))); // key = pkHash
-    expect(p.data.slice(66, 130)).toBe('0'.repeat(64)); // msg = 0 -> sig hash
+    expect(p.data.slice(0, 6)).toBe('0x2020');
+    expect(p.data.slice(6, 70)).toBe(keccak256(pkFor(s)).slice(2)); // key = pkHash
+    expect(p.data.slice(70, 134)).toBe('0'.repeat(64)); // msg = 0 -> sig hash
     expect(proofOf(p).length).toBe(2 + 2 * (SCHEME_SIZES[s].verifierPk + SCHEME_SIZES[s].verifierSig));
     expect(v.flags).toBe(Scope.EXECUTION_AND_PAYMENT);
     expect(v.target).toBeNull();
@@ -114,17 +119,15 @@ describe.each(['mldsa65', 'falcon1024'] as Scheme[])('buildPqFrameTx %s', (s) =>
     validateStatic(tx);
   });
 
-  test('sig hash: independent RLP, invariant under attachProof; tx hash binds the proof', () => {
+  test('sig hash: independent RLP and SHAKE256, invariant under attachProof; tx hash = sig hash', () => {
     const tx = build(s);
     const h = computeSigHash(tx);
     expect(indepSigHash(tx)).toBe(h);
     const signed = attachProof(tx, concat([pkFor(s), sigFor(s)]));
     expect(computeSigHash(signed)).toBe(h);
     expect(indepSigHash(signed)).toBe(h);
-    expect(computeTxHash(signed)).not.toBe(computeTxHash(tx));
-    const witness = keccak256(keccak256(concat([pkFor(s), sigFor(s)])));
-    const indepTxHash = keccak256(cat(Uint8Array.of(6), rlp([hexToBytes(h), hexToBytes(witness)])));
-    expect(computeTxHash(signed)).toBe(indepTxHash);
+    expect(computeTxHash(signed)).toBe(h);
+    expect(computePayloadHash(signed)).not.toBe(computePayloadHash(tx));
     expect(deserialize(serialize(signed))).toEqual({ ...signed, sender: signed.sender.toLowerCase() });
     expect(() => attachProof(tx, concat([pkFor(s), sigFor(s), '0x00']))).toThrow(/signed length/);
   });
@@ -135,7 +138,7 @@ describe.each(['mldsa65', 'falcon1024'] as Scheme[])('buildPqFrameTx %s', (s) =>
     const tokens = (h: Hex) => [...hexToBytes(h)].reduce((t, x) => t + (x === 0 ? 1n : 4n), 0n);
     const [p, v, x] = tx.frames;
     const proofLen = BigInt(SCHEME_SIZES[s].verifierPk + SCHEME_SIZES[s].verifierSig);
-    const intrinsic = 12_000n + 3n * 475n + 4n * (tokens(p.data.slice(0, 130) as Hex) + 4n * proofLen + tokens(v.data) + tokens(x.data));
+    const intrinsic = 12_000n + 3n * 475n + 4n * (tokens(p.data.slice(0, 134) as Hex) + 4n * proofLen + tokens(v.data) + tokens(x.data));
     expect(g.intrinsic).toBe(intrinsic);
     // len(rlp(frame)) by the independent encoder
     const enc = (f: (typeof tx.frames)[0]) =>
@@ -205,7 +208,7 @@ test('static constraints', () => {
   bad1.frames = [bad1.frames[1], bad1.frames[0], bad1.frames[2]];
   expect(() => validateStatic(bad1)).toThrow(/PROOF frames must lead/);
   const bad2 = structuredClone(tx);
-  bad2.frames[0].data = `0x${'00'.repeat(64)}`;
+  bad2.frames[0].data = `0x2020${'00'.repeat(64)}`;
   expect(() => validateStatic(bad2)).toThrow(/key is zero/);
   const bad3 = structuredClone(tx);
   bad3.frames[1].value = 1n;

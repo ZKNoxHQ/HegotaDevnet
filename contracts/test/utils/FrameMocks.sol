@@ -93,11 +93,11 @@ contract MockFrameOps {
     /// hash are known at compile time (type(MockFrameOps).runtimeCode)
     MockFrameEnv public constant env = MockFrameEnv(0x00000000000000000000000000000000000e7e70);
 
-    error NotSignedByOwner(bytes32 sigHash);
+    error NotSignedByOwner(bytes32 key);
 
     function verifyAndApprove(address verifier, bytes32 key) external {
-        bytes32 h = env.sigHash(); // TXPARAM(0x08)
-        if (!env.hasClaim(verifier, key, h)) revert NotSignedByOwner(h); // HASCLAIM
+        // HASCLAIM(verifier, 0x20 || 0x20 || key || 0x00*32): the protocol resolves the zero msg to the signature hash
+        if (!env.hasClaim(verifier, key, env.sigHash())) revert NotSignedByOwner(key);
         env.approve(env.allowedScope()); // APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a), 0x06))
     }
 

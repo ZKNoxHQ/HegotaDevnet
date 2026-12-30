@@ -47,18 +47,18 @@ describe('matrice', () => {
       '8141-shrincs',
       '8141-ethshrincs',
       '8141-hss',
-      '8141-direct-shrincs',
-      '8141-direct-ethshrincs',
     ]);
+    // la route directe n'est lancée que sur demande (refusée par les mempools publics de devnet-1)
+    expect(buildMatrix({ routes: ['8141-direct'] }).map((c) => c.id)).toEqual(['8141-direct-shrincs', '8141-direct-ethshrincs']);
     expect(buildMatrix({ withRejects: true }).filter((c) => c.route === 'rejects')).toHaveLength(4);
-    expect(requiredDeployments('7702', 'mldsa65p')).toEqual(['pqAccountImplementationV7', 'mldsa65pSlab_7913']);
-    expect(requiredDeployments('8141', 'mldsa65')).toEqual(['frameOpsV2', 'pqAccountImplementationV7', 'mldsaWire', 'mldsa65Proof']);
+    expect(requiredDeployments('7702', 'mldsa65p')).toEqual(['pqAccountImplementationV7', 'mldsa65pHinted_7913', 'mldsa65pKeyFactory', 'pqGasGate']);
+    expect(requiredDeployments('8141', 'mldsa65')).toEqual(['frameOpsV2', 'pqAccountImplementationV7', 'mldsaWire4x', 'mldsa65Proof', 'pqGasGate']);
     // rejects après les 8141
     const all = buildMatrix({ withRejects: true }).map((c) => c.id);
     expect(all.indexOf('rejects-mldsa65')).toBeGreaterThan(all.indexOf('8141-hss'));
   });
   it('filtres', () => {
-    expect(buildMatrix({ schemes: ['shrincs'] }).map((c) => c.id)).toEqual(['7702-shrincs', '8141-shrincs', '8141-direct-shrincs']);
+    expect(buildMatrix({ schemes: ['shrincs'] }).map((c) => c.id)).toEqual(['7702-shrincs', '8141-shrincs']);
     expect(buildMatrix({ routes: ['8141'], schemes: ['hss', 'falcon1024'] }).map((c) => c.id)).toEqual(['8141-falcon1024', '8141-hss']);
     expect(buildMatrix({ routes: ['rejects'], schemes: ['mldsa65'] }).map((c) => c.id)).toEqual(['rejects-mldsa65']);
     expect(parseRoute('e2e:8141:direct')).toBe('8141-direct');
@@ -71,11 +71,11 @@ describe('matrice', () => {
 
 describe('estimation du coût', () => {
   const prices = { classicWei: 2n * GWEI, frameWei: 2n * GWEI, source: 'test' };
-  it('8141 sponsorisée ML-DSA-65 : deux EOA financées puis activées (comptes délégués), 0x06, relayed', () => {
+  it('8141 clé de gas ML-DSA-65 : deux EOA financées puis activées (comptes délégués), 0x06, relayed', () => {
     const [c] = buildMatrix({ routes: ['8141'], schemes: ['mldsa65'] });
     const e = estimateCase(c);
-    const gas = GAS_V10.fundNewAccount * 2 + GAS_V10.sponsored.mldsa65 + GAS_V10.sponsoredCompare.mldsa65;
-    expect(costOf(e, prices, 0).gasAccount).toBe(2 * GAS_V10.onboardDelegated); // l'activation est payée par le compte
+    const gas = GAS_V10.fundNewAccount * 2 + GAS_V10.gasKeyCompare.mldsa65;
+    expect(costOf(e, prices, 0).gasAccount).toBe(2 * GAS_V10.onboardDelegated + GAS_V10.gasKey.mldsa65); // activation et envoi payés par le compte
     const l = costOf(e, prices, 0);
     expect(l.gasSponsor).toBe(gas);
     expect(l.sponsorWei).toBe(BigInt(gas) * 2n * GWEI);
@@ -98,13 +98,13 @@ describe('estimation du coût', () => {
   });
   it('matrice complète à 2 gwei : ordre de grandeur', () => {
     const t = sumCosts(buildMatrix().map((c) => costOf(estimateCase(c), prices, 0)));
-    // 15 cas (ETHSHRINCS compris) : comptes 8141 délégués (0,51 M payés par le compte) au lieu de 11 PQAccount à 11,07 M ; restent 2 PQAccount
+    // 13 cas (ETHSHRINCS compris) : comptes 8141 délégués (0,63 M payés par le compte) au lieu de 11 PQAccount à 11,07 M ; restent 2 PQAccount
     // (e2e:mldsa) + 3 dépôts de clé ML-DSA-65p à ≈ 136,9 M : ≈ 0,9 ETH à 2 gwei sans marge
     expect(t.gasSponsor).toBeGreaterThan(2 * GAS_V10.deployPQAccount + 3 * MLDSA65P_GAS.keyDeposit);
-    expect(t.gasAccount).toBeGreaterThan(11 * GAS_V10.onboardDelegated);
+    expect(t.gasAccount).toBeGreaterThan(12 * GAS_V10.onboardDelegated);
     expect(Number(t.sponsorWei) / 1e18).toBeGreaterThan(0.85);
     expect(Number(t.sponsorWei) / 1e18).toBeLessThan(0.95);
-    expect(t.immobilizedWei).toBe(2n * ETH + 6n * (2n * ETH) / 10n + 12n * ETH + 2n * ETH);
+    expect(t.immobilizedWei).toBe(2n * ETH + 6n * (2n * ETH) / 10n + 12n * ETH);
   });
   it('prix : tx 0x06 au baseFee + tip, override pour tout', () => {
     const p = pickPrices({ gasPrice: 1330n, baseFee: 1330n, maxPriorityFee: 1n });
@@ -141,8 +141,8 @@ const fakeReport = (scheme: string, frameGas: number, relayedGas: number) => ({
       verification: [],
     },
     {
-      label: '8141 sponsorisée A → B',
-      role: '8141 sponsorisée',
+      label: '8141 clé de gas A → B',
+      role: '8141 clé de gas',
       hash: '0x02',
       type: 6,
       status: '0x1',
@@ -165,7 +165,7 @@ const fakeReport = (scheme: string, frameGas: number, relayedGas: number) => ({
       verification: [{ label: 'sig', kind: 'ERC-7913', retained: { value: '208679' } }],
     },
   ],
-  comparisons: [{ label: 'surcoût', frame: '8141 sponsorisée A → B', classic: 'relayed B → A (type 2)', deltaGas: String(frameGas - relayedGas), deltaGasSameVerification: '38618' }],
+  comparisons: [{ label: 'surcoût', frame: '8141 clé de gas A → B', classic: 'relayed B → A (type 2)', deltaGas: String(frameGas - relayedGas), deltaGasSameVerification: '38618' }],
   notes: [],
 });
 
@@ -223,7 +223,7 @@ describe('summary', () => {
     expect(s.meta.feesMeasuredWei).toBe(ok.reports[0].totals.feeWei);
     const md = renderSummaryMd(s);
     expect(md).toContain('1/2 cas OK');
-    expect(md).toMatch(/\| HSS \| e2e:8141 · 8141 sponsorisée A → B \| 0x06 \| 489 248 \| 101 372 \| 391 328 \*\*oui\*\* \| 263 444 \| 97 920 \| 211 514 \| \+41 453 \(\+38 618\) \|/);
+    expect(md).toMatch(/\| HSS \| e2e:8141 · 8141 clé de gas A → B \| 0x06 \| 489 248 \| 101 372 \| 391 328 \*\*oui\*\* \| 263 444 \| 97 920 \| 211 514 \| \+41 453 \(\+38 618\) \|/);
     // ligne relayed présente, financement absent du tableau consolidé
     expect(md).toContain('e2e:8141 · relayed B → A (type 2)');
     expect(md).not.toContain('· financement A');
@@ -282,10 +282,10 @@ describe('GasReport', () => {
 
 describe('requiredDeployments', () => {
   it('7702 SHRINCS lit shrincs_7913, shrincsProof et l’implémentation V3', () => {
-    expect(requiredDeployments('7702', 'shrincs')).toEqual(['pqAccountImplementationV3', 'shrincs_7913', 'shrincsProof']);
-    expect(requiredDeployments('7702', 'hss')).toEqual(['pqAccountImplementationV3', 'hss_7913']);
-    expect(requiredDeployments('8141', 'hss')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'hss_7913']);
-    expect(requiredDeployments('8141-direct', 'shrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'shrincs_7913', 'shrincsProof']);
+    expect(requiredDeployments('7702', 'shrincs')).toEqual(['pqAccountImplementationV3', 'shrincs_7913', 'shrincsProof', 'pqGasGate']);
+    expect(requiredDeployments('7702', 'hss')).toEqual(['pqAccountImplementationV3', 'hss_7913', 'pqGasGate']);
+    expect(requiredDeployments('8141', 'hss')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'hss_7913', 'pqGasGate']);
+    expect(requiredDeployments('8141-direct', 'shrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV5', 'shrincs_7913', 'shrincsProof', 'pqGasGate']);
   });
   it('deployCommands : un forge script par fichier, dans l’ordre', () => {
     const c = deployCommands(['shrincsProof', 'shrincs_7913', 'frameOpsV2']);
@@ -315,7 +315,7 @@ describe('coûts de déploiement', () => {
     const c = (route: any, txs: any[]) => ({ id: route, route, scheme: 'mldsa65p', npm: '', status: 'ok', durationMs: 0, log: '', env: {}, estimate: {} as any, reports: [{ file: '', e2e: '', scheme: 'mldsa65p', txs, comparisons: [], notes: [], totals: {} as any }] });
     const per = perSchemeCosts([
       c('7702', [tx('dépôt clé on-chain EOA (morceau 1, 19056 o)', 'clé on-chain', 29_641_953n), tx('dépôt clé on-chain EOA (morceau 2, 19056 o)', 'clé on-chain', 29_642_193n), tx('relayed envoi n°1 (type 2)', 'relayed', 1_298_671n), tx('relayed envoi n°2 (type 2)', 'relayed', 1_017_324n)]),
-      c('8141', [tx('8141 sponsorisée A → B', '8141 sponsorisée', 1_125_343n, 97_920n)]),
+      c('8141', [tx('8141 clé de gas A → B', '8141 clé de gas', 1_125_343n, 97_920n)]),
     ] as any);
     expect(per.mldsa65p).toMatchObject({ keyDeposit: 59_284_146n, keyChunks: 2, relayed: 1_017_324n, sponsored: 1_027_423n });
   });
@@ -325,9 +325,9 @@ describe('ETHSHRINCS (scheme 6)', () => {
   it('alias, déploiements V6, matrice', () => {
     expect(parseScheme('keccak')).toBe('ethshrincs');
     expect(parseScheme('6')).toBe('ethshrincs');
-    expect(requiredDeployments('7702', 'ethshrincs')).toEqual(['pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof']);
-    expect(requiredDeployments('8141-direct', 'ethshrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof']);
-    expect(buildMatrix({ schemes: ['ethshrincs'] }).map((c) => c.id)).toEqual(['7702-ethshrincs', '8141-ethshrincs', '8141-direct-ethshrincs']);
+    expect(requiredDeployments('7702', 'ethshrincs')).toEqual(['pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof', 'pqGasGate']);
+    expect(requiredDeployments('8141-direct', 'ethshrincs')).toEqual(['frameOpsV2', 'pqAccountImplementationV6', 'ethshrincs_7913', 'ethshrincsProof', 'pqGasGate']);
+    expect(buildMatrix({ schemes: ['ethshrincs'] }).map((c) => c.id)).toEqual(['7702-ethshrincs', '8141-ethshrincs']);
     expect(deployCommands(['ethshrincs_7913']).join('\n')).toContain('DeployEthShrincs.s.sol');
   });
 });

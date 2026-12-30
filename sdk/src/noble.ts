@@ -1,6 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { falcon1024 } from "@noble/post-quantum/falcon.js";
 import { assertLen } from "./bytes.js";
+import { withMldsa65Hint } from "./mldsa65hint.js";
 import type { PQSigner, Scheme } from "./types.js";
 
 export interface NobleSignerOptions {
@@ -22,7 +23,7 @@ export function nobleSigner(scheme: Scheme, seed?: Uint8Array, opts: NobleSigner
   if (seed !== undefined) assertLen(seed, (NOBLE_SEED_BYTES as Record<string, number>)[scheme], `${scheme} seed`);
   if (scheme === "mldsa65" || scheme === "mldsa65p") {
     const { publicKey, secretKey } = ml_dsa65.keygen(seed);
-    return {
+    const signer: PQSigner = {
       scheme,
       kind: "noble",
       async getPublicKey() {
@@ -37,6 +38,7 @@ export function nobleSigner(scheme: Scheme, seed?: Uint8Array, opts: NobleSigner
         });
       },
     };
+    return scheme === "mldsa65p" ? withMldsa65Hint(signer) : signer;
   }
   if (scheme === "falcon1024") {
     const { publicKey, secretKey } = falcon1024.keygen(seed);

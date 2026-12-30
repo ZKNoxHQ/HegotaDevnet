@@ -180,7 +180,7 @@ export function FaucetLink(props: { address?: Address; low?: boolean }) {
     <p className={`faucet${props.low ? " low" : ""}`}>
       Need Hegota ETH?{" "}
       <a href={FAUCET_URL} target="_blank" rel="noreferrer">
-        Get some from the hegota-devnet-0 faucet ↗
+        Get some from the hegota-devnet-1 faucet ↗
       </a>
       {props.address && (
         <>
@@ -248,7 +248,7 @@ export function WalletCard(props: { chain: Chain | null; chainId: number | null;
       <h2>Ethereum wallet</h2>
       {!payer || !address ? (
         <>
-          <p className="muted">It pays the gas: it funds your new PQ account, and sponsors or relays its transactions.</p>
+          <p className="muted">It pays the gas: it funds your new PQ account and becomes its gas key, or relays its transactions.</p>
           <ConnectOptions />
           <FaucetLink />
         </>
@@ -279,7 +279,7 @@ export function WalletCard(props: { chain: Chain | null; chainId: number | null;
           </div>
           {wrongChain && (
             <Warn>
-              Your wallet is on chain {walletChain}, not hegota-devnet-0 ({props.chainId}).{" "}
+              Your wallet is on chain {walletChain}, not hegota-devnet-1 ({props.chainId}).{" "}
               <button
                 type="button"
                 className="link"
@@ -392,7 +392,7 @@ export function PayerPicker(props: { role: string; localOnly?: boolean }) {
   return (
     <div className="payer-pick">
       <p className="hint">
-        {props.role}: the Ethereum wallet that pays the gas, shared by the whole session (funder, sponsor and relayer).
+        {props.role}: the Ethereum wallet that pays the gas, shared by the whole session (funder, gas key and relayer).
         {props.localOnly && payer?.kind === "injected"
           ? ` This route signs a raw hash, which ${walletLabel(payer)} cannot do: use a test wallet or a private key.`
           : ""}

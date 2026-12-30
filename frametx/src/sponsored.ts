@@ -1,10 +1,13 @@
 /**
- * Sponsored PQ frame transaction ("8141 sponsorisée"): the PQ signature is checked in the execution body, outside
- * the validation prefix, so the public mempool's MAX_VERIFY_GAS (100,000 over the prefix, PROOF frames included)
- * no longer meets a 0.65M-1.1M PQ verification.
+ * Sponsored PQ frame transaction ("8141 sponsorisée"): the PQ signature is checked in the execution body, and a
+ * separate EOA approves the payment.
+ *
+ * hegota-devnet-1: valid in blocks, but NOT admitted by the public mempool any more (EIP-8141 @19ca3abf §Mempool: the
+ * sender must approve execution and payment in one frame). It needs a node that accepts it locally or privately. The
+ * route for the public RPC is the gas key (gaskey.ts).
  *
  *   frame 0  PROOF   flags 0  target 0x81a1 (SECP256K1_VERIFIER)
- *                    data = sponsor left-padded to 32 B ‖ 0x00×32 (= sig hash) ‖ v(1) ‖ r(32) ‖ s(32)
+ *                    data = 0x2020 ‖ sponsor left-padded to 32 B ‖ 0x00×32 (= sig hash) ‖ v(1) ‖ r(32) ‖ s(32)
  *   frame 1  VERIFY  flags 2 (only_verify)  target ∅ = the PQ account   data = verifySponsored()
  *                    -> APPROVE(EXECUTION) iff every SENDER frame is executeRelayed(...) on the account
  *   frame 2  VERIFY  flags 1 (pay)          target = sponsor (EOA, no code: default code)   data = empty
@@ -17,9 +20,7 @@
  * with secp256k1 (raw hash, no EIP-191 prefix), and the 65-byte proof replaces the placeholder (same length, so
  * the sig hash does not change).
  *
- * Prefix shape: [proof, only_verify, pay] = EIP-8141 §Mempool "Canonical Paymaster / Basic Transaction" preceded by
- * a proof frame. A pay frame whose target has the empty code hash is "a default-code sponsor ... not a paymaster",
- * governed by the per-payer exposure rule alone.
+ * Prefix shape: [proof, only_verify, pay]. devnet-0 mempools recognized it, devnet-1 ones do not.
  */
 import {
   concat,
@@ -44,6 +45,7 @@ import {
 } from './account.ts';
 import {
   Mode,
+  PROOF_CLAIM_LENGTH,
   SECP256K1_VERIFIER,
   SIG_HASH_MSG,
   Scope,
@@ -253,19 +255,20 @@ export async function signSponsoredFrameTx(
 export async function checkSecp256k1Claim(tx: FrameTx): Promise<{ ok: boolean; reason?: string; signer?: Address }> {
   const f = tx.frames[secpProofIndex(tx)];
   const data = f.data;
-  if ((data.length - 2) / 2 !== 64 + SECP256K1_PROOF_LENGTH) return { ok: false, reason: 'input is not 129 bytes' };
-  const key = sliceHex(data, 0, 32);
-  let msg = sliceHex(data, 32, 64);
+  if ((data.length - 2) / 2 !== PROOF_CLAIM_LENGTH + SECP256K1_PROOF_LENGTH || !data.startsWith('0x2020'))
+    return { ok: false, reason: 'data is not a 66-byte claim (0x2020 || key || msg) and a 65-byte proof' };
+  const key = sliceHex(data, 2, 34);
+  let msg = sliceHex(data, 34, 66);
   if (msg === SIG_HASH_MSG) msg = computeSigHash(tx);
-  const v = Number(hexToBigInt(sliceHex(data, 64, 65)));
-  const r = hexToBigInt(sliceHex(data, 65, 97));
-  const s = hexToBigInt(sliceHex(data, 97, 129));
+  const v = Number(hexToBigInt(sliceHex(data, 66, 67)));
+  const r = hexToBigInt(sliceHex(data, 67, 99));
+  const s = hexToBigInt(sliceHex(data, 99, 131));
   if (v > 1) return { ok: false, reason: `v = ${v} (must be 0 or 1)` };
   if (!(r > 0n && r < SECP256K1N)) return { ok: false, reason: 'r out of range' };
   if (!(s > 0n && s <= SECP256K1N / 2n)) return { ok: false, reason: 'high s' };
   let signer: Address;
   try {
-    signer = await recoverAddress({ hash: msg, signature: { r: pad(sliceHex(data, 65, 97)), s: pad(sliceHex(data, 97, 129)), yParity: v } });
+    signer = await recoverAddress({ hash: msg, signature: { r: pad(sliceHex(data, 67, 99)), s: pad(sliceHex(data, 99, 131)), yParity: v } });
   } catch (e) {
     return { ok: false, reason: `recovery failed: ${(e as Error).message}` };
   }

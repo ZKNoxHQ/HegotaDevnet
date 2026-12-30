@@ -10,7 +10,7 @@ library Deployers {
     bytes32 internal constant F1600_170_CODEHASH = 0xc81c32521076a8d972e911488f29316721043e88b33e02914caae8432b89c20b;
 
     function runtime(Vm vm, string memory path) internal view returns (bytes memory) {
-        return vm.parseBytes(string.concat("0x", vm.readFile(path)));
+        return vm.parseBytes(string.concat("0x", vm.trim(vm.readFile(path))));
     }
 
     function initCode(bytes memory rt) internal pure returns (bytes memory) {
@@ -43,6 +43,30 @@ library Deployers {
     function mldsaMainHelper(Vm vm) internal returns (address h) {
         h = deployRaw(runtime(vm, string.concat(MAIN, "f1600_65.hex")));
         require(h.codehash == F1600_V20_CODEHASH, "f1600_65 codehash");
+    }
+
+    /// four-way Keccak-f[1600] of ZKNOX_mldsa_wire4x, Osaka build (revm in forge has no EIP-8024)
+    function keccak4x(Vm vm) internal returns (address h) {
+        h = deployRaw(runtime(vm, string.concat(MAIN, "f1600x4.hex")));
+        require(h.codehash == 0x0a5e0d3ef1ebbf9c75084d00da0f2c871c6150bc86f9ba66844b160427e511f3, "f1600x4 codehash");
+    }
+
+    // ---- hinted verifiers of ETHDILITHIUM main (src/vendor/ethdilithium-hinted) ----
+
+    string internal constant HINTED = "src/vendor/ethdilithium-hinted/bin/";
+
+    /// DFQ65X2H (Osaka) over its four-way SHAKE256 helper
+    function dfq65x2h(Vm vm) internal returns (address a) {
+        bytes memory init = runtime(vm, string.concat(HINTED, "hinted-helper65x.bin"));
+        address helper;
+        assembly {
+            helper := create(0, add(init, 32), mload(init))
+        }
+        init = abi.encodePacked(runtime(vm, string.concat(HINTED, "DFQ65X2H.bin")), abi.encode(helper));
+        assembly {
+            a := create(0, add(init, 32), mload(init))
+        }
+        require(a != address(0), "DFQ65X2H CREATE failed");
     }
 
     /// DFQ65X2 (Osaka): creation code || abi.encode(helper)

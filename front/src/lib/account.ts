@@ -113,3 +113,17 @@ export function delegationOf(code: Hex | undefined): Address | null {
   if (!code || !code.toLowerCase().startsWith("0xef0100") || code.length !== 2 + 46) return null;
   return `0x${code.slice(8)}` as Address;
 }
+
+/** PQGasGate (contracts/yul/PQGasGate.yul): what it answers itself, in front of PQAccount. */
+export const GAS_GATE_ABI = parseAbi([
+  "function setGasKey(address key, uint96 maxFeePerTx)",
+  "function gasKey() view returns (address key, uint96 maxFeePerTx)",
+]);
+/** secp256k1 key that may make the account pay the gas of its own executeRelayed transactions, up to maxFeePerTx each. */
+export interface GasKey {
+  key: Address;
+  maxFeePerTx: bigint;
+}
+/** Default cap of one transaction's max_fee: 0.05 ETH (same value as DEFAULT_MAX_FEE_PER_TX of @pqh/frametx). */
+export const DEFAULT_MAX_FEE_PER_TX = 5n * 10n ** 16n;
+export const encodeSetGasKey = (k: GasKey): Hex => encodeFunctionData({ abi: GAS_GATE_ABI, functionName: "setGasKey", args: [k.key, k.maxFeePerTx] });

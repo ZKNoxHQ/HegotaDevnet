@@ -1,9 +1,12 @@
 /**
  * ML-DSA-65p (scheme 5) on ETHDILITHIUM main: the public key is COMPILED into executable contracts ("slabs", two for
- * DFQ65G3, four for DFQ65X2) that ZKNOX_mldsa65p_slab_7913 creates with CREATE2 (salt 0: an address fixes the code,
+ * DFQ65G3H, four for DFQ65X2H) that `deployCode` of ZKNOX_mldsa65p_slab_7913 or ZKNOX_mldsa65p_hinted_7913 creates with CREATE2 (salt 0: an address fixes the code,
  * a key is never paid twice). The last one, the root, ends with the addresses of the others; `register(root)` then
  * creates the per-key instance (45-byte proxy to the implementation). verifierPk = address of the root (20 bytes),
  * pkHash = keccak256(verifierPk).
+ *
+ * The creator of the contracts (`factory`) and the verifier the key is registered in (`registry`) can differ: a key
+ * installed for the v28 verifier is reused by the hinted one, `register` is then the only transaction.
  *
  * The compiler is in @pqh/sdk (mldsa65pCompile, mldsa65pRoot); this package does not import it. The caller compiles
  * the key itself: the addresses below are predicted from that compilation, and the code of every contract is
@@ -75,7 +78,7 @@ export type SlabPlan = { codes: Hex[]; addresses: Address[]; root: Address; veri
 
 /**
  * Codes and addresses of a compiled key, in deployment order (children, then root).
- * `programs` and `buildRoot` come from the SDK: programs[0] is the body of the root.
+ * `registry` is the contract that creates them (the factory). `programs` and `buildRoot` come from the SDK: programs[0] is the body of the root.
  */
 export function planSlabKey(registry: Address, programs: readonly Hex[], buildRoot: (children: Address[]) => Hex): SlabPlan {
   const codes = programs.slice(1);
@@ -89,9 +92,9 @@ export function planSlabKey(registry: Address, programs: readonly Hex[], buildRo
 export async function installSlabKey(
   pub: PublicClient<Transport, Chain | undefined>,
   wallet: WalletClient<Transport, Chain | undefined, Account>,
-  p: { registry: Address; plan: SlabPlan; onTx?: (t: SlabTx) => void | Promise<void>; timeoutMs?: number },
+  p: { registry: Address; factory?: Address; plan: SlabPlan; onTx?: (t: SlabTx) => void | Promise<void>; timeoutMs?: number },
 ): Promise<{ txs: SlabTx[]; instance: Address }> {
-  const { registry, plan } = p;
+  const { registry, plan, factory = registry } = p;
   const implementation = await pub.readContract({ address: registry, abi: slabRegistryAbi, functionName: 'implementation' });
   const instance = slabInstanceAddress(registry, implementation, plan.root);
   const steps = plan.codes.length + 1;
@@ -105,7 +108,7 @@ export async function installSlabKey(
     let code = await codeAt();
     if (code === '0x') {
       const hash = await wallet.sendTransaction({
-        to: registry,
+        to: last ? registry : factory,
         data: last
           ? encodeFunctionData({ abi: slabRegistryAbi, functionName: 'register', args: [plan.root] })
           : encodeFunctionData({ abi: slabRegistryAbi, functionName: 'deployCode', args: [plan.codes[i]] }),

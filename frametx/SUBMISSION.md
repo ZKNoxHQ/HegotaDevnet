@@ -1,4 +1,9 @@
-# Envoyer une transaction de frames PQ sur hegota-devnet-0
+# Envoyer une transaction de frames PQ
+
+> **hegota-devnet-1 (v33)** : la route publique est la « clé de gas » (`src/gaskey.ts`, README racine « v33 »). Les
+> routes ci-dessous, sponsorisée et auto-vérifiée, sont encodées pour devnet-1 et valides dans un bloc, mais ses
+> mempools publics les refusent. Les explications, mesures et vecteurs de ce document datent de hegota-devnet-0
+> (sig hash keccak, claims de 64 o, `TXPARAM(0x08)`) : pour l'encodage actuel, lire `src/frametx.ts`.
 
 **Solution retenue (déc. 2026) : la « 8141 sponsorisée », §0 ci-dessous.** Le préfixe de validation ne contient
 plus de vérification PQ (50 000 gas déclarés) ; la signature PQ est vérifiée dans la frame SENDER par

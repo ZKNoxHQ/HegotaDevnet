@@ -58,7 +58,7 @@ contract ProofVerifiersTest is Test {
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     function _input(bytes memory pk, bytes32 m, bytes memory sig) internal pure returns (bytes memory) {
-        return abi.encodePacked(keccak256(pk), m, pk, sig);
+        return abi.encodePacked(hex"2020", keccak256(pk), m, pk, sig);
     }
 
     function _call(address v, bytes memory data) internal returns (bool ok, uint256 gasUsed) {
@@ -151,7 +151,7 @@ contract ProofVerifiersTest is Test {
             bytes32 h = vm.parseJsonBytes32(json, string.concat(p, ".hash"));
             bytes memory sig = vm.parseJsonBytes(json, string.concat(p, ".verifierSig"));
             bytes memory data = _input(pk, h, sig);
-            assertEq(data.length, 4200);
+            assertEq(data.length, 4202);
             uint256 g = _accepts(address(falconP), data);
             console.log("falcon1024 PROOF verifier, execution gas:", g);
         }
@@ -196,12 +196,14 @@ contract ProofVerifiersTest is Test {
         bytes4 BAD = ZKNOX_falcon1024_proof.InvalidSignature.selector;
 
         // key: one bit of key, a key that is the hash of another verifierPk
-        _rejects(address(falconP), _flip(good, 0), ZKNOX_falcon1024_proof.KeyMismatch.selector);
-        _rejects(address(falconP), _flip(good, 31), ZKNOX_falcon1024_proof.KeyMismatch.selector);
+        _rejects(address(falconP), _flip(good, 2), ZKNOX_falcon1024_proof.KeyMismatch.selector);
+        _rejects(address(falconP), _flip(good, 0), ZKNOX_falcon1024_proof.BadProofLength.selector); // claim lengths
+        _rejects(address(falconP), _flip(good, 1), ZKNOX_falcon1024_proof.BadProofLength.selector);
+        _rejects(address(falconP), _flip(good, 33), ZKNOX_falcon1024_proof.KeyMismatch.selector);
         // the key of another verifierPk (vectors[2] and [3] are signed by a second noble key)
         bytes memory pk2 = vm.parseJsonBytes(json, ".vectors[3].verifierPk");
         assertTrue(keccak256(pk2) != keccak256(pk));
-        _rejects(address(falconP), abi.encodePacked(keccak256(pk2), h, pk, sig), ZKNOX_falcon1024_proof.KeyMismatch.selector);
+        _rejects(address(falconP), abi.encodePacked(hex"2020", keccak256(pk2), h, pk, sig), ZKNOX_falcon1024_proof.KeyMismatch.selector);
         // the other key with its own verifierPk: valid key binding, wrong key for the signature
         _rejects(address(falconP), _input(pk2, h, sig), BAD);
         // verifierPk altered (key recomputed): wrong key for the signature
@@ -232,10 +234,10 @@ contract ProofVerifiersTest is Test {
         _rejects(address(falconP), _input(pk, h, new bytes(2088)), BAD);
         // lengths: one byte short, one byte more, nothing, claim only
         bytes4 LEN = ZKNOX_falcon1024_proof.BadProofLength.selector;
-        _rejects(address(falconP), abi.encodePacked(keccak256(pk), h, pk, _cut(sig, 1)), LEN);
+        _rejects(address(falconP), abi.encodePacked(hex"2020", keccak256(pk), h, pk, _cut(sig, 1)), LEN);
         _rejects(address(falconP), bytes.concat(good, hex"00"), LEN);
         _rejects(address(falconP), "", LEN);
-        _rejects(address(falconP), abi.encodePacked(keccak256(pk), h), LEN);
+        _rejects(address(falconP), abi.encodePacked(hex"2020", keccak256(pk), h), LEN);
         // value is refused (never sent by a PROOF frame anyway)
         vm.deal(address(this), 1);
         (bool ok,) = address(falconP).call{value: 1}(good);
@@ -278,7 +280,7 @@ contract ProofVerifiersTest is Test {
         for (uint256 i = 0; i < 3; i++) {
             (bytes memory pk, bytes32 h, bytes memory sig, string memory flow) = _ecml(i);
             bytes memory data = _input(pk, h, sig);
-            assertEq(data.length, 41485);
+            assertEq(data.length, 41487);
             uint256 g = _accepts(address(mldsaP), data);
             console.log(flow, "mldsa65 PROOF verifier, execution gas:", g);
         }
@@ -318,13 +320,15 @@ contract ProofVerifiersTest is Test {
         bytes4 BAD = ZKNOX_dilithium65_proof.InvalidSignature.selector;
 
         // key
-        _rejects(address(mldsaP), _flip(good, 0), ZKNOX_dilithium65_proof.KeyMismatch.selector);
-        _rejects(address(mldsaP), _flip(good, 31), ZKNOX_dilithium65_proof.KeyMismatch.selector);
+        _rejects(address(mldsaP), _flip(good, 2), ZKNOX_dilithium65_proof.KeyMismatch.selector);
+        _rejects(address(mldsaP), _flip(good, 0), ZKNOX_dilithium65_proof.BadProofLength.selector); // claim lengths
+        _rejects(address(mldsaP), _flip(good, 1), ZKNOX_dilithium65_proof.BadProofLength.selector);
+        _rejects(address(mldsaP), _flip(good, 33), ZKNOX_dilithium65_proof.KeyMismatch.selector);
         (bytes memory pk1, bytes32 h1, bytes memory sig1,) = _ecml(1);
         // the key of another verifierPk (the relay vector's noble key)
         bytes memory pkR = vm.parseJsonBytes(vm.readFile("test/vectors/relay_vectors.json"), ".mldsa65.verifierPk");
         assertTrue(keccak256(pkR) != keccak256(pk));
-        _rejects(address(mldsaP), abi.encodePacked(keccak256(pkR), h, pk, sig), ZKNOX_dilithium65_proof.KeyMismatch.selector);
+        _rejects(address(mldsaP), abi.encodePacked(hex"2020", keccak256(pkR), h, pk, sig), ZKNOX_dilithium65_proof.KeyMismatch.selector);
         // that key with its own verifierPk: valid key binding, wrong key for the signature
         _rejects(address(mldsaP), _input(pkR, h, sig), BAD);
         // verifierPk altered (key recomputed): t1 / A / tr bytes
@@ -345,10 +349,10 @@ contract ProofVerifiersTest is Test {
         _rejects(address(mldsaP), _input(pk, h, new bytes(3309)), BAD);
         // lengths
         bytes4 LEN = ZKNOX_dilithium65_proof.BadProofLength.selector;
-        _rejects(address(mldsaP), abi.encodePacked(keccak256(pk), h, pk, _cut(sig, 1)), LEN);
+        _rejects(address(mldsaP), abi.encodePacked(hex"2020", keccak256(pk), h, pk, _cut(sig, 1)), LEN);
         _rejects(address(mldsaP), bytes.concat(good, hex"00"), LEN);
         _rejects(address(mldsaP), "", LEN);
-        _rejects(address(mldsaP), abi.encodePacked(keccak256(pk), h), LEN);
+        _rejects(address(mldsaP), abi.encodePacked(hex"2020", keccak256(pk), h), LEN);
         // a Falcon proof sent to the ML-DSA verifier and the reverse
         string memory fj = vm.readFile("test/vectors/falcon7913_vectors.json");
         bytes memory fpk = vm.parseJsonBytes(fj, ".vectors[0].verifierPk");

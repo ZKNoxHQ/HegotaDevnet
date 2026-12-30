@@ -64,6 +64,23 @@ export function nttMldsa(w: ArrayLike<number>): Int32Array {
   return a;
 }
 
+/** FIPS 204 Algorithm 42 (inverse NTT), coefficients in [0, q). */
+export function invNttMldsa(wHat: ArrayLike<number>): Int32Array {
+  const a = Int32Array.from(wHat, (x) => ((x % Q) + Q) % Q);
+  let m = N;
+  for (let len = 1; len < N; len <<= 1) {
+    for (let start = 0; start < N; start += 2 * len) {
+      const z = Q - ZETAS[--m];
+      for (let j = start; j < start + len; j++) {
+        const t = a[j];
+        a[j] = (t + a[j + len]) % Q;
+        a[j + len] = mulmod(z, (t - a[j + len] + Q) % Q);
+      }
+    }
+  }
+  return a.map((x) => mulmod(8347681, x)); // 256^-1
+}
+
 /** RejNTTPoly(rho || j || i) (FIPS 204 Alg. 30 / ExpandA). */
 export function rejNttPoly(rho: Uint8Array, i: number, j: number): Int32Array {
   const seed = new Uint8Array(34);

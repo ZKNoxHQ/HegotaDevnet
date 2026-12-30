@@ -1,20 +1,25 @@
 /**
- * EIP-8141 frame transactions (type 0x06), as hegota-devnet-0 runs them: EIP-8141 at
- * ethereum/EIPs@2a8d5a46622e01fe04eb602965c33fdd1cc6d57f (pinned by ethrex docs/hegota-devnet-0.md).
+ * EIP-8141 frame transactions (type 0x06), as hegota-devnet-1 runs them: EIP-8141 at
+ * ethereum/EIPs@19ca3abf (the commit pinned by the devnet-1 spec sheet and tests-hegota-devnet@v1.0.0).
  *
  *   tx      = 0x06 || rlp([chain_id, nonce_keys, nonce, sender, frames, fees, blob_versioned_hashes])
  *   frame   = [mode, flags, target, limits, value, data]
  *   limits  = [execution, state]
- *   fees    = [max_fee, max_priority_fee_per_gas]
+ *   fees    = [max_fee, max_priority_fee_per_gas]          (both < 2^128)
  *
  * A null target is encoded as the empty string (0x80) and resolves to `sender`.
- * A PROOF frame's data is `key (32) || msg (32) || proof`; a zero msg stands for the signature hash.
+ * A PROOF frame's data is `claim || proof`, claim = k (1) || m (1) || key (k) || msg (m), 32 <= k, m <= 64.
+ * An all-zero msg of 32 or 40 bytes stands for the signature hash of that length.
  *
- *   sig_hash     = keccak(0x06 || rlp(tx with every PROOF data replaced by [claim(64 B), len(proof)]))
- *   witness_hash = keccak(keccak(proof_0) || ... || keccak(proof_n))       (keccak("") with no proof frame)
- *   tx_hash      = keccak(0x06 || rlp([sig_hash, witness_hash]))           (what eth_sendRawTransaction returns)
+ *   sig_hash_40 = SHAKE256(0x06 || rlp(tx with every PROOF frame elided), 40 bytes)
+ *                 elided frame: flags |= 0x40, data = claim || uint32be(len(proof))
+ *   sig_hash    = sig_hash_40[:32]
+ *   tx_hash     = sig_hash          (proofs excluded; what eth_sendRawTransaction returns)
+ *
+ * This package speaks devnet-1 only. devnet-0 (keccak sig hash, 64-byte claims, witness hash) = v32 and before.
  */
-import { concat, fromRlp, keccak256, toRlp, type Address, type Hex } from 'viem';
+import { shake256 } from '@noble/hashes/sha3';
+import { bytesToHex, concat, fromRlp, hexToBytes, keccak256, numberToHex, toRlp, type Address, type Hex } from 'viem';
 
 export const FRAME_TX_TYPE = 0x06;
 const TYPE_PREFIX: Hex = '0x06';
@@ -28,12 +33,20 @@ export const APPROVE_SCOPE_MASK = 0x03;
 export const ATOMIC_BATCH_FLAG = 0x04;
 
 export const MAX_FRAMES = 64;
-export const PROOF_CLAIM_LENGTH = 64;
+/** k || m, one byte each, leading every claim. */
+export const CLAIM_LENGTHS_SIZE = 2;
+export const MIN_CLAIM_FIELD_LENGTH = 32;
+export const MAX_CLAIM_FIELD_LENGTH = 64;
+/** Claim with a 32-byte key and a 32-byte msg: 0x20 || 0x20 || key || msg (every claim this project builds). */
+export const PROOF_CLAIM_LENGTH = 66;
+/** Flag bit set on an elided PROOF frame, in the sig hash preimage only. */
+export const ELIDED_FLAG = 0x40;
+export const MAX_FEE_LIMIT = 2n ** 128n;
 export const ENTRY_POINT: Address = '0x00000000000000000000000000000000000000aa';
 export const SECP256K1_VERIFIER: Address = '0x00000000000000000000000000000000000081a1';
 export const LEANSPHINCS_VERIFIER: Address = '0x00000000000000000000000000000000000081a3';
 export const EXPIRY_VERIFIER: Address = '0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf';
-/** A zero `msg` in a PROOF claim stands for compute_sig_hash(tx). */
+/** A zero 32-byte `msg` in a PROOF claim stands for compute_sig_hash(tx). */
 export const SIG_HASH_MSG: Hex = `0x${'00'.repeat(32)}`;
 
 export type Frame = {
@@ -102,26 +115,56 @@ function parseList(h: unknown, what: string): unknown[] {
 // ---------------------------------------------------------------- PROOF frame parts
 
 export const isProof = (f: Frame): boolean => f.mode === Mode.PROOF;
-/** key || msg (the first 64 bytes of a PROOF frame's data). */
-export const claimOf = (f: Frame): Hex => sliceHex(f.data, 0, Math.min(PROOF_CLAIM_LENGTH, byteLength(f.data)));
-/** Everything after the claim: only the verifier reads it. */
-export const proofOf = (f: Frame): Hex =>
-  byteLength(f.data) > PROOF_CLAIM_LENGTH ? sliceHex(f.data, PROOF_CLAIM_LENGTH) : '0x';
 
-/** Builds a PROOF frame's data: key(32) || msg(32) || proof. */
-export function proofData(key: Hex, msg: Hex, proof: Hex): Hex {
-  if (byteLength(key) !== 32 || byteLength(msg) !== 32) throw new Error('key and msg must be 32 bytes');
-  return concat([key, msg, proof]);
+/** Length of the claim leading a PROOF frame's data (EIP-8141 claim_length); throws if there is none. */
+export function claimLength(data: Hex): number {
+  const n = byteLength(data);
+  if (n < CLAIM_LENGTHS_SIZE) throw new Error('PROOF data holds no claim');
+  const k = parseInt(data.slice(2, 4), 16);
+  const m = parseInt(data.slice(4, 6), 16);
+  for (const x of [k, m])
+    if (x < MIN_CLAIM_FIELD_LENGTH || x > MAX_CLAIM_FIELD_LENGTH) throw new Error(`claim field length ${x} not in 32..64`);
+  const end = CLAIM_LENGTHS_SIZE + k + m;
+  if (n < end) throw new Error(`PROOF data is ${n} bytes, its claim ${end}`);
+  if (/^0*$/.test(data.slice(6, 6 + 2 * k))) throw new Error('PROOF key is zero');
+  return end;
 }
+
+/** k || m || key || msg, as encoded (msg not resolved). */
+export const claimOf = (f: Frame): Hex => sliceHex(f.data, 0, claimLength(f.data));
+/** Everything after the claim: only the verifier reads it. */
+export const proofOf = (f: Frame): Hex => sliceHex(f.data, claimLength(f.data));
+
+export function encodeClaim(key: Hex, msg: Hex): Hex {
+  const claim = concat([numberToHex(byteLength(key), { size: 1 }), numberToHex(byteLength(msg), { size: 1 }), key, msg]);
+  claimLength(claim);
+  return claim;
+}
+
+/** Builds a PROOF frame's data: k || m || key || msg || proof. */
+export const proofData = (key: Hex, msg: Hex, proof: Hex): Hex => concat([encodeClaim(key, msg), proof]);
+
+/** The claim with a zero msg of 32 or 40 bytes replaced by the signature hash of that length. */
+export function resolveClaim(claim: Hex, sigHash40: Hex): Hex {
+  const end = claimLength(claim);
+  const start = CLAIM_LENGTHS_SIZE + parseInt(claim.slice(2, 4), 16);
+  const m = end - start;
+  const zero = /^0*$/.test(claim.slice(2 + 2 * start, 2 + 2 * end));
+  return (m === 32 || m === 40) && zero ? concat([sliceHex(claim, 0, start), sliceHex(sigHash40, 0, m)]) : sliceHex(claim, 0, end);
+}
+
+/** What the verifier of PROOF frame `f` receives as calldata: resolved claim || proof. */
+export const verifierInput = (tx: FrameTx, f: Frame): Hex => concat([resolveClaim(claimOf(f), computeSigHash40(tx)), proofOf(f)]);
 
 // ---------------------------------------------------------------- encoding
 
-/** The RLP item of one frame. With `elide`, a PROOF frame's data becomes [claim, len(proof)]. */
+/** The RLP item of one frame. With `elide`, a PROOF frame gets ELIDED_FLAG and data = claim || uint32be(len(proof)). */
 export function frameItem(f: Frame, elide = false): unknown[] {
-  const data = elide && isProof(f) ? [claimOf(f), rlpInt(byteLength(proofOf(f)))] : f.data;
+  const el = elide && isProof(f) && !(f.flags & ELIDED_FLAG); // already elided: hashed unchanged
+  const data = el ? concat([claimOf(f), numberToHex(byteLength(proofOf(f)), { size: 4 })]) : f.data;
   return [
     rlpInt(f.mode),
-    rlpInt(f.flags),
+    rlpInt(el ? f.flags | ELIDED_FLAG : f.flags),
     f.target ?? '0x',
     [rlpInt(f.gasLimit), rlpInt(f.stateGasLimit)],
     rlpInt(f.value),
@@ -146,29 +189,24 @@ export function serialize(tx: FrameTx): Hex {
   return concat([TYPE_PREFIX, toRlp(payload(tx, false) as never)]);
 }
 
-/** The preimage of the signature hash (PROOF data elided to [claim, len(proof)]). */
+/** The preimage of the signature hash (every PROOF frame elided). */
 export function signingPreimage(tx: FrameTx): Hex {
   return concat([TYPE_PREFIX, toRlp(payload(tx, true) as never)]);
 }
 
-/** compute_sig_hash(tx) = TXPARAM(0x08). Independent of the proof bytes, but not of their length. */
-export function computeSigHash(tx: FrameTx): Hex {
-  return keccak256(signingPreimage(tx));
+/** compute_sig_hash_40(tx): SHAKE256 read to 40 bytes. Independent of the proof bytes, but not of their length. */
+export function computeSigHash40(tx: FrameTx): Hex {
+  return bytesToHex(shake256(hexToBytes(signingPreimage(tx)), { dkLen: 40 }));
 }
 
-export function proofDigests(tx: FrameTx): Hex[] {
-  return tx.frames.filter(isProof).map((f) => keccak256(proofOf(f)));
-}
+/** The canonical 32-byte signature hash, which our signers sign: the first 32 bytes of computeSigHash40. */
+export const computeSigHash = (tx: FrameTx): Hex => sliceHex(computeSigHash40(tx), 0, 32);
 
-export function computeWitnessHash(tx: FrameTx): Hex {
-  const d = proofDigests(tx);
-  return keccak256(d.length ? concat(d) : '0x');
-}
+/** The identifying hash (JSON-RPC transactionHash): the canonical signature hash, proofs excluded. */
+export const computeTxHash = computeSigHash;
 
-/** The identifying hash (JSON-RPC transactionHash). */
-export function computeTxHash(tx: FrameTx): Hex {
-  return keccak256(concat([TYPE_PREFIX, toRlp([computeSigHash(tx), computeWitnessHash(tx)])]));
-}
+/** keccak of the full encoding, proofs included: what the p2p layer announces. */
+export const computePayloadHash = (tx: FrameTx): Hex => keccak256(serialize(tx));
 
 // ---------------------------------------------------------------- decoding
 
@@ -217,33 +255,30 @@ function decodeFrame(raw: unknown, i: number): Frame {
 
 const eqAddr = (a: Address | null, b: Address) => a !== null && a.toLowerCase() === b.toLowerCase();
 
-/** Throws on the first violated static constraint. Does not check the EIP-7825 cap (see gas.ts). */
+/** Throws on the first violated static constraint. Does not check the gas caps (checkTxGasCap in gas.ts). */
 export function validateStatic(tx: FrameTx): void {
   const U64 = 2n ** 64n;
   const U256 = 2n ** 256n;
   if (tx.chainId >= U256) throw new Error('chain_id >= 2^256');
   if (tx.nonceKeys.length !== 0) throw new Error('nonce_keys must be empty');
   if (tx.nonce >= U64 - 1n) throw new Error('nonce >= 2^64 - 1');
-  if (tx.fees.maxFee >= U256 || tx.fees.maxPriorityFeePerGas >= U256) throw new Error('fee >= 2^256');
+  if (tx.fees.maxFee >= MAX_FEE_LIMIT || tx.fees.maxPriorityFeePerGas >= MAX_FEE_LIMIT) throw new Error('fee >= 2^128');
   if (tx.frames.length === 0 || tx.frames.length > MAX_FRAMES) throw new Error('need 1..64 frames');
   if (byteLength(tx.sender) !== 20) throw new Error('sender must be 20 bytes');
   for (const h of tx.blobVersionedHashes)
     if (byteLength(h) !== 32 || !h.toLowerCase().startsWith('0x01')) throw new Error('bad blob versioned hash');
 
-  let total = 0n;
   tx.frames.forEach((f, i) => {
     if (![0, 1, 2, 3].includes(f.mode)) throw new Error(`frame ${i}: invalid mode ${f.mode}`);
     if (f.target !== null && byteLength(f.target) !== 20) throw new Error(`frame ${i}: bad target`);
     if (f.value >= U256) throw new Error(`frame ${i}: value >= 2^256`);
     if (f.mode !== Mode.SENDER && f.value !== 0n) throw new Error(`frame ${i}: only SENDER frames carry value`);
-    total += f.gasLimit + f.stateGasLimit;
-    if (total >= U64) throw new Error('total frame gas >= 2^64');
+    if (f.gasLimit >= U64 || f.stateGasLimit >= U64) throw new Error(`frame ${i}: gas limit >= 2^64`);
     if (isProof(f)) {
       if (i > 0 && tx.frames[i - 1].mode !== Mode.PROOF) throw new Error(`frame ${i}: PROOF frames must lead`);
       if (f.flags !== 0) throw new Error(`frame ${i}: PROOF flags must be 0`);
       if (f.stateGasLimit !== 0n) throw new Error(`frame ${i}: PROOF limits.state must be 0`);
-      if (byteLength(f.data) < 64) throw new Error(`frame ${i}: PROOF data < 64 bytes`);
-      if (/^0x0{64}/.test(f.data)) throw new Error(`frame ${i}: PROOF key is zero`);
+      claimLength(f.data);
     } else if ((f.flags & ~(APPROVE_SCOPE_MASK | ATOMIC_BATCH_FLAG)) !== 0) {
       throw new Error(`frame ${i}: reserved flag bits set`);
     }

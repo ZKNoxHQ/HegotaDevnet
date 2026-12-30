@@ -19,6 +19,7 @@
 // Formats: ML-DSA-65 FIPS 204 pure, empty context. Falcon-1024 pk = h as 1024 x u16 LE (2048 B, as the old
 // app), sig = nonce(40) || s2 as 1024 x i16 LE: the host compresses it (Round 3) so that every Falcon signer
 // returns 0x3A || salt || comp(s2). HSS: RFC 8554 (5212 B). SHRINCS: shrincs-bip (548 + 16 / level, or 5777).
+import { withMldsa65Hint } from "../mldsa65hint.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { falcon1024 } from "@noble/post-quantum/falcon.js";
 import { assertLen, concatBytes } from "../bytes.js";
@@ -256,7 +257,7 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
     return chunks(HS_INS.GET_SIG_CHUNK, pqLen, "GET_SIG_CHUNK");
   }
 
-  return {
+  const signer: HybridDeviceSigner = {
     scheme,
     kind: "ledger",
     info: () => serial(info),
@@ -298,4 +299,6 @@ export function ledgerHybridSigner(transport: LedgerTransport, anyScheme: Scheme
         throw new Error(`${what}: no compressible Falcon signature after retries`);
       }),
   };
+  // the device signs FIPS 204; the host adds the hint, computed from public data
+  return scheme === "mldsa65p" ? withMldsa65Hint(signer) : signer;
 }

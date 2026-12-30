@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuilds yul/PQFrameOps.yul with stock solc and compares its runtime with src/frame/PQFrameOpsCode.sol; with
+# Rebuilds yul/PQGasGate.yul and yul/PQFrameOps.yul with stock solc and compares its runtime with src/frame/PQFrameOpsCode.sol; with
 # FORK_SOLC set (the EIP-8141 fork, pq-frames/solc/build.sh), also compiles yul/PQFrameOps.native.yul (builtins
 # txparam/frameparam/framedataload/hasclaim/approve/setselfdelegate) and diffs the two opcode streams (jump targets
 # masked). Expected differences: only the dead code the verbatim build leaves after APPROVE / SETSELFDELEGATE.
@@ -13,6 +13,9 @@ bin=$("$SOLC" --strict-assembly --optimize --bin yul/PQFrameOps.yul 2>/dev/null 
 rt=${bin: -${#want}}
 echo "verbatim build : $rt (${#rt} hex chars)"
 [ "$rt" = "$want" ] && echo "OK: matches src/frame/PQFrameOpsCode.sol" || { echo "MISMATCH with PQFrameOpsCode.sol"; exit 1; }
+gwant=$(grep -o 'hex"[0-9a-f]*"' src/frame/PQGasGateCode.sol | head -1 | sed 's/hex"//; s/"//')
+gbin=$("$SOLC" --strict-assembly --optimize --bin yul/PQGasGate.yul 2>/dev/null | tail -1)
+[ "$gbin" = "$gwant" ] && echo "OK: PQGasGate matches src/frame/PQGasGateCode.sol" || { echo "MISMATCH with PQGasGateCode.sol"; exit 1; }
 if [ -n "${FORK_SOLC:-}" ]; then
   nbin=$("$FORK_SOLC" --strict-assembly --optimize --evm-version osaka+eip8141+eip7851 --bin yul/PQFrameOps.native.yul 2>/dev/null | tail -1)
   nrt=${nbin:24} # fork init code: 12 bytes for this size (PUSH2 len … RETURN INVALID)

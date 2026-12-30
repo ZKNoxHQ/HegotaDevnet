@@ -77,7 +77,7 @@ contract ZKNOX_mldsa65p_slab_7913 is IERC7913SignatureVerifier {
     /// @inheritdoc IERC7913SignatureVerifier
     /// @param key the address of the root slab, 20 bytes
     /// @param signature the FIPS 204 ML-DSA-65 signature, 3,309 bytes (pure, empty context)
-    function verify(bytes calldata key, bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+    function verify(bytes calldata key, bytes32 hash, bytes calldata signature) external view virtual returns (bytes4) {
         if (key.length != 20 || signature.length != SIG_BYTES) return FAIL;
         address instance = instanceOf(address(bytes20(key)));
         bytes4 result = FAIL;

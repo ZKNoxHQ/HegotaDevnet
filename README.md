@@ -1,13 +1,13 @@
 # pq-hegota
 
 Compte PQ (ML-DSA-65, Falcon-1024, SHRINCS, ETHSHRINCS, HSS, ML-DSA-65p) signé par noble ou un Ledger ZKNOX, sur
-hegota-devnet-0.
+hegota-devnet-1 (v33 ; la v32 est la dernière version pour hegota-devnet-0).
 Spec : `SPEC.md`. Détails dans le README de chaque dossier.
 
 ## Ordre de lancement (depuis ta machine, qui a accès à la RPC du devnet)
 
 1. `npm install` à la racine.
-2. Contrats : `cd contracts && forge build` puis
+2. Contrats, chaîne neuve : `npm run deploy:all` (voir « v33 »). Script par script : `cd contracts && forge build` puis
    `forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --skip-simulation`
    (`--skip-simulation` obligatoire : le gas limit vient alors du nœud, qui applique EIP-8037 ; voir `contracts/README.md`)
    (solc 0.8.30 ; les adresses sont écrites dans `contracts/deployments/<chainid>.json`).
@@ -24,6 +24,53 @@ Spec : `SPEC.md`. Détails dans le README de chaque dossier.
    `disable-ecdsa --yes-irreversible` (toutes ont `--dry-run`).
 4. Front : `npm run dev -w front`, puis saisir les adresses déployées dans l'écran Réseau.
 
+## v33 : hegota-devnet-1 (branche `devnet-1`)
+
+La v32 reste la version de hegota-devnet-0. La v33 ne parle que devnet-1 (EIP-8141 @ `19ca3abf`, EIP-7851 @ `70b153fe`) :
+sig hash et tx hash SHAKE256, claims de 66 o (`0x2020 ‖ clé ‖ message`), `TXPARAM(0x08)` retiré. Tous les contrats sont à
+redéployer (`npm run deploy:all`), et les comptes de devnet-0 n'existent pas sur devnet-1.
+
+**Ce que le mempool public n'accepte plus** : les frames PROOF doivent viser un vérifieur protocolaire (secp256k1, P-256) et le
+compte doit approuver exécution et paiement dans une seule frame VERIFY. Les routes « sponsorisée » et « directe » de devnet-0
+restent valides dans un bloc, mais les nœuds publics ne les propagent pas.
+
+**Route « clé de gas »** (`e2e:8141`, front, tous les schémas) :
+
+```
+frame 0  PROOF   cible 0x81a1      signature secp256k1 de la clé de gas sur le sig hash
+frame 1  VERIFY  flags 3, compte   verifyGasKey() : clé enregistrée, max_fee <= plafond, la suite = executeRelayed sur le compte
+frame 2  SENDER  compte            executeRelayed(calls, nonce, deadline, pk, signature PQ) : la signature PQ est vérifiée ici
+```
+
+- Le compte paie son gas. La clé de gas ne peut rien exécuter : sans signature PQ valide, `executeRelayed` revert.
+- **Risque résiduel** : son détenteur peut faire payer au compte des transactions en échec, jusqu'au plafond (0,05 ETH par défaut)
+  à chaque fois et autant de fois qu'il veut. `setGasKey(clé, plafond)`, appel signé PQ, la remplace ; `setGasKey(0, 0)` la retire.
+- Le compte délègue à `PQGasGate` (`contracts/yul/PQGasGate.yul`, clé `pqGasGate`), qui répond à `verifyGasKey`, `setGasKey`,
+  `gasKey`, `disableEcdsa` et transmet le reste à PQAccount. **Pas d'audit** : ce contrat est nouveau.
+
+```
+npm install && (cd contracts && forge build)
+npm run deploy:all                    # chaîne neuve ; relançable, saute les étapes déjà faites
+SCHEME=falcon1024 npm run e2e:8141    # clé de gas ; ROUTE=sponsored pour l'ancienne forme (nœud privé)
+SCHEME=falcon1024 npm run e2e:8141:rejects
+SCHEME=falcon1024 npm run e2e:7702
+```
+
+Mesuré sur ethrex `hegota-devnet-1` local (`4ee3793b`, 30 déc.), premier envoi d'un compte (97 920 de state gas compris) :
+
+| schéma | 0x06 clé de gas | relayed (type 2) |
+|---|---:|---:|
+| ML-DSA-65 | 1 716 880 | 1 710 950 |
+| ML-DSA-65p | 638 256 | 631 439 |
+| Falcon-1024 | 854 168 | 871 119 |
+| SHRINCS | 244 244 | 237 341 |
+| ETHSHRINCS | 203 521 | 196 582 |
+| HSS | 486 352 | 464 861 |
+
+Vérifié aussi avec go-ethereum `hegota-devnet-1` (`137e737`) : la forme est admise par les règles de son mempool, et les
+transactions s'exécutent dans un bloc (Falcon-1024 et ML-DSA-65, `frametx/test/gen/geth_devnet1_test.go`). Pas encore essayé sur
+le devnet public. Les sections plus bas décrivent les versions précédentes, sur devnet-0.
+
 ## v29 : reçus 0x06 incomplets de la RPC publique
 
 La RPC publique peut renvoyer, pour une tx 0x06 bien incluse, un reçu sans `payer` ni `frameReceipts`. Les e2e, `bench:all`
@@ -35,6 +82,91 @@ code et les nonces au lieu des frames, et le rapport de gas signale un écart fa
 `e2e:8141` réutilisait un compte A déjà activé sans regarder son solde. Après un lancement interrompu avant l'étape 5 (ou avec
 `GAS_COMPARE=0`), A n'avait plus 0,5 ETH et la frame 3 échouait. A est maintenant rechargé si besoin, aussi dans
 `e2e:8141:direct`. Ne concerne pas `e2e:mldsa` (recharge toujours) ni `e2e:7702` (EOA neuve). Aucun contrat ne change.
+
+## v32 : ML-DSA sur ETHDILITHIUM main (eb194b8)
+
+Le main contient maintenant `mldsa-shake4x`, `mldsa-shake4xhinted` et leurs preuves Lean.
+
+- **`mldsa65`** (scheme 1) : nouveau vérifieur `mldsaWire4x` (`ZKNOX_mldsa_wire4x`) devant le même V22. Il recalcule les
+  polynômes de la matrice quatre par quatre, avec le helper Keccak-f à quatre voies `mldsaKeccak4x`. La clé wire passe de
+  21 851 à 20 245 o ; les nombres de blocs y sont regroupés devant la matrice. Le pkHash ne change pas.
+- **`mldsa65p`** (scheme 5) : contrats identiques, octet pour octet, à ceux de la v31. Rien à redéployer, les comptes v31
+  restent utilisables.
+- **Comptes `mldsa65` existants** : ils gardent leur vérifieur. Le front reconnaît le vérifieur du compte et envoie la clé au
+  bon format. Les e2e créent de nouveaux comptes.
+- **Preuves** : d'après le README du main, `verify` est prouvé en Lean pour ces deux vérifieurs, leurs helpers et V22. Les constructeurs
+  de `ZKNOX_mldsa_wire4x` et des vérifieurs « hinted », ainsi que l'enregistrement des clés hinted, ne le sont pas. Pas d'audit.
+  Le bytecode de `ZKNOX_mldsa_wire4x` compilé ici est celui de la preuve, au hash de métadonnées près (32 o).
+  Une réserve : la preuve de `ZKNOX_mldsa_wire4x` suppose le helper `f1600_170.hex` dans V22, alors que nous déployons V22 avec
+  `f1600_65.hex` (V20). Cette combinaison n'est prouvée que pour l'ancien `ZKNOX_mldsa_wire`.
+
+Mise à jour d'une chaîne en v31 (≈ 71 M gas), puis les e2e :
+
+```
+npm install && (cd contracts && forge build)
+(cd contracts && forge script script/DeployMldsaMain.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY \
+  --broadcast --slow --skip-simulation --disable-code-size-limit)
+
+npm run e2e:mldsa                      # ML-DSA-65, comptes déployés, relayed
+SCHEME=mldsa65  npm run e2e:7702
+SCHEME=mldsa65  npm run e2e:8141
+SCHEME=mldsa65p npm run e2e:7702       # une clé neuve à chaque lancement : ≈ 137 M gas
+SCHEME=mldsa65p npm run e2e:8141       # comptes et clés de la v31 réutilisés
+# ou tout d'un coup, avec rapport :
+npm run bench:all -- --schemes mldsa65,mldsa65p
+```
+
+Mesuré sur ethrex `hegota-devnet-0` local (29 déc.) :
+
+| tx ML-DSA-65 | v28 à v31 | v32 |
+|:--|--:|--:|
+| relayed (sans slot neuf) | 1 653 656 | 1 603 577 |
+| 0x06 sponsorisée (slot de nonce neuf) | 1 763 104 | 1 713 898 |
+| 0x06 sponsorisée (ensuite) | 1 665 184 | 1 615 933 |
+
+- `KECCAK4X=osaka` déploie le petit helper (12,2 M gas au lieu de 35,4 M, mais ≈ 36 000 gas de plus par tx). Par défaut, la version
+  EIP-8024 est prise si le nœud l'exécute.
+- `WIRE4X=<polynômes>x<blocs>[+<blocs>]` change le découpage (défaut `7x3+3`). Relayed mesuré : 7x3+2 1 605 251,
+  6x3+3 1 607 280, 12x2 1 608 498, 8x4 1 678 878. `WIRE_BLOCKS` n'est plus lu.
+- ML-DSA-65p est rentable face à ML-DSA-65 après ≈ 127 tx.
+
+## v31 : ML-DSA-65p avec hints (ETHDILITHIUM `mldsa-shake4xhinted`)
+
+- **Vérifieur** : `mldsa65pHinted_7913` appelle DFQ65G3H (ou DFQ65X2H), artefacts non modifiés de la branche
+  `mldsa-shake4xhinted` @ `da58850`. Le `src/` de cette branche est celui du main `9ddb195` : **ML-DSA-65 ne change pas**.
+- **Signature** : `signature FIPS 204 (3 309 o) ‖ hint (600 o)`, soit 3 909 o. Le hint contient 3 états du dernier sponge
+  SHAKE256. Il se calcule à partir de données publiques (clé, hash, signature) : les signers `mldsa65p` du SDK, logiciels et
+  Ledger, l'ajoutent côté hôte après la signature. L'app Ledger ne change pas. Un hint faux fait rejeter la signature.
+- **Clés** : mêmes contrats de clé qu'en v28. Celles déjà installées sont reprises, seul un enregistrement
+  dans le nouveau vérifieur est payé (≈ 0,4 M gas).
+- **Comptes existants** : ils gardent le vérifieur v28 sans hint, et le front leur envoie la signature de 3 309 o. Les e2e
+  créent de nouveaux comptes.
+- **Statut** : pas d'audit ; preuves Lean arrivées depuis sur le main (voir « v32 »).
+
+Mise à jour d'une chaîne en v28 à v30 (≈ 142 M gas en G3), puis les e2e :
+
+```
+npm install && (cd contracts && forge build)
+(cd contracts && forge script script/DeployMldsaMain.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY \
+  --broadcast --slow --skip-simulation --disable-code-size-limit)
+
+SCHEME=mldsa65p npm run e2e:7702       # une clé neuve à chaque lancement : ≈ 137 M gas
+SCHEME=mldsa65p npm run e2e:8141       # clés A et B retrouvées si déjà installées (e2e-out/), sinon ≈ 274 M gas
+# ou avec rapport :
+npm run bench:all -- --schemes mldsa65p
+```
+
+Le script ajoute `mldsa65pHintHelper`, `mldsa65pHintedImpl`, `mldsa65pHinted_7913` et `mldsa65pKeyFactory`. Il garde le layout
+installé (`MLDSA65P_LAYOUT=G3|X2` pour en changer) et toutes les clés existantes.
+
+Mesuré sur ethrex `hegota-devnet-0` local (29 déc.) :
+
+| tx ML-DSA-65p | v28 (G3) | v31 (G3) | v28 (X2) | v31 (X2) |
+|:--|--:|--:|--:|--:|
+| relayed (sans slot neuf) | 594 288 | 530 171 | 610 195 | 555 463 |
+| 0x06 sponsorisée (slot de nonce neuf) | 704 262 | 639 565 | | 664 740 |
+
+Rentable face à ML-DSA-65 après ≈ 122 tx.
 
 ## v28 : ML-DSA-65 et ML-DSA-65p sur ETHDILITHIUM main (9ddb195)
 
@@ -62,6 +194,9 @@ npm run bench:all -- --schemes mldsa65,mldsa65p --dry-run
 npm run bench:all -- --schemes mldsa65,mldsa65p
 ```
 
+> Depuis la v32, il installe `mldsaKeccak4x` et `mldsaWire4x` au lieu de `mldsaWire`.
+> Depuis la v31, le script installe le vérifieur ML-DSA-65p avec hint à la place de `mldsa65pSlabImpl` / `mldsa65pSlab_7913`.
+
 Le script ajoute `f1600HelperMldsaV20`, `mldsa65V22`, `mldsaWire`, `mldsa65pSlabImpl`, `mldsa65pLayout`,
 `mldsa65pSlab_7913` et `pqAccountImplementationV7`, et garde toutes les clés existantes. `MLDSA65P_LAYOUT=G3|X2` force le
 layout, `FORCE=1` redéploie tout. Les plus grosses créations portent un gas limit explicite (contrat `BigCreate`,
@@ -78,7 +213,7 @@ Mesuré sur ethrex `hegota-devnet-0` local (28 déc.) :
 ML-DSA-65p est rentable face à ML-DSA-65 après ≈ 130 tx (36 en v27) : la clé compilée coûte plus cher à installer et
 l'écart par tx s'est réduit.
 
-- Clé wire : `WIRE_BLOCKS=n` choisit le nombre de blocs SHAKE128 recalculés on-chain (défaut 14). Relayed mesuré à 13,
+- Clé wire (jusqu'à la v31) : `WIRE_BLOCKS=n` choisit le nombre de blocs SHAKE128 recalculés on-chain (défaut 14). Relayed mesuré à 13,
   14 et 15 blocs : 1 663 896, 1 653 656 et 1 660 132 gas.
 - **Comptes existants** : ils gardent leur ancien vérifieur et leur coût. Une délégation 0xef0101 est figée, donc un
   compte 8141 délégué d'avant v28 ne peut pas prendre la V7 : les e2e créent de nouveaux comptes. Le front lit le
@@ -427,7 +562,7 @@ signer logiciel) : `e2e:7702` (type 4 394 382, relayed 637 247 puis 379 800 = pl
 
 ## ML-DSA-65p (scheme 5, `mldsa65p`) : clé ML-DSA-65 stockée on-chain (layout d'avant v28)
 
-> Depuis la v28, les e2e et le front installent une clé compilée (voir « v28 ») : cette section décrit les comptes créés avant.
+> Depuis la v28, les e2e et le front installent une clé compilée (voir « v28 » et « v31 ») : cette section décrit les comptes créés avant.
 
 Même clé, mêmes signers (noble, Ledger ECML) et mêmes signatures que ML-DSA-65. Seul change l'endroit où se trouve
 la clé étendue de 38 112 octets :

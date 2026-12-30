@@ -18,8 +18,9 @@
 //
 // ABI:
 //   verifyAndApprove(address verifier, bytes32 key)   0x39780073
-//       h := TXPARAM(0x08) (canonical signature hash); HASCLAIM(verifier, key, h) or revert NotSignedByOwner(h);
-//       APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a) current frame index, 0x06 allowed scope))
+//       claim := 0x20 || 0x20 || key || 0x00*32 (EIP-8141 @19ca3abf, hegota-devnet-1: a zero 32-byte msg stands for the
+//       signature hash, which TXPARAM no longer returns); HASCLAIM(verifier, offset 0, length 66) or revert
+//       NotSignedByOwner(key); APPROVE(0, 0, FRAMEPARAM(TXPARAM(0x0a) current frame index, 0x06 allowed scope))
 //   setSelfDelegate(address delegate)                 0xaa120081
 //       SETSELFDELEGATE(delegate)
 //   approveSponsoredExecution(bytes4 selector)        0xa1b730e4   (V2, sponsored 8141 route)
@@ -50,10 +51,12 @@ object "PQFrameOps" {
                 if lt(calldatasize(), 68) { revert(0, 0) }
                 let verifier := and(calldataload(4), 0xffffffffffffffffffffffffffffffffffffffff)
                 let key := calldataload(36)
-                let h := verbatim_1i_1o(hex"b0", 0x08)
-                if iszero(verbatim_3i_1o(hex"b4", verifier, key, h)) {
+                mstore(0, shl(240, 0x2020)) // claim lengths k = m = 32
+                mstore(2, key)
+                mstore(34, 0) // msg = 0: the signature hash
+                if iszero(verbatim_3i_1o(hex"b4", verifier, 0, 66)) {
                     mstore(0, shl(224, 0xa811c355)) // NotSignedByOwner(bytes32)
-                    mstore(4, h)
+                    mstore(4, key)
                     revert(0, 36)
                 }
                 let scope := verbatim_2i_1o(hex"b3", verbatim_1i_1o(hex"b0", 0x0a), 0x06)

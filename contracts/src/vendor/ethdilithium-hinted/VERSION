@@ -1,0 +1,3 @@
+ETHDILITHIUM main eb194b8ab6852992c1366ec3ea0b7cc5a8614007 (2026-12-29), where mldsa-shake4xhinted (da58850) is merged.
+bin/ : bench/key-specific/artifacts/{DFQ65G3H,DFQ65X2H,hinted-helper65g,hinted-helper65x}.bin, unmodified (creation code),
+the same files as on that branch.

@@ -14,11 +14,14 @@ export interface Deployment {
   pqAccountImpl?: Address;
   /** PQFrameOps V2 (approveSponsoredExecution), if deployed. */
   frameOpsV2?: Address;
+  /** PQGasGate (DeployGasGate.s.sol): the delegate of new accounts, in front of pqAccountImplementationV7. */
+  pqGasGate?: Address;
   relayVerifier: Partial<Record<Scheme, Address>>;
   /** Vérifieurs de frame PROOF 8141 (ZKNOX_dilithium65_proof, ZKNOX_falcon1024_proof). */
   proofVerifier: Partial<Record<Scheme, Address>>;
   /** Layout of the compiled ML-DSA-65p keys (DeployMldsaMain.s.sol). */
   mldsa65pLayout?: Mldsa65pLayout;
+  mldsa65pKeyFactory?: Address;
 }
 
 /**
@@ -26,6 +29,7 @@ export interface Deployment {
  * DeploySponsored.s.sol or a full Deploy.s.sol) is preferred: new accounts then support the sponsored 8141 route.
  */
 const KEYS = {
+  pqGasGate: "pqGasGate",
   pqAccountImplV7: "pqAccountImplementationV7",
   pqAccountImplV6: "pqAccountImplementationV6",
   pqAccountImplV5: "pqAccountImplementationV5",
@@ -33,8 +37,9 @@ const KEYS = {
   pqAccountImplV3: "pqAccountImplementationV3",
   pqAccountImplV2: "pqAccountImplementationV2",
   pqAccountImpl: "pqAccountImplementation",
-  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", shrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65pSlab_7913", ethshrincs: "ethshrincs_7913" },
-  /** ZKNOX_mldsa_wire: takes a compact ML-DSA-65 key; only with the V7 account implementation */
+  relayVerifier: { mldsa65: "mldsa65", falcon1024: "falcon1024_7913", shrincs: "shrincs_7913", hss: "hss_7913", mldsa65p: "mldsa65pHinted_7913", ethshrincs: "ethshrincs_7913" },
+  /** ZKNOX_mldsa_wire4x, or ZKNOX_mldsa_wire before v32: compact ML-DSA-65 key; only with the V7 account implementation */
+  mldsaWire4x: "mldsaWire4x",
   mldsaWire: "mldsaWire",
   // HSS and ML-DSA-65p have no PROOF verifier (relayed / sponsored routes only)
   proofVerifier: { mldsa65: "mldsa65Proof", falcon1024: "falcon1024Proof", shrincs: "shrincsProof", ethshrincs: "ethshrincsProof" },
@@ -56,14 +61,17 @@ export function deploymentFor(all: Record<string, unknown>, chainId: number | nu
   // le fichier porte son chain id (Deploy.s.sol) : il doit correspondre au nom
   if (o.chainId !== undefined && Number(o.chainId) !== chainId) return null;
   const v7 = addr(o, KEYS.pqAccountImplV7);
+  const gate = addr(o, KEYS.pqGasGate);
   // a verifier that takes wire keys needs an account that accepts the key hash it returns (V7)
-  const relay = (s: Scheme) => (s === "mldsa65" && v7 ? addr(o, KEYS.mldsaWire) : undefined) ?? addr(o, KEYS.relayVerifier[s]);
+  const relay = (s: Scheme) => (s === "mldsa65" && v7 ? (addr(o, KEYS.mldsaWire4x) ?? addr(o, KEYS.mldsaWire)) : undefined) ?? addr(o, KEYS.relayVerifier[s]);
   return {
     chainId,
-    // V7 (DeployMldsaMain) = V6 + wire ML-DSA-65 keys, V6 (DeployEthShrincs) accepts schemes 1 to 6, V5 (DeployAccountV5) 1 to 5 (audit fixes), V4 (DeployMldsa65p) 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
-    pqAccountImpl: v7 ?? addr(o, KEYS.pqAccountImplV6) ?? addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
+    pqGasGate: gate,
+    // PQGasGate = V7 + the gas key of the devnet-1 public route; V7 (DeployMldsaMain) = V6 + wire ML-DSA-65 keys, V6 (DeployEthShrincs) accepts schemes 1 to 6, V5 (DeployAccountV5) 1 to 5 (audit fixes), V4 (DeployMldsa65p) 1 to 5, V3 (DeployShrincs / DeployHss) 1 to 4, V2 adds verifySponsored, V1 schemes 1 and 2 only
+    pqAccountImpl: gate ?? v7 ?? addr(o, KEYS.pqAccountImplV6) ?? addr(o, KEYS.pqAccountImplV5) ?? addr(o, KEYS.pqAccountImplV4) ?? addr(o, KEYS.pqAccountImplV3) ?? addr(o, KEYS.pqAccountImplV2) ?? addr(o, KEYS.pqAccountImpl),
     frameOpsV2: addr(o, "frameOpsV2"),
     mldsa65pLayout: o.mldsa65pLayout === "G3" || o.mldsa65pLayout === "X2" ? o.mldsa65pLayout : undefined,
+    mldsa65pKeyFactory: addr(o, "mldsa65pKeyFactory"),
     relayVerifier: Object.fromEntries(SCHEMES.map((s) => [s, relay(s)])),
     proofVerifier: Object.fromEntries(SCHEMES.map((s) => [s, s in KEYS.proofVerifier ? addr(o, KEYS.proofVerifier[s as keyof typeof KEYS.proofVerifier]) : undefined])),
   };
@@ -77,6 +85,7 @@ export function withDeployment(cfg: AppConfig, d: Deployment | null): AppConfig 
     ...cfg,
     pqAccountImpl: pick(cfg.pqAccountImpl, d.pqAccountImpl),
     mldsa65pLayout: cfg.mldsa65pLayout || (d.mldsa65pLayout ?? ""),
+    mldsa65pKeyFactory: d.mldsa65pKeyFactory ?? "",
     verifiers: Object.fromEntries(
       SCHEMES.map((s) => [
         s,

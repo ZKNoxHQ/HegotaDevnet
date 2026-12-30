@@ -9,7 +9,8 @@ selon `docs/SPEC.md` §1-2. Les écarts et précisions par rapport à la spec so
 |---|---|
 | `src/vendor/ethfalcon/` | `ZKNOX_falcon1024` et ses dépendances, copie à l'identique d'ETHFALCON `exp/pq-verifier-gas` @ `78e591fd` |
 | `src/vendor/ethdilithium/` | `ZKNOX_dilithium65` et ses dépendances, copie à l'identique d'ETHDILITHIUM `perf/dot-kernels` @ `3c8a728c` (vérifieur PROOF dérivé et comptes d'avant v28) |
-| `src/vendor/ethdilithium-main/` | `ZKNOX_dilithium65` V22, `ZKNOX_mldsa_wire` V25 et leurs dépendances, copie à l'identique d'ETHDILITHIUM `main` @ `9ddb1955` ; `bin/` : DFQ65G3, DFQ65X2, helper Keccak-f V20 |
+| `src/vendor/ethdilithium-main/` | `ZKNOX_dilithium65` V22, `ZKNOX_mldsa_wire` V25, `ZKNOX_mldsa_wire4x` et leurs dépendances, copie à l'identique d'ETHDILITHIUM `main` @ `eb194b8a` ; `bin/` : DFQ65G3, DFQ65X2, helper Keccak-f V20, helpers Keccak-f à quatre voies |
+| `src/vendor/ethdilithium-hinted/` | DFQ65G3H, DFQ65X2H et leurs helpers (artefacts seuls), copie à l'identique d'ETHDILITHIUM `main` @ `eb194b8a` ; `verify` prouvé en Lean, pas d'audit |
 | `src/ZKNOX_falcon1024_7913.sol` | Enveloppe ERC-7913 autour d'un `ZKNOX_falcon1024` déployé |
 | `src/PQAccount.sol` | Le compte |
 | `src/proof/ZKNOX_falcon1024_proof.sol`, `src/proof/ZKNOX_dilithium65_proof.sol` | Vérifieurs de frame PROOF EIP-8141 (contexte pur), sans helper : voir « Vérifieurs PROOF » |
@@ -46,7 +47,7 @@ route sponsorisée, voir « Route 8141 sponsorisée »),
 ## Déploiement (Renaud)
 
 ```sh
-export RPC_URL=https://rpc.hegota-devnet-0.ethpandaops.io PRIVATE_KEY=0x…
+export RPC_URL=https://rpc.hegota-devnet-1.ethpandaops.io PRIVATE_KEY=0x…
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --private-key $PRIVATE_KEY --broadcast --slow \
   --skip-simulation --use ~/solc/solc-0.8.30 --offline
 ```
@@ -379,6 +380,8 @@ Pas de vérifieur PROOF (appel au précompilé : pas de contexte pur). Déploiem
 - `PQAccount` V7 : `_checkRelay` accepte, pour le scheme 1 seulement, un vérifieur qui renvoie un second mot, le
   keccak256 de la clé étendue qu'il a reconstruite. Ce mot est comparé au `pkHash` du compte. Sans second mot, la
   règle reste `keccak256(pk) == pkHash`. Le vérifieur est choisi par le propriétaire du compte et fait donc foi.
+- `src/mldsa65p/ZKNOX_mldsa65p_hinted_7913.sol` (v31) : le même registre devant un runtime « hinted » ; `sig` = signature ‖ hint,
+  3 909 o. `test/MldsaHinted.t.sol` : vecteurs, hint altéré, clés partagées avec le registre v28.
 - `src/mldsa65p/ZKNOX_mldsa65p_slab_7913.sol` : registre et vérifieur ERC-7913 des clés compilées. `deployCode` crée un
   contrat (CREATE2, sel 0), `register(root)` crée l'instance de la clé (proxy EIP-1167 dont le slot 0 est la racine).
   Le registre ne vérifie pas qu'une racine compile bien une clé publique : celui qui fixe le `pkHash` compile la clé et

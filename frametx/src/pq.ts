@@ -1,11 +1,11 @@
 /**
  * PQAccount frame transactions (SPEC §4):
  *
- *   frame 0  PROOF   target = proofVerifier  flags 0  data = pkHash(32) || 0x00*32 || verifierPk || verifierSig
+ *   frame 0  PROOF   target = proofVerifier  flags 0  data = 0x2020 || pkHash(32) || 0x00*32 || verifierPk || verifierSig
  *   frame 1  VERIFY  target = null (sender)  flags 3  data = verify()          -> HASCLAIM + APPROVE(3)
  *   frame 2  SENDER  target = null (sender)  flags 0  data = execute(calls)
  *
- * msg = 0 means "the canonical signature hash", so the PQ signer signs computeSigHash(tx) (= TXPARAM(0x08)).
+ * msg = 0 means "the canonical signature hash", so the PQ signer signs computeSigHash(tx): SHAKE256, 32 bytes.
  * The proof is elided from that hash but its LENGTH is committed: build with the final sizes, sign, then attach.
  */
 import { bytesToHex, concat, hexToBytes, keccak256, type Address, type Hex } from 'viem';
@@ -24,6 +24,7 @@ import {
   SIG_HASH_MSG,
   Scope,
   byteLength,
+  claimOf,
   computeSigHash,
   isProof,
   proofData,
@@ -50,13 +51,13 @@ export const PROOF_VERIFIER_GAS_MEASURED = { mldsa65: 1_109_561n, falcon1024: 99
 /**
  * SHRINCS (ZKNOX_shrincs_proof, SHA-256 precompile): 67,343 + 360 (p - 1) execution gas for a stateful signature
  * whose leaf is at depth p (forge, contracts/test/Shrincs.t.sol: 67,343 at p = 1 ... 78,503 at p = 32), ~410k-450k
- * stateless. PROOF limit = 70,000 + 400 p (stateful: margin >= 3,000 for the cold access to the verifier at the
+ * stateless. PROOF limit = 71,000 + 400 p (stateful: margin >= 3,000 for the cold access to the verifier at the
  * frame's entry), 470,000 stateless.
  */
 export function shrincsProofGas(sigLength: number): bigint {
   if (sigLength === 5_777) return 470_000n;
   for (let p = 1; p <= 255; p++)
-    if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === sigLength) return 70_000n + 400n * BigInt(p);
+    if (1 + 16 + Math.ceil(Math.min(p, 64) / 8) + 2 + 512 + 16 * p === sigLength) return 71_000n + 400n * BigInt(p);
   throw new Error(`not a SHRINCS signature length: ${sigLength}`);
 }
 
@@ -203,7 +204,7 @@ export function attachProof(tx: FrameTx, proof: Hex, proofIndex?: number): Frame
   if (byteLength(proof) !== expected)
     throw new Error(`proof is ${byteLength(proof)} bytes, the signed length is ${expected}`);
   const before = computeSigHash(tx);
-  const frames = tx.frames.map((g, j) => (j === i ? { ...g, data: concat([f.data.slice(0, 2 + 128) as Hex, proof]) } : g));
+  const frames = tx.frames.map((g, j) => (j === i ? { ...g, data: concat([claimOf(f), proof]) } : g));
   const out: FrameTx = { ...tx, frames };
   if (computeSigHash(out) !== before) throw new Error('internal: attachProof changed the signature hash');
   return out;

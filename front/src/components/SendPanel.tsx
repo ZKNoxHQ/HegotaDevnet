@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { parseEther } from "viem";
 import type { AppConfig } from "../config";
 import type { Chain } from "../lib/chain";
-import { parseCall, sendFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
+import { defaultGasKey, parseCall, registerGasKey, sendFrameTx, sendGasKeyFrameTx, sendRelayed, sendSponsoredFrameTx, type AccountInfo, type SignerInfo } from "../lib/flows";
 import { DIRECT_8141, MAX_VERIFY_GAS, SIZES } from "../lib/sizes";
 import type { Backend } from "../lib/types";
-import { Field, More, Section, StepsView, usePayer, useRunner, useSponsor, Warn } from "./common";
+import { Field, More, payerAddress, Section, StepsView, usePayer, useRunner, useSponsor, Warn } from "./common";
 import { PayerPicker, SponsorPicker } from "./Wallet";
+
+type Route = "gaskey" | "8141" | "8141s" | "relayer";
 
 interface Props {
   backend: Backend;
@@ -20,20 +22,22 @@ interface Props {
 export function SendPanel({ backend, config, chain, chainId, info, account }: Props) {
   const [kind, setKind] = useState<"eth" | "call">("eth");
   const sponsoredAvailable = typeof backend.frametx.buildSponsoredPqFrameTx === "function";
-  const [route, setRoute] = useState<"8141" | "8141s" | "relayer">(sponsoredAvailable ? "8141s" : "relayer");
+  const [route, setRoute] = useState<Route>("gaskey");
   const [to, setTo] = useState("");
   const [value, setValue] = useState("0");
   const [data, setData] = useState("");
   const { payer } = usePayer();
   const relayer = payer;
   const { sponsor } = useSponsor();
+  // same key as the sponsor (local session wallet unless overridden); it must be the one registered in the account
+  const gasSigner = sponsor;
   const [nonce, setNonce] = useState("");
   const r = useRunner();
   const direct = info ? DIRECT_8141[info.scheme] : "over-cap";
-  // automatic route: direct 8141 when the PQ verification fits MAX_VERIFY_GAS (SHRINCS, ETHSHRINCS), else sponsored 8141
-  const auto: "8141" | "8141s" | "relayer" = direct === "ok" ? "8141" : sponsoredAvailable ? "8141s" : "relayer";
+  // automatic route: the only 8141 shape that devnet-1 public nodes take (PROOF frames restricted to protocol verifiers)
+  const auto: Route = typeof backend.frametx.buildGasKeyFrameTx === "function" ? "gaskey" : "relayer";
   useEffect(() => setRoute(auto), [auto]);
-  const ROUTE_NAME = { "8141": "direct 8141 frame tx (the account pays, no sponsor)", "8141s": "sponsored 8141 frame tx (the gas payer pays)", relayer: "relayer (executeRelayed, the gas payer pays)" } as const;
+  const ROUTE_NAME = { gaskey: "8141 frame tx (the account pays, gas authorized by its gas key)", "8141": "direct 8141 frame tx (private node only)", "8141s": "sponsored 8141 frame tx (private node only)", relayer: "relayer (executeRelayed, the gas payer pays)" } as const;
 
   const disabled = !info ? "Pick a signer first (step 1)." : !account ? "Create or select an account first (step 2)." : !chain || chainId === null ? "RPC unavailable." : undefined;
 
@@ -52,6 +56,10 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       const call = parseCall(to, v, kind === "eth" ? "0x" : data);
       const common = { backend, chain, cfg: config, chainId, info, account, calls: [call], onStep };
       if (route === "8141") return sendFrameTx(common);
+      if (route === "gaskey") {
+        if (!gasSigner) throw new Error("gas key missing");
+        return sendGasKeyFrameTx({ ...common, gasSigner });
+      }
       if (route === "8141s") {
         if (!sponsor) throw new Error("sponsor key missing");
         return sendSponsoredFrameTx({ ...common, sponsor });
@@ -59,6 +67,13 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       if (!relayer) throw new Error("relayer key missing");
       return sendRelayed({ ...common, relayer, nonce: nonce === "" ? undefined : BigInt(nonce) });
     });
+  }
+
+  function register() {
+    if (!chain || !info || !account || chainId === null || !gasSigner) return;
+    void r.run((onStep) =>
+      registerGasKey({ backend, chain, cfg: config, chainId, info, account, relayer: relayer ?? gasSigner, gasKey: defaultGasKey(gasSigner), onStep }),
+    );
   }
 
   return (
@@ -96,12 +111,16 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       <div className="radios">
         <strong>Route</strong>
         <label>
+          <input type="radio" name="sendroute" checked={route === "gaskey"} disabled={auto !== "gaskey"} onChange={() => setRoute("gaskey")} />
+          8141 with gas key
+        </label>
+        <label>
           <input type="radio" name="sendroute" checked={route === "8141s"} disabled={!sponsoredAvailable} onChange={() => setRoute("8141s")} />
-          8141 sponsored
+          8141 sponsored (private node)
         </label>
         <label>
           <input type="radio" name="sendroute" checked={route === "8141"} disabled={direct === "none"} onChange={() => setRoute("8141")} />
-          8141 frame tx (PQ PROOF){direct === "none" ? " (n/a)" : ""}
+          8141 direct (PQ PROOF, private node){direct === "none" ? " (n/a)" : ""}
         </label>
         <label>
           <input type="radio" name="sendroute" checked={route === "relayer"} onChange={() => setRoute("relayer")} />
@@ -110,8 +129,32 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       </div>
       </More>
 
-      {route === "8141s" ? (
+      {route === "gaskey" ? (
         <>
+          <More summary="How the gas-key route works">
+            Type 0x06 frame tx paid by the <strong>account</strong>: PROOF secp256k1 of its <strong>gas key</strong> · VERIFY{" "}
+            <code>verifyGasKey()</code> on the account (approves execution and payment, only if everything after it is{" "}
+            <code>executeRelayed</code> on the account and the fee is under the cap) · SENDER{" "}
+            <code>executeRelayed(calls, nonce, deadline, verifierPk, sig)</code>, where the PQ signature is checked. hegota-devnet-1 public
+            nodes accept no other shape: a PROOF frame can only call a protocol verifier (secp256k1, P-256). The gas key never moves funds:
+            alone, it can only make the account burn gas, up to the cap for each transaction. A PQ-signed{" "}
+            <code>setGasKey</code> replaces it.
+          </More>
+          {gasSigner ? (
+            <p className="payer">
+              Gas key: <span className="mono">{payerAddress(gasSigner)}</span> <span className="muted">(session wallet)</span>{" "}
+              <button type="button" className="link" disabled={r.running || !!disabled} onClick={register}>
+                register it in this account
+              </button>{" "}
+              <span className="muted">(only if the account has another gas key or none: PQ-signed, sent by the relayer route)</span>
+            </p>
+          ) : (
+            <PayerPicker role="Gas key" localOnly />
+          )}
+        </>
+      ) : route === "8141s" ? (
+        <>
+          <Warn>hegota-devnet-1 public nodes refuse this shape (the payer must be the sender). Use it with your own node only.</Warn>
           <More summary="How the sponsored route works">
             Type 0x06 frame tx paid by a <strong>sponsor</strong> (an ECDSA key without code): PROOF secp256k1 of the sponsor ·
             VERIFY <code>verifySponsored()</code> on the account (approves execution only, and only for <code>executeRelayed</code> on
@@ -124,19 +167,22 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
           <SponsorPicker />
         </>
       ) : route === "8141" && direct === "ok" ? (
+        <>
+        <Warn>hegota-devnet-1 public nodes refuse this shape (the PROOF verifier is a contract). Use it with your own node only.</Warn>
         <More summary="How the direct route works">
           Direct 8141: PROOF frame <code>{info?.scheme === "ethshrincs" ? "ZKNOX_ethshrincs_proof" : "ZKNOX_shrincs_proof"}</code> (pk ‖{" "}
           {info ? SIZES[info.scheme].label : "SHRINCS"} signature) · VERIFY <code>verify()</code> · SENDER <code>execute</code>. A stateful
           signature verifies in about {info?.scheme === "ethshrincs" ? "27,000 (Keccak-256)" : "70,000 (SHA-256 precompile)"} gas, so the
           validation prefix stays under the {MAX_VERIFY_GAS.toLocaleString("en-US")} MAX_VERIFY_GAS of the public mempool: no sponsor, no
           relayer, the account pays its own gas. Once the stateful signatures are used up (stateless, about{" "}
-          {info?.scheme === "ethshrincs" ? "170,000" : "410,000"} gas), use the sponsored route or the relayer.
+          {info?.scheme === "ethshrincs" ? "170,000" : "410,000"} gas), use the gas-key route or the relayer.
         </More>
+        </>
       ) : route === "8141" ? (
         <Warn>
           {info ? SIZES[info.scheme].label : "PQ"} verification in the PROOF frame costs far more than the
-          {" "}{MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules: the public RPC rejects it
-          (txErrorVerifyGasExceeded). You need a node or mempool that accepts it outside the public rules.
+          {" "}{MAX_VERIFY_GAS.toLocaleString("en-US")} gas cap (MAX_VERIFY_GAS) of the EIP-8141 public mempool rules, and its verifier is a
+          contract: hegota-devnet-1 public nodes reject it. You need a node or mempool that accepts it outside the public rules.
         </Warn>
       ) : (
         <>
@@ -152,7 +198,7 @@ export function SendPanel({ backend, config, chain, chainId, info, account }: Pr
       )}
 
       <div className="row">
-        <button type="button" disabled={r.running || "error" in parsed || !nonceOk || (route === "relayer" && !relayer) || (route === "8141s" && !sponsor)} onClick={submit}>
+        <button type="button" disabled={r.running || "error" in parsed || !nonceOk || (route === "relayer" && !relayer) || (route === "8141s" && !sponsor) || (route === "gaskey" && !gasSigner)} onClick={submit}>
           {info?.kind === "ledger" ? "Sign on Ledger & send" : "Sign & send"}
         </button>
       </div>

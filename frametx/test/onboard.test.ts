@@ -22,10 +22,11 @@ const relay = '0xCF63e5aDF992D464c2723a8F56975eDAF69C51ec';
 const proof = '0x1fe445F0E37976E1528B15929d0B584799db16c5';
 
 describe('delegated 8141 onboarding (default code: VERIFY + set-delegate)', () => {
-  test('set-delegate data = selector || address, 24 bytes; zero delegate refused', () => {
+  test('set-delegate data = selector (0x00) || address, 21 bytes; zero delegate refused', () => {
     const d = encodeSetDelegate(impl);
     expect(byteLength(d)).toBe(SET_DELEGATE_DATA_LENGTH);
-    expect(d.slice(0, 10)).toBe('0xca5eb5e1');
+    expect(byteLength(d)).toBe(21);
+    expect(d).toBe(`0x00${impl.slice(2).toLowerCase()}`);
     expect(() => encodeSetDelegate('0x0000000000000000000000000000000000000000')).toThrow(/zero/);
     expect(ecdsaDisabledDelegation(impl)).toBe(`0xef0101${impl.slice(2).toLowerCase()}`);
   });
@@ -35,7 +36,7 @@ describe('delegated 8141 onboarding (default code: VERIFY + set-delegate)', () =
     const account = privateKeyToAddress(key);
     const pkHash = keccak256('0x1234') as Hex;
     const tx = buildOnboardFrameTx({
-      chainId: 705632405,
+      chainId: 1337,
       account,
       nonce: 0,
       implementation: impl,

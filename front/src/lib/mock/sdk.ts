@@ -8,7 +8,7 @@ import { rawPkSize, shrincsSfSigBytes, SHRINCS_SL_SIG_BYTES, SIZES } from "../si
 import type { HssDeviceSigner, HssStateStore, HybridDeviceSigner, PQSigner, Scheme, SdkApi, ShrincsStateStore, ShrincsStructure, SignerKind } from "../types";
 import { expand } from "./bytes";
 
-const RAW_SIG: Record<Scheme, number> = { mldsa65: 3_309, falcon1024: 1_280, shrincs: SHRINCS_SL_SIG_BYTES, hss: 5_212, mldsa65p: 3_309, ethshrincs: SHRINCS_SL_SIG_BYTES };
+const RAW_SIG: Record<Scheme, number> = { mldsa65: 3_309, falcon1024: 1_280, shrincs: SHRINCS_SL_SIG_BYTES, hss: 5_212, mldsa65p: 3_909, ethshrincs: SHRINCS_SL_SIG_BYTES };
 
 function fakeSigner(scheme: Scheme, kind: SignerKind, seed: Uint8Array, sigLen: () => Promise<number> = async () => RAW_SIG[scheme]): PQSigner {
   const pk = expand(seed, `mock-pk-${scheme}-${kind}`, rawPkSize(scheme, kind));
@@ -135,6 +135,9 @@ export const mockSdk: SdkApi = {
   },
   mldsa65WirePk(rawPk) {
     return concat([new Uint8Array([0x81]), expand(rawPk, "mock-wire", 14_000)]);
+  },
+  mldsa65Wire4xPk(rawPk) {
+    return concat([new Uint8Array([0x81]), expand(rawPk, "mock-wire4x", 13_500)]);
   },
   async mldsa65pCompile(rawPk, layout) {
     const [n, size] = layout === "G3" ? [2, 43_930] : [4, 21_914];

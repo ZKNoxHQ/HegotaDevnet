@@ -94,7 +94,7 @@ function pqhDeployments(): Plugin {
  * Same-origin RPC proxy (/rpc -> PQH_RPC_TARGET) for `vite` and `vite preview`: the public devnet RPC sends no CORS
  * headers, so the browser cannot call it directly. netlify.toml does the same rewrite in production.
  */
-const rpcTarget = process.env.PQH_RPC_TARGET ?? "https://rpc.hegota-devnet-0.ethpandaops.io";
+const rpcTarget = process.env.PQH_RPC_TARGET ?? "https://rpc.hegota-devnet-1.ethpandaops.io";
 const rpcProxy = {
   "/rpc": { target: rpcTarget, changeOrigin: true, secure: true, rewrite: (p: string) => p.replace(/^\/rpc/, "") },
 };

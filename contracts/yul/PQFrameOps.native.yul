@@ -25,10 +25,12 @@ object "PQFrameOps" {
                 if lt(calldatasize(), 68) { revert(0, 0) }
                 let verifier := and(calldataload(4), 0xffffffffffffffffffffffffffffffffffffffff)
                 let key := calldataload(36)
-                let h := txparam(0x08)
-                if iszero(hasclaim(verifier, key, h)) {
+                mstore(0, shl(240, 0x2020)) // claim lengths k = m = 32
+                mstore(2, key)
+                mstore(34, 0) // msg = 0: the signature hash
+                if iszero(hasclaim(verifier, 0, 66)) {
                     mstore(0, shl(224, 0xa811c355)) // NotSignedByOwner(bytes32)
-                    mstore(4, h)
+                    mstore(4, key)
                     revert(0, 36)
                 }
                 let scope := frameparam(txparam(0x0a), 0x06)

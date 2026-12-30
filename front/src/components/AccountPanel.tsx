@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { formatEther, isAddress, parseEther, type Address } from "viem";
 import { explorerAddress, type AppConfig } from "../config";
 import { evmAddressSync, type AccountState, type Chain, type EvmSigner } from "../lib/chain";
-import { delegate7702, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
+import { defaultGasKey, delegate7702, disableEcdsa, onboardAccount8141, type AccountInfo, type SignerInfo } from "../lib/flows";
+import type { GasKey } from "../lib/account";
 import type { Backend } from "../lib/types";
 import { EcdsaPicker, Field, More, Section, StepsView, usePayer, useRunner, Warn } from "./common";
 import { PayerPicker, walletLabel } from "./Wallet";
@@ -59,6 +60,8 @@ export function AccountPanel({ backend, chainId, config, chain, info, account, o
 
 function Onboard8141(props: { backend: Backend; chainId: number | null; config: AppConfig; chain: Chain; info: SignerInfo; onAccount: (a: AccountInfo) => void }) {
   const { payer } = usePayer();
+  // the gas key signs a raw hash: only a local key can hold that role
+  const gasSigner = payer?.kind === "local" ? payer : null;
   const [fund, setFund] = useState("0.05");
   const [existing, setExisting] = useState("");
   const r = useRunner();
@@ -70,15 +73,28 @@ function Onboard8141(props: { backend: Backend; chainId: number | null; config: 
   }
   return (
     <>
-      <p>A funder key sends some ETH to a fresh address, which becomes your PQ account in one transaction (≈ 0.5 M gas).</p>
+      <p>A funder key sends some ETH to a fresh address, which becomes your PQ account in one transaction (≈ 0.6 M gas).</p>
       <More summary="How it works">
         A fresh EOA is generated in this browser, funded by a regular ECDSA key (funder), then turned into the PQ account by ONE 8141
         frame transaction that it signs once: <code>VERIFY</code> (default code) · <code>SENDER</code> set-delegate, its code becomes{" "}
-        <code>0xef0101 ‖ PQAccount</code> (EIP-7851: its ECDSA key is disabled) · <code>SENDER</code> <code>initialize(scheme, pkHash, …)</code>.
-        About 0.5 M gas, paid by the new account, instead of about 12 M to deploy a PQAccount per user.
+        <code>0xef0101 ‖ PQAccount</code> (EIP-7851: its ECDSA key is disabled) · <code>SENDER</code> <code>initialize(scheme, pkHash, …)</code> ·{" "}
+        <code>SENDER</code> <code>setGasKey(session wallet, 0.05 ETH per transaction)</code>. The delegate is <code>PQGasGate</code>, a thin
+        layer in front of PQAccount. About 0.6 M gas, paid by the new account, instead of about 12 M to deploy a PQAccount per user.
       </More>
       <PayerPicker role="Funder" />
-      <Field label="ETH sent to the new account (it pays its onboarding tx, at least 0.01)">
+      <p className="hint">
+        {gasSigner ? (
+          <>
+            Gas key: <span className="mono">{evmAddressSync(gasSigner)}</span> (session wallet). It can only make the account pay its own gas,
+            at most 0.05 ETH per transaction; every transfer or call still needs the post-quantum signature.
+          </>
+        ) : payer ? (
+          "An injected wallet cannot be the gas key (it does not sign raw hashes): the account is created without one. You can register a local key later in step 3."
+        ) : (
+          "The session wallet also becomes the gas key of the account: it can only spend gas, never move funds."
+        )}
+      </p>
+      <Field label="ETH sent to the new account (it pays its onboarding and its next transactions, at least 0.01)">
         <input className={fundWei === null ? "invalid" : ""} value={fund} onChange={(e) => setFund(e.target.value)} />
       </Field>
       <div className="row">
@@ -88,7 +104,7 @@ function Onboard8141(props: { backend: Backend; chainId: number | null; config: 
           onClick={() =>
             void r.run(async (onStep) => {
               const a = await onboardAccount8141({
-                backend: props.backend, chain: props.chain, cfg: props.config, chainId: props.chainId!, info: props.info, funder: payer!, fund: fundWei!, onStep,
+                backend: props.backend, chain: props.chain, cfg: props.config, chainId: props.chainId!, info: props.info, funder: payer!, fund: fundWei!, gasKey: gasSigner ? defaultGasKey(gasSigner) : undefined, onStep,
               });
               props.onAccount(a);
             })
@@ -238,6 +254,7 @@ function describeCode(code: string): string {
 
 export function AccountStatus(props: { chain: Chain; account: AccountInfo; info: SignerInfo }) {
   const [st, setSt] = useState<AccountState | null>(null);
+  const [gas, setGas] = useState<GasKey | undefined | null>(null);
   const [err, setErr] = useState<string>();
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -246,6 +263,7 @@ export function AccountStatus(props: { chain: Chain; account: AccountInfo; info:
       .readAccountState(props.account.address)
       .then((s) => live && (setSt(s), setErr(undefined)))
       .catch((e: Error) => live && setErr(e.message));
+    void props.chain.readGasKey(props.account.address).then((g) => live && setGas(g));
     return () => {
       live = false;
     };
@@ -259,6 +277,7 @@ export function AccountStatus(props: { chain: Chain; account: AccountInfo; info:
         <tr><th>Code</th><td>{describeCode(st.code)}</td></tr>
         <tr><th>Balance</th><td>{formatEther(st.balance)} ETH</td></tr>
         <tr><th>scheme / pkHash</th><td>{st.scheme ?? "?"} / {st.pkHash ? <span className={pkOk ? "" : "error-text"}>{pkOk ? "matches the signer" : `differs: ${st.pkHash}`}</span> : "unreadable (not initialized?)"}</td></tr>
+        <tr><th>Gas key</th><td>{gas === null ? "not supported (no PQGasGate)" : gas ? <><span className="mono">{gas.key}</span>, at most {formatEther(gas.maxFeePerTx)} ETH per transaction</> : "none"}</td></tr>
         <tr><th>relayNonce</th><td>{st.relayNonce?.toString() ?? "?"} <button type="button" className="link" onClick={() => setTick(tick + 1)}>refresh</button></td></tr>
       </tbody>
     </table>

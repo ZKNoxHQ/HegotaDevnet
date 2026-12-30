@@ -1,4 +1,6 @@
 /**
+ * hegota-devnet-1 : les mempools publics refusent cette forme (vérifieur PROOF contrat). À lancer sur un nœud privé ; sinon e2e:8141.
+ *
  * E2E « 8141 directe » SHRINCS : une transaction de frames (type 0x06) signée SHRINCS, vérifiée DANS le préfixe de
  * validation par un vérifieur contrat de frame PROOF, et payée par le compte PQ lui-même. Pas de sponsor, pas de
  * relayer, pas d'ECDSA :

@@ -22,7 +22,7 @@ import { resolve } from 'node:path';
 import { encodeFunctionData, formatEther, parseAbi, type Address, type Hex } from 'viem';
 import {
   GAS_CONSTANTS,
-  computeSigHash,
+  verifierInput,
   decodeMeterResult,
   frameGas,
   meterInitcode,
@@ -382,12 +382,9 @@ export class GasReport {
     return e;
   }
 
-  /** Verification input of a PROOF frame: key ‖ msg ‖ proof with a zero msg resolved to the sig hash. */
+  /** Verification input of a PROOF frame: claim (0x2020 ‖ key ‖ msg) ‖ proof with a zero msg resolved to the sig hash. */
   static proofInput(tx: FrameTx, index: number): Hex {
-    const d = tx.frames[index].data;
-    const msg = d.slice(66, 130);
-    const resolved = /^0+$/.test(msg) ? computeSigHash(tx).slice(2) : msg;
-    return `0x${d.slice(2, 66)}${resolved}${d.slice(130)}` as Hex;
+    return verifierInput(tx, tx.frames[index]);
   }
 
   // ------------------------------------------------------------------ comparison 8141 vs classic

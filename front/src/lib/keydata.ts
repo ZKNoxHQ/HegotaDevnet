@@ -1,7 +1,7 @@
 /**
- * ML-DSA-65p (scheme 5): the public key is compiled into executable contracts (DFQ65 layouts of ETHDILITHIUM main,
- * two for G3, four for X2) that ZKNOX_mldsa65p_slab_7913 (the ERC-7913 verifier, also the key registry) creates with
- * CREATE2, salt 0. The last one, the root, holds the addresses of the others: its address, the account's verifierPk
+ * ML-DSA-65p (scheme 5): the public key is compiled into executable contracts (DFQ65 layouts of ETHDILITHIUM,
+ * two for G3, four for X2), created with CREATE2, salt 0, by `deployCode` of the ERC-7913 verifier
+ * (ZKNOX_mldsa65p_hinted_7913) or of the v28 one, then registered in the verifier. The last one, the root, holds the addresses of the others: its address, the account's verifierPk
  * (20 bytes), fixes the whole key. The addresses are predicted from the key compiled here, and the code found on
  * chain is compared with it. Same encoding as frametx/src/slabkey.ts.
  */
@@ -23,7 +23,10 @@ export function slabAddress(registry: Address, code: Hex): Address {
 }
 
 export interface KeyDataPlan {
+  /** verifier the key is registered in */
   registry: Address;
+  /** contract that creates the key contracts (the verifier itself, or the v28 one whose keys are reused) */
+  factory: Address;
   layout: Mldsa65pLayout;
   /** in deployment order: the root is the last one */
   contracts: { code: Hex; address: Address }[];
@@ -32,17 +35,17 @@ export interface KeyDataPlan {
   verifierPk: Hex;
 }
 
-export async function planKeyData(sdk: SdkApi, registry: Address, layout: Mldsa65pLayout, rawPk: Uint8Array): Promise<KeyDataPlan> {
+export async function planKeyData(sdk: SdkApi, registry: Address, layout: Mldsa65pLayout, rawPk: Uint8Array, factory: Address = registry): Promise<KeyDataPlan> {
   if (!sdk.mldsa65pCompile || !sdk.mldsa65pRoot) throw new Error("this @pqh/sdk build cannot compile an ML-DSA-65p key (mldsa65pCompile)");
   const compiled = await sdk.mldsa65pCompile(rawPk, layout);
   const contracts = compiled.programs.slice(1).map((p) => {
     const code = bytesToHex(p);
-    return { code, address: slabAddress(registry, code) };
+    return { code, address: slabAddress(factory, code) };
   });
   const rootCode = bytesToHex(sdk.mldsa65pRoot(compiled, contracts.map((c) => c.address)));
-  const root = slabAddress(registry, rootCode);
+  const root = slabAddress(factory, rootCode);
   contracts.push({ code: rootCode, address: root });
-  return { registry, layout, contracts, root, verifierPk: root.toLowerCase() as Hex };
+  return { registry, factory, layout, contracts, root, verifierPk: root.toLowerCase() as Hex };
 }
 
 export const encodeDeployCode = (code: Hex): Hex => encodeFunctionData({ abi: SLAB_REGISTRY_ABI, functionName: "deployCode", args: [code] });

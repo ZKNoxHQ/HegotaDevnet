@@ -69,8 +69,8 @@ export function TopBar(props: { chainId: number | null; chainError?: string; moc
             ))}
           </nav>
         )}
-        <span className={`net-pill ${state}`} title="hegota-devnet-0">
-          <span className="dot" /> hegota-devnet-0 · {text}
+        <span className={`net-pill ${state}`} title="hegota-devnet-1">
+          <span className="dot" /> hegota-devnet-1 · {text}
         </span>
         {props.wallet}
         </span>

@@ -11,8 +11,8 @@ export const SIZES: Record<Scheme, { verifierPk: number; verifierSig: number; se
   /** SHRINCS with Keccak-256 instead of SHA-256 (cheaper on chain), same sizes */
   ethshrincs: { verifierPk: 48, verifierSig: 5_777, seed: 48, label: "ETHSHRINCS (Keccak)" },
   hss: { verifierPk: 52, verifierSig: 5_212, seed: 32, label: "HSS" },
-  /** verifierPk = address of the root contract of the compiled key, see keydata.ts */
-  mldsa65p: { verifierPk: 20, verifierSig: 3_309, seed: 32, label: "ML-DSA-65p (key on chain)" },
+  /** verifierPk = address of the root contract of the compiled key, see keydata.ts; verifierSig = signature (3,309) || hint (600) */
+  mldsa65p: { verifierPk: 20, verifierSig: 3_909, seed: 32, label: "ML-DSA-65p (key on chain)" },
 };
 
 /** Raw public key size per signer (SPEC §1). */

@@ -1,4 +1,4 @@
-/** mldsa65p = ML-DSA-65 with the expanded key stored on chain (scheme 5): same keys and signatures as mldsa65. */
+/** mldsa65p = ML-DSA-65 with the expanded key stored on chain (scheme 5): same keys as mldsa65; signature || 600-byte hint. */
 export type Scheme = "mldsa65" | "falcon1024" | "shrincs" | "hss" | "mldsa65p" | "ethshrincs";
 
 export interface PQSigner {
@@ -10,7 +10,8 @@ export interface PQSigner {
    */
   getPublicKey(): Promise<Uint8Array>;
   /**
-   * Raw signature of a 32-byte hash. ML-DSA-65: 3309 B FIPS 204 (pure, empty context).
+   * Raw signature of a 32-byte hash. ML-DSA-65: 3309 B FIPS 204 (pure, empty context); mldsa65p: 3909 B, the same
+   * followed by the hint of the hinted verifier (mldsa65hint.ts).
    * Falcon-1024: Round 3 detached compressed signature 0x3A || salt(40) || comp(s2), both signers.
    * SHRINCS: 548 + 16 (p - 1) B stateful (leaf depth p) or 5777 B stateless; STATEFUL signers consume a
    * counter at every call.

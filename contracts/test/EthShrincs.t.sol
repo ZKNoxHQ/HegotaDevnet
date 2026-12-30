@@ -82,7 +82,7 @@ contract EthShrincsTest is Test {
     // ---- PROOF-frame verifier ---------------------------------------------------------------------------------
 
     function _input(bytes32 h, bytes memory sig) internal view returns (bytes memory) {
-        return abi.encodePacked(keccak256(pk), h, pk, sig);
+        return abi.encodePacked(hex"2020", keccak256(pk), h, pk, sig);
     }
 
     function test_proof_accepts_and_gas_per_depth() public {
@@ -120,12 +120,14 @@ contract EthShrincsTest is Test {
     function test_proof_rejects() public {
         (bytes32 h, bytes memory sig,) = _vec(0);
         bytes memory good = _input(h, sig);
-        _rejects(_flip(good, 0), ZKNOX_ethshrincs_proof.KeyMismatch.selector);
-        _rejects(_flip(good, 64), ZKNOX_ethshrincs_proof.KeyMismatch.selector); // pk changed, key not
-        _rejects(_flip(good, 40), ZKNOX_ethshrincs_proof.InvalidSignature.selector); // msg
+        _rejects(_flip(good, 2), ZKNOX_ethshrincs_proof.KeyMismatch.selector);
+        _rejects(_flip(good, 0), ZKNOX_ethshrincs_proof.BadProofLength.selector); // claim lengths
+        _rejects(_flip(good, 1), ZKNOX_ethshrincs_proof.BadProofLength.selector);
+        _rejects(_flip(good, 66), ZKNOX_ethshrincs_proof.KeyMismatch.selector); // pk changed, key not
+        _rejects(_flip(good, 42), ZKNOX_ethshrincs_proof.InvalidSignature.selector); // msg
         _rejects(_flip(good, good.length - 1), ZKNOX_ethshrincs_proof.InvalidSignature.selector);
         _rejects(abi.encodePacked(good, bytes1(0)), ZKNOX_ethshrincs_proof.InvalidSignature.selector); // length
-        bytes memory shortIn = new bytes(64 + 48 + 547);
+        bytes memory shortIn = new bytes(66 + 48 + 547);
         _rejects(shortIn, ZKNOX_ethshrincs_proof.BadProofLength.selector);
     }
 

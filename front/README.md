@@ -1,4 +1,4 @@
-# front : ZKNOX Hegota Bunker, compte post-quantique sur hegota-devnet-0
+# front : ZKNOX Hegota Bunker, compte post-quantique sur hegota-devnet-1
 
 Habillage « ZKNOX Hegota Bunker » (thème sombre, barre du haut avec état du réseau, étapes 1 à 4 cliquables, sélecteurs segmentés) :
 `src/styles.css` et `src/components/Brand.tsx`. Aucune dépendance ni police externe.
@@ -22,7 +22,11 @@ App web Vite + React + TypeScript + viem (spec : `docs/SPEC.md` §5). Quatre éc
    signature (tailles), preuve, tx encodée, hash calculé et hash renvoyé, reçu par frame, gas, lien vers l'explorateur.
    La route 8141 rappelle que la vérification PQ dépasse le plafond `MAX_VERIFY_GAS` = 100 000 du mempool public : la RPC peut
    refuser la transaction.
-   Route **« 8141 sponsored »** (par défaut) : tx 0x06 payée par un sponsor (clé ECDSA locale, EOA sans code) :
+   Route **« 8141 with gas key »** (par défaut, tous les schémas, la seule que les nœuds publics de devnet-1 acceptent) : le
+   compte paie son gas, autorisé par une clé secp256k1 (le wallet de session, enregistré à la création du compte, plafond
+   0,05 ETH par tx) ; la signature PQ est vérifiée dans la frame SENDER. Bouton « register it in this account » pour changer de clé
+   ou en donner une à un compte 7702 (appel signé PQ, envoyé par le relayer).
+   Route **« 8141 sponsored »** (nœud privé seulement sur devnet-1) : tx 0x06 payée par un sponsor (clé ECDSA locale, EOA sans code) :
    PROOF secp256k1 du sponsor · VERIFY `verifySponsored()` du compte · VERIFY pay du sponsor · SENDER `executeRelayed`.
    La signature PQ (digest EIP-712) est vérifiée dans la frame SENDER ; le préfixe de validation déclare 50 000 gas, sous
    `MAX_VERIFY_GAS`. Le compte doit utiliser PQFrameOps V2 (implémentation `pqAccountImplementationV2`, vérifié par codehash
@@ -51,7 +55,7 @@ Pour la route (a), le bytecode de PQAccount est pris au build dans l'artefact Fo
 
 L'UI est en anglais. Le build (`npm run build -w front` → `front/dist`) est purement statique : pas de serveur, pas de fonction.
 
-- **RPC** : la RPC publique `https://rpc.hegota-devnet-0.ethpandaops.io` n'envoie pas d'en-têtes CORS, donc un navigateur ne peut
+- **RPC** : la RPC publique `https://rpc.hegota-devnet-1.ethpandaops.io` n'envoie pas d'en-têtes CORS, donc un navigateur ne peut
   pas l'appeler depuis une autre origine (« HTTP request failed »). Le front appelle par défaut `/rpc` sur sa propre origine :
   proxy Vite en `npm run dev` / `npm run preview` (cible `PQH_RPC_TARGET`, défaut la RPC publique), rewrite Netlify (statut 200)
   en production, défini dans `netlify.toml` à la racine. Une ancienne config enregistrée avec l'URL directe est migrée vers `/rpc`.
@@ -105,8 +109,7 @@ proposé par défaut ; les explications longues sont repliées.
 
 v19 : **Quick start** (ML-DSA-65 avec graine mémorisée en clair dans localStorage, refusé si une graine y est déjà ; ETHSHRINCS ou HSS dans le keystore du navigateur + compte 8141 délégué,
 un clic) ; **gas payer de session** : une clé ECDSA saisie une fois (ou wallet injecté) sert de funder, sponsor et
-relayer, en mémoire seulement ; **route d'envoi automatique** (8141 directe pour SHRINCS / ETHSHRINCS, sinon 8141
-sponsorisée), les autres sous « Other routes » ; retirés : le déploiement d'un PQAccount par utilisateur (12 M gas) et
+relayer, en mémoire seulement ; **route d'envoi automatique** (depuis v33 : 8141 avec clé de gas pour tous les schémas), les autres sous « Other routes » ; retirés : le déploiement d'un PQAccount par utilisateur (12 M gas) et
 les scheme ids éditables (valeurs fixes 1 à 6).
 
 v22 : **wallet Ethereum de session** en tête de l'onglet Wallet (carte « Ethereum wallet », `components/Wallet.tsx`,
@@ -117,7 +120,7 @@ autre chaîne. Sinon **wallet de test** : mnemonic BIP-39 de 12 mots, adresse `m
 et mémorisée en clair dans localStorage (`pqh.secret.mnemonic`, devnet seulement), restaurée au rechargement, « forget »
 en deux clics. Clé privée ou mnemonic importés à la main : en mémoire seulement. L'adresse connectée est affichée dans
 la barre du haut et dans la carte (solde, lien explorer). Lien **« Need Hegota ETH? »** vers
-`https://faucet.hegota-devnet-0.ethpandaops.io` (`FAUCET_URL` dans `config.ts`). L'EOA jetable de l'onboarding 8141
+`https://faucet.hegota-devnet-1.ethpandaops.io` (`FAUCET_URL` dans `config.ts`). L'EOA jetable de l'onboarding 8141
 délégué vient aussi d'une mnemonic fraîche, affichée dans les étapes (sa clé ECDSA est désactivée ensuite).
 
 ## SHRINCS, ETHSHRINCS et HSS (schémas 3, 6 et 4, signatures à état)
@@ -129,7 +132,7 @@ délégué vient aussi d'une mnemonic fraîche, affichée dans les étapes (sa c
   `pqAccountImplementationV3` (lue dans le JSON de déploiement, prioritaire sur V2/V1) et les vérifieurs `shrincs_7913`,
   `shrincsProof`, `hss_7913`. HSS n'a pas de vérifieur PROOF : route sponsorisée 8141 ou relayer uniquement.
 - SHRINCS : clé 48 o ; les 33 premières signatures (arbre déséquilibré, profondeur 32) font 548 + 16(p−1) o et tiennent
-  sous MAX_VERIFY_GAS, donc **8141 direct sans sponsor**. Ensuite (ou clé restaurée sans compteur) signatures sans état de
+  sous MAX_VERIFY_GAS (8141 direct, nœud privé seulement sur devnet-1). Ensuite (ou clé restaurée sans compteur) signatures sans état de
   5 777 o : le front refuse le 8141 direct avant de signer et propose sponsor / relayer.
 - HSS : clé 52 o, signature 5 212 o, 1 024 signatures ; le compteur est écrit avant chaque signature.
 - Signers : logiciel (« software », clé dans le keystore du navigateur), Ledger (apps SHRINCS : 4 slots, compteur dans
@@ -163,8 +166,8 @@ Valeurs par défaut dans `src/config.ts` ; l'écran 1 les modifie et les enregis
 
 | Champ | Défaut |
 |---|---|
-| RPC | `https://rpc.hegota-devnet-0.ethpandaops.io` |
-| Explorateur | `https://dora.hegota-devnet-0.ethpandaops.io` |
+| RPC | `https://rpc.hegota-devnet-1.ethpandaops.io` |
+| Explorateur | `https://dora.hegota-devnet-1.ethpandaops.io` |
 | Implémentation PQAccount | `contracts/deployments/<chainid>.json` si présent au build (`pqAccountImplementationV2` en priorité, sinon `pqAccountImplementation`), sinon à saisir |
 | Vérifieurs ERC-7913 (relayer) et PROOF (8141), par schéma | idem : clés `mldsa65` / `falcon1024_7913` (ERC-7913) et `mldsa65Proof` / `falcon1024Proof` (PROOF) |
 | `scheme` passé à `initialize` | ML-DSA-65 = 1, Falcon-1024 = 2 (comme `PQAccount.sol` et `@pqh/frametx`) |

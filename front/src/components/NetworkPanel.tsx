@@ -59,7 +59,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
       </div>
       <p className="hint">
         {draft.mode === "default"
-          ? "Public hegota-devnet-0 RPC and the contract addresses bundled in this build: nothing to configure."
+          ? "Public hegota-devnet-1 RPC and the contract addresses bundled in this build: nothing to configure."
           : "Your own RPC, explorer and contract addresses (an empty address falls back to the bundled deployment)."}
       </p>
       {draft.mode === "default" ? (
@@ -92,7 +92,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
             </p>
           ) : (
             <p className="hint">
-              Browsers block RPCs that do not send CORS headers (the public hegota-devnet-0 RPC does not).{" "}
+              Browsers block RPCs that do not send CORS headers (the public hegota-devnet-1 RPC does not).{" "}
               <button type="button" className="link" onClick={() => onSave(normalizeConfig({ ...config, rpcUrl: PROXY_RPC_PATH }))}>
                 Use the {PROXY_RPC_PATH} proxy
               </button>
@@ -134,7 +134,7 @@ export function NetworkPanel({ config, onSave, chainId, chainError, onReloadChai
             />
           </Field>
           {DIRECT_8141[s] === "none" ? (
-            <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="none: HSS uses the sponsored 8141 route or the relayer">
+            <Field label={`${SIZES[s].label}: 8141 PROOF verifier`} hint="none: HSS uses the gas-key 8141 route or the relayer">
               <input disabled value="" placeholder="n/a" />
             </Field>
           ) : (

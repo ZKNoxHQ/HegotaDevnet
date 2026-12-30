@@ -3,6 +3,7 @@
  * user (≈ 12.2 M gas, 7.1 KB of code at 1,530 gas per byte), a fresh EOA is funded, then onboarded by ONE frame
  * transaction signed once with its secp256k1 key (frametx/src/onboard.ts):
  *   PROOF secp256k1 · VERIFY default code (approve) · SENDER set-delegate -> 0xef0101 || PQAccount V5 · SENDER initialize
+ *   · SENDER setGasKey(gas key, cap) when the delegate is PQGasGate (devnet-1, contracts/script/DeployGasGate.s.sol)
  * Its code is then the EIP-7851 ECDSA-disabled delegation: the secp256k1 key can no longer send anything, and every
  * frame targeting the account runs PQAccount (verify, verifySponsored, execute, executeRelayed).
  * ACCOUNT=deployed keeps the former PQAccount deployment.
@@ -20,6 +21,8 @@ import {
   describeFrameReceipt,
   frameGas,
   rpc,
+  readGasKey,
+  type GasKey,
   type Scheme,
 } from '../../frametx/src/index.ts';
 import type { GasReport } from './gas-report.ts';
@@ -37,9 +40,11 @@ export function accountMode(): AccountMode {
 /**
  * Delegated accounts need the fixed implementation: V7 (DeployMldsaMain.s.sol, schemes 1 to 6, wire keys) when
  * present, else V6 (DeployEthShrincs.s.sol, schemes 1 to 6), else V5 (DeployAccountV5.s.sol, schemes 1 to 5).
- * ML-DSA-65 with a wire key requires V7, ETHSHRINCS (scheme 6) V6 or V7.
+ * ML-DSA-65 with a wire key requires V7, ETHSHRINCS (scheme 6) V6 or V7. PQGasGate, when deployed, comes first: it
+ * forwards to V7 and is what the public mempool of devnet-1 needs.
  */
 export function delegatedImplementation(dep: Record<string, string>, scheme?: string): Address {
+  if (dep.pqGasGate) return dep.pqGasGate as Address;
   const v7 = dep.pqAccountImplementationV7 as Address | undefined;
   if (v7) return v7;
   if (scheme === 'mldsa65') throw new Error('pqAccountImplementationV7 absent : lance contracts/script/DeployMldsaMain.s.sol');
@@ -62,7 +67,7 @@ export function delegatedImplementations(dep: Record<string, string>, scheme?: s
   return (scheme === 'mldsa65' ? [v7] : scheme === 'ethshrincs' ? [v7, v6] : [v7, v6, v5]).filter((a): a is Address => !!a);
 }
 
-export const onboardLabels = ['PROOF secp256k1 (EOA)', 'VERIFY code par défaut (EOA)', 'SENDER set-delegate (0xef0101)', 'SENDER initialize'];
+export const onboardLabels = ['PROOF secp256k1 (EOA)', 'VERIFY code par défaut (EOA)', 'SENDER set-delegate (0xef0101)', 'SENDER initialize', 'SENDER setGasKey'];
 
 /**
  * Funds `account` when its balance is below `required`: with `fund`, or with what is missing if that is more.
@@ -103,6 +108,8 @@ export async function onboardDelegated(o: {
   pkHash: Hex;
   relayVerifier: Address;
   proofVerifier: Address;
+  /** gas key to register (delegate = PQGasGate); an account that has another one is not reused */
+  gasKey?: GasKey;
   fund: bigint;
   tip: bigint;
   gas?: GasReport;
@@ -118,11 +125,13 @@ export async function onboardDelegated(o: {
     const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' }).catch(() => undefined)) as Hex | undefined;
     const rv = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'relayVerifier' }).catch(() => undefined)) as Address | undefined;
     const samePk = onChain?.toLowerCase() === o.pkHash.toLowerCase();
-    if (samePk && rv?.toLowerCase() === o.relayVerifier.toLowerCase()) {
+    const gk = o.gasKey ? await readGasKey(o.rpcUrl, account).catch(() => undefined) : undefined;
+    const sameGasKey = !o.gasKey || (gk?.key.toLowerCase() === o.gasKey.key.toLowerCase() && gk.maxFeePerTx >= o.gasKey.maxFeePerTx);
+    if (samePk && rv?.toLowerCase() === o.relayVerifier.toLowerCase() && sameGasKey) {
       log(`${o.name} = ${account} : déjà délégué (0xef0101 → 0x${code.slice(8)}), réutilisé`);
       return { account, eoaKey };
     }
-    log(`${o.name} ${account} : délégué avec un autre ${samePk ? `vérifieur (${rv ?? '?'})` : `pkHash (${onChain ?? '?'})`} : nouvelle EOA`);
+    log(`${o.name} ${account} : délégué avec un autre ${samePk ? (sameGasKey ? `vérifieur (${rv ?? '?'})` : `réglage de clé de gas (${gk ? `${gk.key}, plafond ${formatEther(gk.maxFeePerTx)} ETH` : 'aucune'})`) : `pkHash (${onChain ?? '?'})`} : nouvelle EOA`);
   } else if (code !== '0x') {
     log(`${o.name} ${account} a déjà un autre code (${code.slice(0, 50)}…) : nouvelle EOA`);
   }
@@ -151,6 +160,7 @@ export async function onboardDelegated(o: {
     pkHash: o.pkHash,
     relayVerifier: o.relayVerifier,
     proofVerifier: o.proofVerifier,
+    gasKey: o.gasKey,
     fees: { maxPriorityFeePerGas: o.tip, baseFeePerGas: block.baseFeePerGas ?? 1_000_000_000n },
   });
   const { tx } = await signOnboardFrameTx(unsigned, eoaKey);
@@ -161,11 +171,16 @@ export async function onboardDelegated(o: {
   log(describeFrameReceipt(r, onboardLabels));
   const st = (r.frameReceipts ?? []).map((f) => frameGas(f as never).status ?? -1);
   // reçu sans frames (RPC publique) : le code et le pkHash lus plus bas établissent seuls l'activation
-  if (hasFrameReceipts(r) && (st.length !== 4 || st.some((s) => s !== 1))) throw new Error(`activation de ${o.name} : frames ${st.join(', ')} (tx ${hash})`);
+  if (hasFrameReceipts(r) && (st.length !== unsigned.frames.length || st.some((s) => s !== 1))) throw new Error(`activation de ${o.name} : frames ${st.join(', ')} (tx ${hash})`);
   const after = ((await rpc<Hex>(o.rpcUrl, 'eth_getCode', [account, 'latest'])) ?? '0x').toLowerCase();
   if (after !== want) throw new Error(`activation de ${o.name} : code ${after}, attendu ${want}`);
   const onChain = (await o.pub.readContract({ address: account, abi: viewAbi, functionName: 'pkHash' })) as Hex;
   if (onChain.toLowerCase() !== o.pkHash.toLowerCase()) throw new Error(`activation de ${o.name} : pkHash ${onChain}`);
+  if (o.gasKey) {
+    const gk = await readGasKey(o.rpcUrl, account);
+    if (gk?.key.toLowerCase() !== o.gasKey.key.toLowerCase()) throw new Error(`activation de ${o.name} : clé de gas ${gk?.key ?? 'absente'}`);
+    log(`${o.name} : clé de gas ${gk.key}, plafond ${formatEther(gk.maxFeePerTx)} ETH par tx`);
+  }
   log(`${o.name} = ${account} : délégué en une tx 0x06 ${hash} (code ${want}, ECDSA désactivé, pkHash ${o.pkHash})`);
   await o.gas?.frame(`activation 8141 déléguée ${o.name}`, hash, { role: 'déploiement', tx, receipt: r, labels: onboardLabels });
   return { account, eoaKey };

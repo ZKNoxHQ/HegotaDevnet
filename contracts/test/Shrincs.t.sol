@@ -82,7 +82,7 @@ contract ShrincsTest is Test {
     // ---- PROOF-frame verifier ---------------------------------------------------------------------------------
 
     function _input(bytes32 h, bytes memory sig) internal view returns (bytes memory) {
-        return abi.encodePacked(keccak256(pk), h, pk, sig);
+        return abi.encodePacked(hex"2020", keccak256(pk), h, pk, sig);
     }
 
     function test_proof_accepts_and_gas_per_depth() public {
@@ -98,7 +98,7 @@ contract ShrincsTest is Test {
         console.log("stateless PROOF verifier execution gas:", vm.lastCallGas().gasTotalUsed);
     }
 
-    /// frametx's default PROOF limit for SHRINCS: 70,000 + 400 per level of leaf depth (shrincsProofGas): must
+    /// frametx's default PROOF limit for SHRINCS: 71,000 + 400 per level of leaf depth (shrincsProofGas): must
     /// cover the verifier with margin (the frame also pays the cold access to the verifier at entry, 2,600-3,000)
     function test_proof_gas_formula_covers_measurement() public {
         for (uint256 i = 0; i < _n(); i++) {
@@ -106,7 +106,7 @@ contract ShrincsTest is Test {
             (bool ok,) = address(vproof).call(_input(h, sig));
             assertTrue(ok);
             uint256 g = vm.lastCallGas().gasTotalUsed;
-            uint256 limit = 70_000 + 400 * depth;
+            uint256 limit = 71_000 + 400 * depth;
             assertGe(limit, g + 3_000, "PROOF limit formula too tight");
         }
     }
@@ -120,12 +120,14 @@ contract ShrincsTest is Test {
     function test_proof_rejects() public {
         (bytes32 h, bytes memory sig,) = _vec(0);
         bytes memory good = _input(h, sig);
-        _rejects(_flip(good, 0), ZKNOX_shrincs_proof.KeyMismatch.selector);
-        _rejects(_flip(good, 64), ZKNOX_shrincs_proof.KeyMismatch.selector); // pk changed, key not
-        _rejects(_flip(good, 40), ZKNOX_shrincs_proof.InvalidSignature.selector); // msg
+        _rejects(_flip(good, 2), ZKNOX_shrincs_proof.KeyMismatch.selector);
+        _rejects(_flip(good, 0), ZKNOX_shrincs_proof.BadProofLength.selector); // claim lengths
+        _rejects(_flip(good, 1), ZKNOX_shrincs_proof.BadProofLength.selector);
+        _rejects(_flip(good, 66), ZKNOX_shrincs_proof.KeyMismatch.selector); // pk changed, key not
+        _rejects(_flip(good, 42), ZKNOX_shrincs_proof.InvalidSignature.selector); // msg
         _rejects(_flip(good, good.length - 1), ZKNOX_shrincs_proof.InvalidSignature.selector);
         _rejects(abi.encodePacked(good, bytes1(0)), ZKNOX_shrincs_proof.InvalidSignature.selector); // length
-        bytes memory shortIn = new bytes(64 + 48 + 547);
+        bytes memory shortIn = new bytes(66 + 48 + 547);
         _rejects(shortIn, ZKNOX_shrincs_proof.BadProofLength.selector);
     }
 

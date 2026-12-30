@@ -44,7 +44,7 @@ contract PQAccountTest is Test {
     address eoa;
     string relay;
 
-    function setUp() public {
+    function setUp() public virtual {
         mldsa = new ZKNOX_dilithium65(Deployers.dilithiumHelper(vm));
         falcon = new ZKNOX_falcon1024_7913(new ZKNOX_falcon1024(Deployers.falconHelper(vm)));
         frameOps = PQFrameOpsCode.deploy();
@@ -384,13 +384,13 @@ contract PQAccountTest is Test {
         bytes32 sh = keccak256("sig hash");
         env.setTx(sh, 3);
         // no claim
-        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, sh));
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, key));
         a.verify();
         // claim on another message, another key, another verifier
         env.addClaim(PROOF_VERIFIER, key, keccak256("other"));
         env.addClaim(PROOF_VERIFIER, keccak256("other key"), sh);
         env.addClaim(address(0x81a1), key, sh);
-        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, sh));
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, key));
         a.verify();
         assertEq(env.approvedScope(eoa), 0);
     }
@@ -415,8 +415,8 @@ contract PQAccountTest is Test {
     }
 
     /// the real PQFrameOps under revm: 0xb0 / 0xa7 are unknown, the DELEGATECALL halts, the account reverts with
-    /// FrameOpFailed(""). On hegota-devnet-0 these are the EIP-8141 / EIP-7851 instructions.
-    function test_real_frame_ops_halt_in_revm() public {
+    /// FrameOpFailed(""). On hegota-devnet-1 these are the EIP-8141 / EIP-7851 instructions.
+    function test_real_frame_ops_halt_in_revm() public virtual {
         (bytes memory pk,) = _key("mldsa65");
         PQAccount a = _initEoa(1, pk, address(mldsa));
         vm.expectRevert(abi.encodeWithSelector(PQAccount.FrameOpFailed.selector, ""));
@@ -599,7 +599,8 @@ contract PQAccountTest is Test {
     function test_verify_still_requires_claim_in_sponsored_layout() public {
         (PQAccount a, MockFrameEnv env) = _sponsoredAccount();
         env.setFrames(_sponsoredFrames(_relayedData()), 1);
-        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, bytes32(0)));
+        bytes32 key = a.pkHash();
+        vm.expectRevert(abi.encodeWithSelector(PQAccount.NotSignedByOwner.selector, key));
         a.verify();
     }
 
@@ -614,7 +615,7 @@ contract PQAccountTest is Test {
     /// EIP-8141 mempool trace rules for verify() / verifySponsored(): GAS only immediately before a *CALL, and no
     /// BALANCE/SELFBALANCE/NUMBER/... anywhere in the account's runtime (PUSH data and CBOR metadata
     /// skipped). INVALID (0xfe) appears only as dead code / metadata separator, never on these paths.
-    function test_runtime_mempool_opcodes() public view {
+    function test_runtime_mempool_opcodes() public view virtual {
         bytes memory c = address(impl).code;
         uint256 end = c.length - (uint256(uint8(c[c.length - 2])) << 8 | uint8(c[c.length - 1])) - 2;
         for (uint256 i = 0; i < end; i++) {

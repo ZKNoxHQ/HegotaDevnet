@@ -15,9 +15,9 @@ import {
   type PublicClient,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { resolveRpcUrl } from "../config";
+import { NETWORK_NAME, resolveRpcUrl } from "../config";
 import { switchToHegota } from "./wallet";
-import { PQ_ACCOUNT_ABI, PQ_ACCOUNT_VIEWS } from "./account";
+import { GAS_GATE_ABI, PQ_ACCOUNT_ABI, PQ_ACCOUNT_VIEWS, type GasKey } from "./account";
 import { SLAB_REGISTRY_ABI } from "./keydata";
 import type { Fees } from "./types";
 
@@ -78,6 +78,8 @@ export interface Chain {
   getCode(address: Address): Promise<Hex>;
   /** relayNonce() si le getter existe, sinon null. */
   readRelayNonce(account: Address): Promise<bigint | null>;
+  /** gasKey() of a PQGasGate account: undefined = no gas key registered, null = the account has no gas gate. */
+  readGasKey(account: Address): Promise<GasKey | undefined | null>;
   /** frameOps() de l'implémentation PQAccount (argument du constructeur d'un compte dédié). */
   readFrameOps(impl: Address): Promise<Address>;
   /** Address of the per-key instance of a compiled ML-DSA-65p key (ZKNOX_mldsa65p_slab_7913.instanceOf). */
@@ -100,7 +102,7 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
   const transport = http(rpcUrl, { timeout: 60_000 });
   const chain: ViemChain = defineChain({
     id: chainId,
-    name: "hegota-devnet-0",
+    name: NETWORK_NAME,
     nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [rpcUrl] } },
   });
@@ -119,6 +121,14 @@ export function createRpcChain(rpcUrlRaw: string, chainId: number): Chain {
     async readRelayNonce(account) {
       try {
         return await client.readContract({ address: account, abi: PQ_ACCOUNT_ABI, functionName: "relayNonce" });
+      } catch {
+        return null;
+      }
+    },
+    async readGasKey(account) {
+      try {
+        const [key, maxFeePerTx] = await client.readContract({ address: account, abi: GAS_GATE_ABI, functionName: "gasKey" });
+        return /^0x0{40}$/.test(key) ? undefined : { key, maxFeePerTx };
       } catch {
         return null;
       }

@@ -20,6 +20,7 @@ import { falconEncodeNistPk, falconEncodeSig } from "./falcon1024.js";
 import { HS_DEFAULT_PATH } from "./ledger/hybrid.js";
 import { shrincsSigner, type ShrincsSignerOptions } from "./shrincs.js";
 import { ethshrincsSigner } from "./ethshrincs.js";
+import { withMldsa65Hint } from "./mldsa65hint.js";
 import type { PQSigner, Scheme } from "./types.js";
 import { FALCON_WASM_B64 } from "./vendor/falcon-wasm.js";
 
@@ -171,7 +172,7 @@ export async function hybridSoftSigner(bip39Seed: Uint8Array, scheme: DerivableS
   if (scheme === "ethshrincs") return ethshrincsSigner(seed, { state: o.state, stateless: o.stateless, onSign: o.onSign, shape: 0, depth: 32 });
   if (scheme === "mldsa65" || scheme === "mldsa65p") {
     const { publicKey, secretKey } = ml_dsa65.keygen(seed);
-    return {
+    const signer: PQSigner = {
       scheme,
       kind: "noble",
       async getPublicKey() {
@@ -182,6 +183,7 @@ export async function hybridSoftSigner(bip39Seed: Uint8Array, scheme: DerivableS
         return ml_dsa65.sign(hash, secretKey, { context: new Uint8Array(0), ...(o.deterministic ? { extraEntropy: false as const } : {}) });
       },
     };
+    return scheme === "mldsa65p" ? withMldsa65Hint(signer) : signer;
   }
   const { fgF, publicKey } = await hybridFalconKeygen(seed);
   return {

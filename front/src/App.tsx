@@ -105,7 +105,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
       )}
       <div hidden={tab !== "wallet"}>
         <header className="hero">
-          <p className="eyebrow">Post-quantum account · hegota-devnet-0</p>
+          <p className="eyebrow">Post-quantum account · hegota-devnet-1</p>
           <h1>
             Deploy a <span className="grad">post-quantum</span> account
           </h1>
@@ -113,7 +113,7 @@ export function App(props: { backend?: Backend; deployments?: Record<string, unk
         </header>
         <WalletCard chain={chain} chainId={chainId} config={effective} />
         <Stepper done={[info !== null, account !== null, false]} />
-        <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} slabRegistry={effective.verifiers.mldsa65p.relayVerifier} mldsa65pLayout={effective.mldsa65pLayout} />
+        <SignerPanel backend={backend} info={info} onChange={(i) => { setInfo(i); }} slabRegistry={effective.verifiers.mldsa65p.relayVerifier} keyFactory={effective.mldsa65pKeyFactory} mldsa65pLayout={effective.mldsa65pLayout} />
         <AccountPanel backend={backend} chainId={chainId} config={effective} chain={chain} info={info} account={account} onAccount={setAccount} />
         <SendPanel backend={backend} config={effective} chain={chain} chainId={chainId} info={info} account={account} />
       </div>

@@ -3,7 +3,7 @@
  *
  * Pure functions only (no RPC): the RPC side lives in scripts/lib/gas-report.ts. Everything is bigint.
  *
- * Specs (hegota-devnet-0 = Amsterdam + Hegota):
+ * Specs (hegota-devnet-1 = Amsterdam + Hegota):
  *  - classic tx (type 2 / 4): EIP-2780 intrinsic (12,000 base, 3,000 cold recipient, 6,000 value, 12,000
  *    CREATE_ACCESS, 7,816 per authorization), calldata at 4 / 16 gas per zero / non-zero byte (EIP-2028), initcode
  *    words (EIP-3860), access lists (EIP-2930 + EIP-7981 data surcharge 64 gas/byte), EIP-7976 floor
@@ -12,9 +12,10 @@
  *    code length for a deposit, 23 per new delegation indicator), EIP-3529 refund (cap gas/5).
  *    Payer's gas (receipt): max(intrinsic + execution + state - refund, floor)  (EIP-8037 §Transaction gas used:
  *    for a classic tx the floor is compared with the TOTAL, state included).
- *  - frame tx (type 0x06): EIP-8141 @ 2a8d5a46 §Gas Accounting. Intrinsic = 12,000 + 475 per frame + 6,000 per
+ *  - frame tx (type 0x06): EIP-8141 @ 19ca3abf §Gas Accounting. Intrinsic = 12,000 + 475 per frame + 6,000 per
  *    value-carrying frame to another account + 4 * tokens (frame data weighted, PROOF proof uniform at 4 tokens per
- *    byte). Floor = 12,000 + 64 * Σ len(rlp(frame)). A PROOF frame is charged its full limits.execution.
+ *    byte). Floor = 12,000 + 64 * Σ len(rlp(frame)), the
+ *    proof bytes of an explicit protocol verifier at 48. A PROOF frame is charged its full limits.execution.
  *    gas_used = max(intrinsic + Σ exec + Σ state - refund - Σ state, floor) + Σ state  (the floor is compared with
  *    the EXECUTION part only; state gas never absorbs into it).
  */
@@ -53,7 +54,7 @@ export const GAS_CONSTANTS = {
   FRAME_TX_INTRINSIC_COST: 12_000n,
   FRAME_TX_PER_FRAME_COST: 475n,
   SECP256K1_VERIFIER_GAS: 3_000n,
-  LEANSPHINCS_VERIFIER_GAS: 21_200n,
+  LEANSPHINCS_VERIFIER_GAS: 23_500n,
 } as const;
 const C = GAS_CONSTANTS;
 
@@ -530,7 +531,7 @@ export function reconcileFrame(
   return {
     kind: 'frame',
     intrinsic,
-    floor: { base: C.FRAME_TX_INTRINSIC_COST, contentBytes: g.contentBytes, data: C.FLOOR_GAS_PER_BYTE * g.contentBytes, total: g.calldataFloor },
+    floor: { base: C.FRAME_TX_INTRINSIC_COST, contentBytes: g.contentBytes, data: g.calldataFloor - C.FRAME_TX_INTRINSIC_COST, total: g.calldataFloor },
     frames,
     sumExecution,
     sumState,

@@ -14,7 +14,8 @@ import {keccakF1600Reserve} from "./KeccakF1600.sol";
 ///         SHAKE256 runs on a Keccak-f[1600] inside this contract instead of the STATICCALLed helper
 ///         (src/proof/ethdilithium/ZKNOX_shake_compact.sol, KeccakF1600.sol).
 ///
-///         Input (the whole calldata, no selector), 41,485 bytes:
+///         Input (the whole calldata, no selector), 41,487 bytes:
+///           lengths (2) = 0x20 0x20: 32-byte key, 32-byte msg (EIP-8141 at 19ca3abf, hegota-devnet-1)
 ///           key (32)  = keccak256(verifierPk)
 ///           msg (32)  = the signed 32-byte hash (the protocol puts the canonical signature hash here); verified
 ///                       as FIPS 204 pure ML-DSA with an empty context, M' = 0x00 || 0x00 || msg (ECML-Signer,
@@ -29,7 +30,7 @@ import {keccakF1600Reserve} from "./KeccakF1600.sol";
 ///         fallback.
 contract ZKNOX_dilithium65_proof {
     uint256 internal constant SIG_BYTES = 3309;
-    uint256 internal constant INPUT_BYTES = 64 + KEY_BYTES65 + SIG_BYTES; // 41485
+    uint256 internal constant INPUT_BYTES = 66 + KEY_BYTES65 + SIG_BYTES; // 41487
 
     error BadProofLength();
     error KeyMismatch();
@@ -39,24 +40,24 @@ contract ZKNOX_dilithium65_proof {
     fallback() external {
         // first: the fixed memory region of the in-contract permutation
         keccakF1600Reserve();
-        if (msg.data.length != INPUT_BYTES) revert BadProofLength();
+        if (msg.data.length != INPUT_BYTES || bytes2(msg.data[0:2]) != 0x2020) revert BadProofLength();
 
-        bytes calldata pk = msg.data[64:64 + KEY_BYTES65];
-        bytes calldata signature = msg.data[64 + KEY_BYTES65:INPUT_BYTES];
+        bytes calldata pk = msg.data[66:66 + KEY_BYTES65];
+        bytes calldata signature = msg.data[66 + KEY_BYTES65:INPUT_BYTES];
 
         // keccak256(verifierPk), hashed from scratch memory past the free memory pointer (not allocated: the
         // verification reuses that memory), so the 38 kB key is not kept in memory
         bytes32 k;
         assembly ("memory-safe") {
             let p := mload(0x40)
-            calldatacopy(p, 64, KEY_BYTES65)
+            calldatacopy(p, 66, KEY_BYTES65)
             k := keccak256(p, KEY_BYTES65)
         }
-        if (k != bytes32(msg.data[0:32])) revert KeyMismatch();
+        if (k != bytes32(msg.data[2:34])) revert KeyMismatch();
 
         if (!checkPubKeyCalldata65(pk)) revert BadPubKeyBlob();
 
-        bytes memory mPrime = abi.encodePacked(bytes1(0), bytes1(0), bytes32(msg.data[32:64]));
+        bytes memory mPrime = abi.encodePacked(bytes1(0), bytes1(0), bytes32(msg.data[34:66]));
         if (!verifyInternal(pk, mPrime, signature)) revert InvalidSignature();
     }
 

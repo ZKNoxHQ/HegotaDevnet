@@ -7,12 +7,15 @@ import { generateTestMnemonic, mnemonicSigner } from "./wallet";
 import type { AppConfig } from "../config";
 import { explorerTx } from "../config";
 import {
+  DEFAULT_MAX_FEE_PER_TX,
   delegationOf,
   encodeDisableEcdsa,
   encodeExecuteRelayed,
   encodeInitialize,
   encodePQAccountDeploy,
+  encodeSetGasKey,
   relayedDigest,
+  type GasKey,
 } from "./account";
 import { evmAddressSync, type Chain, type EvmSigner, type RawReceipt } from "./chain";
 import { ledgerConfirmHint, ledgerErrorMessage } from "./ledger";
@@ -35,6 +38,8 @@ export interface SignerInfo {
   stateNote?: () => Promise<string>;
   /** ML-DSA-65: compact key for the accounts whose verifier is ZKNOX_mldsa_wire (see relayPk) */
   wirePk?: Uint8Array;
+  /** ... and ZKNOX_mldsa_wire4x */
+  wire4xPk?: Uint8Array;
   /** ML-DSA-65p: the contracts of the compiled key (verifierPk = address of the root); installed by ensureKeyData. */
   keyData?: KeyDataPlan;
   /** where the key comes from: seed phrase (HybridSigner derivation), raw hex seed, browser keystore or Ledger */
@@ -61,7 +66,7 @@ export async function describeSigner(
   backend: Backend,
   signer: PQSigner,
   extras: Pick<SignerInfo, "nextSigLength" | "stateNote"> = {},
-  opts: { slabRegistry?: Address | ""; mldsa65pLayout?: Mldsa65pLayout | "" } = {},
+  opts: { slabRegistry?: Address | ""; keyFactory?: Address | ""; mldsa65pLayout?: Mldsa65pLayout | "" } = {},
 ): Promise<SignerInfo> {
   const rawPk = await signer.getPublicKey();
   const expectRaw = rawPkSize(signer.scheme, signer.kind);
@@ -72,7 +77,7 @@ export async function describeSigner(
     // the key is compiled into contracts; the account commits to the address of the root one
     if (!opts.slabRegistry || !isAddress(opts.slabRegistry) || !opts.mldsa65pLayout)
       throw new Error("ML-DSA-65p: verifier address or key layout unknown (run DeployMldsaMain.s.sol, or set them in \"Network & contracts\")");
-    const keyData = await planKeyData(backend.sdk, opts.slabRegistry, opts.mldsa65pLayout, rawPk);
+    const keyData = await planKeyData(backend.sdk, opts.slabRegistry, opts.mldsa65pLayout, rawPk, opts.keyFactory || undefined);
     const verifierPk = hexToBytes(keyData.verifierPk);
     return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), keyData, ...extras };
   }
@@ -81,25 +86,46 @@ export async function describeSigner(
     throw new Error(`verifierPk of ${verifierPk.length} bytes, expected ${SIZES[signer.scheme].verifierPk}`);
   }
   const wirePk = signer.scheme === "mldsa65" ? backend.sdk.mldsa65WirePk?.(rawPk) : undefined;
-  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), ...(wirePk && { wirePk }), ...extras };
+  const wire4xPk = signer.scheme === "mldsa65" ? backend.sdk.mldsa65Wire4xPk?.(rawPk) : undefined;
+  return { signer, scheme: signer.scheme, kind: signer.kind, rawPk, verifierPk, pkHash: backend.sdk.pkHash(verifierPk), ...(wirePk && { wirePk }), ...(wire4xPk && { wire4xPk }), ...extras };
 }
 
-/** Selector of ZKNOX_mldsa_wire.verifier65(), a getter only that front end has. */
+/** Selector of verifier65(), a getter only the wire front ends have, and of keccak4x(), only in ZKNOX_mldsa_wire4x. */
 const WIRE_MARKER = toFunctionSelector("function verifier65()").slice(2);
+const WIRE4X_MARKER = toFunctionSelector("function keccak4x()").slice(2);
 
 /**
- * Key to put in executeRelayed. ML-DSA-65: the wire key if the account's verifier is ZKNOX_mldsa_wire, the expanded
- * key otherwise (accounts created before, which keep their verifier). The account's pkHash is the same in both cases.
+ * Key to put in executeRelayed. ML-DSA-65: the wire key in the format of the account's verifier (ZKNOX_mldsa_wire4x
+ * or ZKNOX_mldsa_wire), the expanded key otherwise (accounts created before, which keep their verifier). The account's pkHash is the same in both cases.
  */
 export async function relayPk(chain: Chain, info: SignerInfo, account: Address, onStep: StepFn): Promise<Uint8Array> {
   if (info.scheme !== "mldsa65") return info.verifierPk;
   const { relayVerifier } = await chain.readAccountState(account);
   if (!relayVerifier) throw new Error("relayVerifier() unreadable on the account: cannot tell which ML-DSA-65 key format it takes. Nothing sent.");
-  const wire = (await chain.getCode(relayVerifier)).toLowerCase().includes(WIRE_MARKER);
-  if (wire && !info.wirePk) throw new Error("this @pqh/sdk build cannot encode an ML-DSA-65 wire key (mldsa65WirePk)");
-  const pk = wire ? info.wirePk! : info.verifierPk;
+  const code = (await chain.getCode(relayVerifier)).toLowerCase();
+  const wire = code.includes(WIRE_MARKER);
+  const wirePk = code.includes(WIRE4X_MARKER) ? info.wire4xPk : info.wirePk;
+  if (wire && !wirePk) throw new Error("this @pqh/sdk build cannot encode the ML-DSA-65 wire key of this account's verifier");
+  const pk = wire ? wirePk! : info.verifierPk;
   onStep({ label: "ML-DSA-65 key in calldata", value: `${fmtBytes(pk.length)} (${wire ? "wire key, expanded on chain" : "expanded key: account created with the previous verifier"})`, kind: "info" });
   return pk;
+}
+
+/** Selector of ZKNOX_mldsa65p_hinted_7913.hintBytes(), a getter only the hinted verifier has. */
+const HINT_MARKER = toFunctionSelector("function hintBytes()").slice(2);
+const MLDSA65_SIG_BYTES = 3_309;
+
+/**
+ * Signature to put in executeRelayed. The signers of ML-DSA-65p return signature || hint; an account created with
+ * the v28 verifier (same key, same pkHash) takes the signature alone.
+ */
+export async function relaySig(chain: Chain, info: SignerInfo, account: Address, sig: Uint8Array, onStep: StepFn): Promise<Uint8Array> {
+  if (info.scheme !== "mldsa65p") return sig;
+  const { relayVerifier } = await chain.readAccountState(account);
+  if (!relayVerifier) throw new Error("relayVerifier() unreadable on the account: cannot tell which ML-DSA-65p signature format it takes. Nothing sent.");
+  const hinted = (await chain.getCode(relayVerifier)).toLowerCase().includes(HINT_MARKER);
+  onStep({ label: "ML-DSA-65p hint", value: hinted ? `${sig.length - MLDSA65_SIG_BYTES} bytes after the signature` : "not sent: account created with the previous verifier", kind: "info" });
+  return hinted ? sig : sig.slice(0, MLDSA65_SIG_BYTES);
 }
 
 /** Signe un hash de 32 octets et renvoie la signature au format vérifieur, avec contrôle de taille. */
@@ -249,8 +275,8 @@ export async function ensureKeyData(p: { chain: Chain; cfg: AppConfig; info: Sig
       continue;
     }
     const gas = slabDeployGas(n);
-    p.onStep({ label, value: `${fmtBytes(n)} at ${c.address} via ${plan.registry}, ≈ ${gas.toLocaleString("en-US")} gas (once per key)`, kind: "warn" });
-    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.registry, data: encodeDeployCode(c.code), gas }, p.onStep);
+    p.onStep({ label, value: `${fmtBytes(n)} at ${c.address} via ${plan.factory}, ≈ ${gas.toLocaleString("en-US")} gas (once per key)`, kind: "warn" });
+    await sendAndWait(p.chain, p.cfg, p.payer, { to: plan.factory, data: encodeDeployCode(c.code), gas }, p.onStep);
     if ((await p.chain.getCode(c.address)).toLowerCase() !== c.code.toLowerCase()) throw new Error(`key contract ${i + 1}: unexpected code at ${c.address} after its creation`);
   }
   const instance = await p.chain.readSlabInstance(plan.registry, plan.root);
@@ -285,7 +311,7 @@ export async function deployAccount8141(p: {
   return { address, route: "8141" };
 }
 
-export const ONBOARD_FRAME_NAMES = ["PROOF secp256k1 (EOA)", "VERIFY default code (EOA)", "SENDER set-delegate (0xef0101)", "SENDER initialize"];
+export const ONBOARD_FRAME_NAMES = ["PROOF secp256k1 (EOA)", "VERIFY default code (EOA)", "SENDER set-delegate (0xef0101)", "SENDER initialize", "SENDER setGasKey"];
 /** Gas money sent to the fresh EOA when no amount is given: the onboarding tx costs about 0.51 M gas. */
 export const ONBOARD_MIN_FUND = 10n ** 16n; // 0.01 ETH
 
@@ -295,9 +321,10 @@ export const ONBOARD_MIN_FUND = 10n ** 16n; // 0.01 ETH
  * set-delegate (code = 0xef0101 || implementation: EIP-7851 ECDSA-disabled delegation), SENDER initialize.
  * ≈ 0.51 M gas instead of ≈ 12.2 M for a PQAccount deployment. The EOA key is kept in localStorage until the
  * onboarding succeeds (a retry reuses it), then forgotten: it can no longer sign anything.
+ * `gasKey` (delegate PQGasGate): a fifth frame registers the key that will answer for the account's gas (≈ 0.63 M gas in all).
  */
 export async function onboardAccount8141(p: {
-  backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; funder: EvmSigner; fund?: bigint; onStep: StepFn;
+  backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; funder: EvmSigner; fund?: bigint; gasKey?: GasKey; onStep: StepFn;
 }): Promise<AccountInfo> {
   const { backend, chain, onStep } = p;
   const build = backend.frametx.buildOnboardFrameTx;
@@ -337,8 +364,9 @@ export async function onboardAccount8141(p: {
     chainId: BigInt(p.chainId), account, nonce, implementation: impl, scheme: p.info.scheme, pkHash: p.info.pkHash,
     relayVerifier: init.relayVerifier, proofVerifier: init.proofVerifier,
     fees: { maxPriorityFeePerGas: fees.maxPriorityFeePerGas, baseFeePerGas: fees.baseFeePerGas },
+    gasKey: p.gasKey,
   });
-  onStep({ label: "Frames", value: `PROOF(0x81a1, ${account}) · VERIFY(default code, approve) · SENDER(set-delegate → ${impl}) · SENDER(initialize scheme ${init.schemeId})`, kind: "info" });
+  onStep({ label: "Frames", value: `PROOF(0x81a1, ${account}) · VERIFY(default code, approve) · SENDER(set-delegate → ${impl}) · SENDER(initialize scheme ${init.schemeId})${p.gasKey ? ` · SENDER(setGasKey ${p.gasKey.key}, at most ${formatEther(p.gasKey.maxFeePerTx)} ETH per tx)` : ""}`, kind: "info" });
   const { tx, sigHash } = await sign(built, eoaKey);
   onStep({ label: "EOA signature", value: `secp256k1 over sig hash ${sigHash}`, kind: "info" });
   const raw = toHexAny(backend.frametx.serialize(tx));
@@ -483,12 +511,104 @@ export async function sendFrameTx(p: {
   return r;
 }
 
+export const GAS_KEY_FRAME_NAMES = ["PROOF secp256k1 (gas key)", "VERIFY execution + payment (account)", "SENDER executeRelayed"];
+
+/** Same address, whatever the case. */
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Gas-key 8141 route, the one hegota-devnet-1 public nodes accept for every scheme. The account pays its own gas: the
+ * PROOF frame carries a secp256k1 signature of its gas key, verifyGasKey() approves execution and payment after checking
+ * that the rest of the tx is only executeRelayed on the account, and the PQ signature is checked there, in the SENDER
+ * frame. Without a valid PQ signature nothing executes; the gas key alone can only spend gas, up to maxFeePerTx per tx.
+ */
+export async function sendGasKeyFrameTx(p: {
+  backend: Backend; chain: Chain; cfg: AppConfig; chainId: number; info: SignerInfo; account: AccountInfo; calls: Call[];
+  gasSigner: EvmSigner; deadlineSec?: number; onStep: StepFn;
+}) {
+  const { backend, chain, info, onStep } = p;
+  const account = p.account.address;
+  await checkAccountSigner(chain, p.cfg, p.account, info, onStep);
+  const build = backend.frametx.buildGasKeyFrameTx;
+  const sign = backend.frametx.signGasKeyFrameTx;
+  if (!build || !sign) throw new Error("this @pqh/frametx build has no gas-key route (buildGasKeyFrameTx)");
+  if (p.gasSigner.kind !== "local") throw new Error("the gas key must be a local ECDSA key: it signs a raw hash (an injected wallet cannot)");
+  const signerAddr = evmAddressSync(p.gasSigner);
+  const gasKey = await chain.readGasKey(account);
+  if (gasKey === null) throw new Error(`account ${account} has no gas gate (delegate PQGasGate, DeployGasGate.s.sol): create a new account, or use the relayer. Nothing signed.`);
+  if (!gasKey) throw new Error("this account has no gas key yet: register one first (button below). Nothing signed.");
+  if (!same(gasKey.key, signerAddr)) throw new Error(`the gas key of this account is ${gasKey.key}, not ${signerAddr}: connect that key, or register this one (button below). Nothing signed.`);
+  onStep({ label: "Gas key", value: `${gasKey.key}, at most ${formatEther(gasKey.maxFeePerTx)} ETH of fees per transaction`, kind: "ok" });
+  const relayNonce = await chain.readRelayNonce(account);
+  if (relayNonce === null) throw new Error("relayNonce() unreadable on the account");
+  const [nonce, fees] = await Promise.all([chain.getNonce(account), chain.getFees()]);
+  const deadline = BigInt(Math.floor(Date.now() / 1000) + (p.deadlineSec ?? 3600));
+  onStep({
+    label: "Nonces / fees",
+    value: `account nonce ${nonce}, relay nonce ${relayNonce}, base fee ${formatGwei(fees.baseFeePerGas)} gwei, tip ${formatGwei(fees.maxPriorityFeePerGas)} gwei`,
+    kind: "info",
+  });
+  const verifierPk = await relayPk(chain, info, account, onStep);
+  const common = { chainId: BigInt(p.chainId), sender: account, nonce, gasKey: signerAddr, maxFeePerTx: gasKey.maxFeePerTx, fees, calls: p.calls, relayNonce, deadline, verifierPk };
+  // 1. PQ signature over the EIP-712 relayed digest (it goes into the SENDER frame, which the sig hash covers)
+  const digest = relayedDigest({ chainId: p.chainId, account, calls: p.calls, nonce: relayNonce, deadline });
+  const verifierSig = await relaySig(chain, info, account, await signForVerifier(backend, info, digest, onStep), onStep);
+  // 2. the frame tx, then the gas key's secp256k1 signature over its sig hash
+  const built = build({ ...common, verifierSig });
+  onStep({
+    label: "Frames",
+    value: `PROOF(0x81a1, gas key ${signerAddr}) · VERIFY(${account}, verifyGasKey(), flags 3) · SENDER(executeRelayed, ${p.calls.length} call(s))`,
+    kind: "info",
+  });
+  const prefix = backend.frametx.validationPrefixGas?.(built);
+  if (prefix) {
+    onStep({
+      label: "Validation prefix gas",
+      value: `${prefix.execution.toLocaleString("en-US")} (frames 0-1 limits) vs MAX_VERIFY_GAS = ${MAX_VERIFY_GAS.toLocaleString("en-US")}`,
+      kind: prefix.execution > MAX_VERIFY_GAS ? "warn" : "ok",
+    });
+  }
+  const { tx, sigHash } = await sign(built, p.gasSigner.privateKey);
+  onStep({ label: "Gas key signature", value: `secp256k1 over sig hash ${sigHash} (v ‖ r ‖ s, 65 bytes)`, kind: "info" });
+  const raw = toHexAny(backend.frametx.serialize(tx));
+  onStep({ label: "Encoded tx (type 0x06)", value: `${fmtBytes((raw.length - 2) / 2)} : ${short(raw, 40)}`, kind: "info" });
+  const txHash = toHexAny(backend.frametx.computeTxHash(tx));
+  onStep({ label: "Computed hash", value: txHash, kind: "hash" });
+  const sent = await chain.sendRawTransaction(raw);
+  onStep({ label: "Hash returned by the RPC", value: sent, kind: same(sent, txHash) ? "hash" : "warn" });
+  onStep({ label: "Waiting for receipt", value: "…", kind: "info" });
+  const r = await chain.waitForReceipt(sent, { frames: true });
+  receiptSteps(p.cfg, r, onStep, GAS_KEY_FRAME_NAMES);
+  if (r.payer) onStep({ label: "Payer check", value: same(r.payer, account) ? "the account paid its own gas" : `payer ${r.payer} is not the account`, kind: same(r.payer, account) ? "ok" : "warn" });
+  const fee = (big(r.gasUsed) ?? 0n) * (big(r.effectiveGasPrice) ?? 0n);
+  if (fee > 0n) onStep({ label: "Fee paid by the account", value: `${formatEther(fee)} ETH`, kind: "info" });
+  return r;
+}
+
+/**
+ * Registers (or replaces) the gas key of an account: setGasKey is a call of the account to itself, so it needs the PQ
+ * signature. Sent by the relayer route, which works without a gas key.
+ */
+export async function registerGasKey(p: Omit<Parameters<typeof sendRelayed>[0], "calls" | "nonce"> & { gasKey: GasKey }) {
+  const { gasKey, ...rest } = p;
+  const account = p.account.address;
+  if ((await p.chain.readGasKey(account)) === null) throw new Error(`account ${account} has no gas gate (delegate PQGasGate): it cannot hold a gas key. Nothing signed.`);
+  p.onStep({ label: "setGasKey", value: `${gasKey.key}, at most ${formatEther(gasKey.maxFeePerTx)} ETH of fees per transaction`, kind: "info" });
+  await sendRelayed({ ...rest, calls: [{ to: account, value: 0n, data: encodeSetGasKey(gasKey) }] });
+  const now = await p.chain.readGasKey(account);
+  const ok = !!now && same(now.key, gasKey.key);
+  p.onStep({ label: "Gas key on chain", value: now ? now.key : "none", kind: ok ? "ok" : "error" });
+  if (!ok) throw new Error("the gas key was not registered");
+}
+
+export const defaultGasKey = (s: EvmSigner): GasKey => ({ key: evmAddressSync(s), maxFeePerTx: DEFAULT_MAX_FEE_PER_TX });
+
 /** Codehash of PQFrameOps V2 (contracts/src/frame/PQFrameOpsCode.sol): the module with approveSponsoredExecution. */
-export const FRAME_OPS_V2_CODEHASH: Hex = "0x1a774c4f1a5c16fbfafc6fdfc4b9fb606004f8e62dd5a1aec5a80f4d70aabe3d";
+export const FRAME_OPS_V2_CODEHASH: Hex = "0x7e8dbe75374825c9c10037aa3cff0723f4e44546403d813b47fdb354b031a767";
 export const SPONSORED_FRAME_NAMES = ["PROOF secp256k1 (sponsor)", "VERIFY only_verify (account)", "VERIFY pay (sponsor)", "SENDER executeRelayed"];
 
 /**
- * Sponsored 8141 route: a type 0x06 tx whose validation prefix holds no PQ verification (PROOF secp256k1 of the
+ * Sponsored 8141 route (devnet-0 public mempool; devnet-1 public nodes refuse it, a block still accepts it): a type 0x06 tx whose validation prefix holds no PQ verification (PROOF secp256k1 of the
  * sponsor, the account's verifySponsored(), the sponsor's default-code pay frame: 50,000 gas declared, under
  * MAX_VERIFY_GAS), and whose SENDER frame runs executeRelayed: the PQ signature over the EIP-712 digest is checked
  * there. The sponsor (a local ECDSA key with no code) signs the sig hash and pays the gas.
@@ -529,7 +649,7 @@ export async function sendSponsoredFrameTx(p: {
   const verifierPk = await relayPk(chain, info, p.account.address, onStep);
   // 1. PQ signature over the EIP-712 relayed digest (it goes into the SENDER frame, which the sig hash covers)
   const digest = relayedDigest({ chainId: p.chainId, account: p.account.address, calls: p.calls, nonce: relayNonce, deadline });
-  const verifierSig = await signForVerifier(backend, info, digest, onStep);
+  const verifierSig = await relaySig(chain, info, p.account.address, await signForVerifier(backend, info, digest, onStep), onStep);
   // 2. the frame tx, then the sponsor's secp256k1 signature over its sig hash
   const built = build({
     chainId: BigInt(p.chainId), sender: p.account.address, nonce, sponsor: sponsorAddr, fees, calls: p.calls,
@@ -585,7 +705,7 @@ export async function sendRelayed(p: {
   onStep({ label: "Relayer nonce / deadline", value: `${nonce} / ${new Date(Number(deadline) * 1000).toLocaleString("en-US")}`, kind: "info" });
   const digest = relayedDigest({ chainId: p.chainId, account: p.account.address, calls: p.calls, nonce, deadline });
   const verifierPk = await relayPk(chain, p.info, p.account.address, onStep);
-  const verifierSig = await signForVerifier(p.backend, p.info, digest, onStep);
+  const verifierSig = await relaySig(chain, p.info, p.account.address, await signForVerifier(p.backend, p.info, digest, onStep), onStep);
   const data = encodeExecuteRelayed(p.calls, nonce, deadline, bytesToHex(verifierPk), bytesToHex(verifierSig));
   onStep({ label: "Calldata executeRelayed", value: `${fmtBytes((data.length - 2) / 2)} : ${short(data, 30)}`, kind: "info" });
   onStep({ label: "Relayer", value: evmAddressSync(p.relayer), kind: "info" });

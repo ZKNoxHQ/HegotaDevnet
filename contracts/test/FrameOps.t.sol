@@ -10,9 +10,9 @@ import {PQFrameOpsCode} from "../src/frame/PQFrameOpsCode.sol";
 contract FrameOpsTest is Test {
     function test_codehash_and_deploy() public {
         assertEq(keccak256(PQFrameOpsCode.RUNTIME), PQFrameOpsCode.CODEHASH);
-        assertEq(PQFrameOpsCode.RUNTIME.length, 350);
+        assertEq(PQFrameOpsCode.RUNTIME.length, 370);
         // init code: PUSH2 len, DUP1, PUSH1 0x0a, PUSH0, CODECOPY, PUSH0, RETURN
-        assertEq(PQFrameOpsCode.initCode(), abi.encodePacked(hex"61015e80600a5f395ff3", PQFrameOpsCode.RUNTIME));
+        assertEq(PQFrameOpsCode.initCode(), abi.encodePacked(hex"61017280600a5f395ff3", PQFrameOpsCode.RUNTIME));
         address ops = PQFrameOpsCode.deploy();
         assertEq(ops.code, PQFrameOpsCode.RUNTIME);
     }
@@ -54,10 +54,10 @@ contract FrameOpsTest is Test {
     function test_instructions() public pure {
         bytes memory c = PQFrameOpsCode.RUNTIME;
         (bytes memory o,) = _ops(c);
-        // APPROVE twice (verifyAndApprove, approveSponsoredExecution), TXPARAM 4x (0x08, 0x0a; 0x0a, 0x09),
+        // APPROVE twice (verifyAndApprove, approveSponsoredExecution), TXPARAM 3x (0x0a; 0x0a, 0x09),
         // FRAMEPARAM 4x (0x06; 0x06, 0x02, 0x00), FRAMEDATALOAD once; nothing that writes state, no calls
         assertEq(_count(o, 0xaa), 2, "APPROVE");
-        assertEq(_count(o, 0xb0), 4, "TXPARAM");
+        assertEq(_count(o, 0xb0), 3, "TXPARAM");
         assertEq(_count(o, 0xb3), 4, "FRAMEPARAM");
         assertEq(_count(o, 0xb1), 1, "FRAMEDATALOAD");
         assertEq(_count(o, 0xb2), 0, "FRAMEDATACOPY");
@@ -68,14 +68,14 @@ contract FrameOpsTest is Test {
             assertTrue(op != 0x55 && op != 0xf0 && op != 0xf1 && op != 0xf2 && op != 0xf4 && op != 0xf5, "call/store");
             assertTrue(op != 0xfa && op != 0xff && op != 0x5d, "call/selfdestruct/tstore");
         }
-        // h = TXPARAM(0x08); HASCLAIM(verifier = calldata[4:36] masked, key = calldata[36:68], h)
-        assertTrue(_find(c, hex"6008b0806024356004356001600160a01b0316b4"), "HASCLAIM operands");
+        // memory: 0x2020 || key = calldata[36:68] || 0x00*32; HASCLAIM(verifier = calldata[4:36] masked, offset 0, length 66)
+        assertTrue(_find(c, hex"61010160f51b5f90815260243560028190526022829052906042906004356001600160a01b0316b4"), "HASCLAIM operands");
         // APPROVE(offset 0, length 0, scope = FRAMEPARAM(frameIndex = TXPARAM(0x0a), param 0x06))
         assertTrue(_find(c, hex"6006600ab0b35f80aa"), "APPROVE operands");
         // SETSELFDELEGATE(calldata[4:36] masked)
         assertTrue(_find(c, hex"6004356001600160a01b0316a7"), "SETSELFDELEGATE operand");
-        // NotSignedByOwner(h)
-        assertTrue(_find(c, hex"63a811c35560e01b5f5260045260245ffd"), "revert NotSignedByOwner(h)");
+        // NotSignedByOwner(key)
+        assertTrue(_find(c, hex"63a811c35560e01b5f5260045260245ffd"), "revert NotSignedByOwner(key)");
         // approveSponsoredExecution: want = calldata[4:8]; cur = TXPARAM(0x0a); FRAMEPARAM(cur, 0x06) == 2
         assertTrue(_find(c, hex"60043560e01c600ab06002600682b303"), "allowed scope == EXECUTION");
         // frame count TXPARAM(0x09)

@@ -65,9 +65,12 @@ describe.skipIf(backend.mock)(`vrais packages (${backend.mockReason ?? "chargés
       expect(info.keyData!.contracts.map((x) => x.address)).toEqual(plan.addresses);
       expect(toHexAny(info.verifierPk)).toBe(plan.verifierPk);
     }
+    expect(backend.sdk.toVerifierSig("mldsa65p", await signer.signHash(new Uint8Array(32).fill(1))).length).toBe(3_909);
     const ml = await describeSigner(backend, backend.sdk.nobleSigner("mldsa65", new Uint8Array(32).fill(3)));
     expect(ml.wirePk![0]).toBe(0x81);
     expect(ml.wirePk!.length).toBeLessThan(23_000);
+    expect(ml.wire4xPk![0]).toBe(0x81);
+    expect(ml.wire4xPk!.length).toBeLessThan(ml.wirePk!.length);
   });
 
   it("8141 sponsored: real frametx builds and sponsor-signs, prefix 50,000 <= MAX_VERIFY_GAS", async () => {
@@ -91,5 +94,31 @@ describe.skipIf(backend.mock)(`vrais packages (${backend.mockReason ?? "chargés
     const { tx: signed, sigHash } = await backend.frametx.signSponsoredFrameTx!(tx, "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
     expect(toHexAny(backend.frametx.computeSigHash(signed))).toBe(sigHash);
     expect(toHexAny(backend.frametx.serialize(signed)).startsWith("0x06")).toBe(true);
+  }, 60_000);
+
+  it("8141 gas key: real frametx, prefix 24,000, admissible in the devnet-1 public mempool, cap enforced", async () => {
+    const info = await describeSigner(backend, backend.sdk.nobleSigner("falcon1024", new Uint8Array(48).fill(9)));
+    const p = {
+      chainId: 1n,
+      sender: "0x00000000000000000000000000000000000000e5" as const,
+      nonce: 1n,
+      gasKey: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" as const,
+      maxFeePerTx: 5n * 10n ** 16n,
+      fees: { maxFeePerGas: 2n * 10n ** 9n, maxPriorityFeePerGas: 10n ** 9n, baseFeePerGas: 10n ** 9n },
+      calls: [{ to: "0x00000000000000000000000000000000000000c3" as const, value: 1n, data: "0x" as const }],
+      relayNonce: 0n,
+      deadline: 1n << 40n,
+      verifierPk: info.verifierPk,
+      verifierSig: new Uint8Array(SIZES.falcon1024.verifierSig),
+    };
+    const tx = backend.frametx.buildGasKeyFrameTx!(p);
+    expect(backend.frametx.validationPrefixGas?.(tx).execution).toBe(24_000n);
+    expect(backend.frametx.publicMempoolRejection!(tx)).toBeUndefined();
+    const { tx: signed, sigHash } = await backend.frametx.signGasKeyFrameTx!(tx, "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+    expect(toHexAny(backend.frametx.computeSigHash(signed))).toBe(sigHash);
+    expect(() => backend.frametx.buildGasKeyFrameTx!({ ...p, maxFeePerTx: 1n })).toThrow(/maxFeePerTx/);
+    // the devnet-0 sponsored shape is recognized as refused
+    const { gasKey, maxFeePerTx: _cap, ...rest } = p;
+    expect(backend.frametx.publicMempoolRejection!(backend.frametx.buildSponsoredPqFrameTx!({ ...rest, sponsor: gasKey }))).toMatch(/execution and payment/);
   }, 60_000);
 });

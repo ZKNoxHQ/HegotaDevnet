@@ -1,6 +1,7 @@
+import { toFunctionSelector } from "viem";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type AppConfig } from "../config";
-import { ensureKeyData, relayPk, delegate7702, deployAccount8141, onboardAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
+import { defaultGasKey, registerGasKey, sendGasKeyFrameTx, ensureKeyData, relayPk, relaySig, delegate7702, deployAccount8141, onboardAccount8141, describeSigner, disableEcdsa, sendFrameTx, sendRelayed, sendSponsoredFrameTx } from "../lib/flows";
 import { createMockChain, MOCK_CHAIN_ID } from "../lib/mock/chain";
 import { mockFrametx } from "../lib/mock/frametx";
 import { mockSdk } from "../lib/mock/sdk";
@@ -57,7 +58,10 @@ describe("parcours en mode mock", () => {
     expect(await chain.readRelayNonce(account.address)).toBe(1n);
     // the account's verifier is the wire front end: compact key in calldata, not the 38,112-byte one
     expect(steps.find((s) => s.label === "ML-DSA-65 key in calldata")!.value).toMatch(/wire key/);
-    expect((await relayPk(chain, info, account.address, () => {})).length).toBe(info.wirePk!.length);
+    expect((await relayPk(chain, info, account.address, () => {})).length).toBe(info.wire4xPk!.length);
+    // accounts of v28 to v31: ZKNOX_mldsa_wire, whose wire key has another field order
+    const v31 = { ...chain, getCode: async () => toFunctionSelector("function verifier65()") };
+    expect(await relayPk(v31, info, account.address, () => {})).toEqual(info.wirePk);
     // an account created before keeps a verifier that takes the expanded key
     const old = { ...chain, getCode: async () => "0x6080" as const };
     expect((await relayPk(old, info, account.address, () => {})).length).toBe(38_112);
@@ -120,6 +124,44 @@ describe("parcours en mode mock", () => {
     ).rejects.toThrow(/local ECDSA key/);
   });
 
+  it("8141 gas key: registered at onboarding, the account pays, only its registered key works", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("falcon1024", new Uint8Array(48)));
+    const gasSigner = { kind: "local" as const, privateKey: RELAYER_KEY };
+    const steps: Step[] = [];
+    const onStep = (s: Step) => steps.push(s);
+    const common = { backend, chain, cfg, chainId: MOCK_CHAIN_ID, info };
+    const account = await onboardAccount8141({ ...common, funder: gasSigner, gasKey: defaultGasKey(gasSigner), onStep });
+    expect(await chain.readGasKey(account.address)).toEqual(defaultGasKey(gasSigner));
+    expect(steps.some((s) => s.label === "Frame 4 (SENDER setGasKey)")).toBe(true);
+    steps.length = 0;
+    const calls = [{ to, value: 5n, data: "0x" as const }];
+    const r = await sendGasKeyFrameTx({ ...common, account, calls, gasSigner, onStep });
+    expect(r.frameReceipts).toHaveLength(3);
+    expect(steps.find((s) => s.label === "Validation prefix gas")!.kind).toBe("ok");
+    expect(steps.find((s) => s.label === "Payer check")).toMatchObject({ kind: "ok", value: "the account paid its own gas" });
+    expect(await chain.readRelayNonce(account.address)).toBe(1n);
+    // another key is refused before anything is signed, then accepted once registered with a PQ-signed call
+    const other = { kind: "local" as const, privateKey: EOA_KEY };
+    await expect(sendGasKeyFrameTx({ ...common, account, calls, gasSigner: other, onStep })).rejects.toThrow(/the gas key of this account is .* Nothing signed/);
+    await registerGasKey({ ...common, account, relayer: gasSigner, gasKey: defaultGasKey(other), onStep });
+    await sendGasKeyFrameTx({ ...common, account, calls, gasSigner: other, onStep });
+    await expect(sendGasKeyFrameTx({ ...common, account, calls, gasSigner, onStep })).rejects.toThrow(/the gas key of this account is/);
+    // injected wallet: cannot sign a raw hash
+    await expect(sendGasKeyFrameTx({ ...common, account, calls, gasSigner: { kind: "injected", address: to, provider: {} as never }, onStep })).rejects.toThrow(/local ECDSA key/);
+  });
+
+  it("8141 gas key: an account without key, or without the gate, says what to do", async () => {
+    const chain = createMockChain();
+    const info = await describeSigner(backend, mockSdk.nobleSigner("falcon1024", new Uint8Array(48)));
+    const gasSigner = { kind: "local" as const, privateKey: RELAYER_KEY };
+    const common = { backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, calls: [{ to, value: 0n, data: "0x" as const }], gasSigner, onStep: () => {} };
+    const a = await delegate7702({ chain, cfg, info, eoa: { kind: "local", privateKey: EOA_KEY }, onStep: () => {} });
+    await expect(sendGasKeyFrameTx({ ...common, account: a })).rejects.toThrow(/no gas key yet/);
+    const d = await deployAccount8141({ chain, cfg, info, funder: gasSigner, bytecode: "0x6080", onStep: () => {} });
+    await expect(sendGasKeyFrameTx({ ...common, account: d })).rejects.toThrow(/no gas gate/);
+  });
+
   it("ML-DSA-65p : clé compilée installée on-chain (une seule fois), verifierPk = adresse de la racine", async () => {
     const chain = createMockChain();
     await expect(describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)))).rejects.toThrow(/DeployMldsaMain/);
@@ -135,6 +177,16 @@ describe("parcours en mode mock", () => {
     const again: Step[] = [];
     await ensureKeyData({ chain, cfg, info, payer: { kind: "local", privateKey: RELAYER_KEY }, onStep: (s) => again.push(s) });
     expect(again.every((s) => s.kind === "ok")).toBe(true);
+    // signature || hint for the hinted verifier, signature alone for an account created with the v28 one
+    const sig = new Uint8Array(3_909).fill(7);
+    expect((await relaySig(chain, info, account.address, sig, () => {})).length).toBe(3_909);
+    const old = { ...chain, getCode: async () => "0x6080" as const };
+    expect((await relaySig(old, info, account.address, sig, () => {})).length).toBe(3_309);
+    // keys installed for the v28 verifier: same contracts, registered in the new one
+    const factory = "0x00000000000000000000000000000000000000d1" as const;
+    const reused = await describeSigner(backend, mockSdk.nobleSigner("mldsa65p", new Uint8Array(32)), {}, { slabRegistry: cfg.verifiers.mldsa65p.relayVerifier, keyFactory: factory, mldsa65pLayout: "G3" });
+    expect(reused.keyData).toMatchObject({ factory, registry: cfg.verifiers.mldsa65p.relayVerifier });
+    expect(reused.pkHash).not.toBe(info.pkHash);
     // relayed send with the 20-byte verifierPk
     const r = await sendRelayed({ backend, chain, cfg, chainId: MOCK_CHAIN_ID, info, account, calls: [{ to, value: 1n, data: "0x" }], relayer: { kind: "local", privateKey: RELAYER_KEY }, onStep: () => {} });
     expect(r.status).toBe("0x1");

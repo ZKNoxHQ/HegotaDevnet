@@ -56,6 +56,8 @@ export interface SdkApi {
   hybridSoftSigner?(bip39Seed: Uint8Array, scheme: "mldsa65" | "mldsa65p" | "falcon1024", opts?: { path?: string }): Promise<PQSigner>;
   /** compact ML-DSA-65 key for ZKNOX_mldsa_wire, sent instead of the 38,112-byte expanded key */
   mldsa65WirePk?(rawPk: Uint8Array, blocks?: number): Uint8Array;
+  /** the same for ZKNOX_mldsa_wire4x (another field order) */
+  mldsa65Wire4xPk?(rawPk: Uint8Array): Uint8Array;
   mldsa65pCompile?(rawPk: Uint8Array, layout: Mldsa65pLayout): Promise<Mldsa65pPrograms>;
   mldsa65pRoot?(c: Mldsa65pPrograms, children: readonly string[]): Uint8Array;
   toVerifierPk(scheme: Scheme, rawPk: Uint8Array): Uint8Array;
@@ -165,6 +167,12 @@ export interface BuildSponsoredPqFrameTxParams {
   verifierSig: Uint8Array;
 }
 
+/**
+ * Gas-key 8141 route (devnet-1 public mempool): PROOF secp256k1 (gas key) | VERIFY execution and payment (account,
+ * verifyGasKey() of PQGasGate) | SENDER executeRelayed(...), where the PQ signature is checked.
+ */
+export type BuildGasKeyFrameTxParams = Omit<BuildSponsoredPqFrameTxParams, "sponsor"> & { gasKey: Address; maxFeePerTx?: bigint };
+
 /** Objet transaction opaque pour le front. */
 export type FrameTx = unknown;
 
@@ -181,6 +189,12 @@ export interface FrameTxApi {
   buildSponsoredPqFrameTx?(p: BuildSponsoredPqFrameTxParams): FrameTx;
   /** Signs compute_sig_hash(tx) with the sponsor's secp256k1 key and attaches v ‖ r ‖ s to the PROOF frame. */
   signSponsoredFrameTx?(tx: FrameTx, sponsorPrivateKey: Hex): Promise<{ tx: FrameTx; sigHash: Hex }>;
+  /** Gas-key route (optional: absent in older frametx builds). */
+  buildGasKeyFrameTx?(p: BuildGasKeyFrameTxParams): FrameTx;
+  /** Signs compute_sig_hash(tx) with the account's gas key and attaches v ‖ r ‖ s to the PROOF frame. */
+  signGasKeyFrameTx?(tx: FrameTx, gasPrivateKey: Hex): Promise<{ tx: FrameTx; sigHash: Hex }>;
+  /** Why a public devnet-1 node refuses the shape of `tx` (undefined: it does not). */
+  publicMempoolRejection?(tx: FrameTx): string | undefined;
   /** Delegated 8141 account: onboarding of a fresh EOA (PROOF secp256k1 · VERIFY default code · SENDER set-delegate · SENDER initialize). */
   buildOnboardFrameTx?(p: BuildOnboardFrameTxParams): FrameTx;
   /** The EOA's secp256k1 signature of the sig hash (its only use: the key is disabled by the set-delegate). */
@@ -197,6 +211,8 @@ export interface BuildOnboardFrameTxParams {
   relayVerifier: Address;
   proofVerifier: Address;
   fees: { maxPriorityFeePerGas: bigint; baseFeePerGas: bigint };
+  /** adds a SENDER setGasKey frame (the implementation must be PQGasGate) */
+  gasKey?: { key: Address; maxFeePerTx: bigint };
 }
 
 export interface Backend {

@@ -122,7 +122,7 @@ export async function walletChainId(provider: EIP1193Provider): Promise<number |
   }
 }
 
-/** Switches the wallet to hegota-devnet-0, adding the network first if the wallet does not know it (EIP-3085). */
+/** Switches the wallet to hegota-devnet-1, adding the network first if the wallet does not know it (EIP-3085). */
 export async function switchToHegota(provider: EIP1193Provider, chainId: number, explorerUrl?: string) {
   const hex = `0x${chainId.toString(16)}` as const;
   try {
